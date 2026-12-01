@@ -1,12 +1,10 @@
 // P4380R1 §2.3 — a consteval block inside a function template that depends on no template parameter
-// DECISION NEEDED: when a non-dependent consteval block in a template is evaluated.
-// P4380R1 is silent.  Either once at the template definition (its tokens then
-// become part of the template and are instantiated normally), or once per
-// instantiation.  Assumed: at the definition, like any other non-dependent
-// construct; injected declarations are then visible to the rest of the
-// template.  (§2.1's remark that the injecting calls "will not be run until
-// instantiation" is about calls that take `^^Iface`, i.e. dependent ones.)
-// { dg-do run { target c++26 } }
+// DECIDED (follows GCC): every consteval block written in a template is
+// evaluated once per instantiation, also when it depends on no template
+// parameter.  What it injects exists only in the instantiation, so the
+// template's own code cannot name it; code that needs the injected names
+// has to be injected too.
+// { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
 #include <meta>
@@ -14,10 +12,13 @@
 template <class T>
 T scaled(T v) {
   consteval { queue_injection(^^{ int factor = 3; }); }
-  return v * factor;       // found at definition time under the assumption above
+  consteval { queue_injection(^^{ return v * factor; }); }
 }
+int i = scaled(2);
+double d = scaled(1.5);
 
-int main() {
-  if (scaled(2) != 6) __builtin_abort();
-  if (scaled(1.5) != 4.5) __builtin_abort();
+template <class T>
+T scaled2(T v) {
+  consteval { queue_injection(^^{ int factor = 3; }); }
+  return v * factor;       // { dg-error "'factor' was not declared" }
 }

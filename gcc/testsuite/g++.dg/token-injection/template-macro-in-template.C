@@ -82,11 +82,11 @@ static_assert(ctx(0) == 1);
 // An error in the expansion is reported at the definition, even if the
 // template is never instantiated ...
 consteval auto broken(seq, seq) -> seq {
-    return ^^{ int int };
+    return ^^{ int int };   // { dg-error "" }
 }
 template <class T>
 void never_instantiated() {
-    broken!();                                    // { dg-error "" }
+    broken!();                                    // { dg-message "in expansion of macro" }
 }
 
 // ... and so is an invocation that names no macro (ordinary lookup, done at
@@ -99,13 +99,13 @@ void also_never() {
 // But errors in the dependent code the expansion produced wait for
 // instantiation, as usual.
 consteval auto member_x(seq, seq obj) -> seq {
-    return ^^{ (\(obj)).x };
+    return ^^{ (\(obj)).x };   // { dg-error "request for member" }
 }
 template <class T>
 constexpr int get_x(T t) { return member_x!(t); }
 struct HasX { int x; };
 static_assert(get_x(HasX{7}) == 7);
-constexpr int bad = get_x(0);                     // { dg-error "" }
+constexpr int bad = get_x(0);                     // { dg-message "required from here" }
 
 // Names in the expansion that are not dependent are looked up at the
 // definition, like any non-dependent name in a template (two-phase lookup).
