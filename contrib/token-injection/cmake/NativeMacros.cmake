@@ -14,12 +14,24 @@
 #   - makes the objects of <target> recompile when a library file changes
 #     (not for INTERFACE; consumers of a PUBLIC use get the option but not
 #     the dependency).
+#
+# Windows (MinGW g++): the compiler finds the functions with GetProcAddress,
+# so their mangled names must be exported from the DLL.  GNU ld exports all
+# global symbols of a DLL when none is marked __declspec(dllexport) (and no
+# .def file is given), which is the default here; if a library marks some
+# symbols dllexport, it must mark its native metafunctions too.  The
+# libraries are linked with -static so that they carry their own
+# libstdc++/libgcc/winpthread and do not depend on which libstdc++-6.dll
+# the compiler process would find on PATH.
 
 function(target_native_macros target scope)
   set(libs ${ARGN})
   foreach(lib IN LISTS libs)
     target_compile_options(${target} ${scope}
       "-fnative-macro-lib=$<TARGET_FILE:${lib}>")
+    if(WIN32)
+      target_link_options(${lib} PRIVATE -static)
+    endif()
   endforeach()
   if(scope STREQUAL "INTERFACE")
     return()
