@@ -617,24 +617,22 @@ above.
 
 ## Round 2026-12-02: macros only after a dot, deferral with a dependent receiver
 
-101. **A deferred statement macro cannot declare names for the rest of
-    the template.** `template <class T> int f(T t) { t.decl!(k); return
-    k; }`: `k` is looked up when the template is parsed, before the
-    macro can run, and is an error there. In non-template code (and in
-    a template with a receiver that is not type-dependent) the same
-    macro declares `k` for the following statements. Cannot be deferred:
-    the rest of the template body would have to stay unparsed too.
-102. **A deferred macro call is one expression or one run of whole
-    statements.** With a type-dependent receiver `t.ty!() x = 3;` (the
-    expansion is the start of a statement) and `return t.half!() 1;`
-    (the expansion is part of an expression) are errors; with a
-    receiver that is not dependent both work, because the tokens are
-    pasted in place. Cannot be deferred for the same reason as 101.
-103. **Checks done on the template definition do not see a deferred
-    expansion**: a constexpr function template whose only `return` comes
-    from a deferred statement macro is an error ("no return statement
-    in 'constexpr' function"), a non-constexpr one gets the
-    -Wreturn-type warning.
+101. **Resolved (round 2026-12-02 b, rest-of-block deferral).** Was: a
+    deferred statement macro could not declare names for the rest of the
+    template (`t.decl!(k); return k;`). Now the statement and the rest of
+    the block are parsed at instantiation (`defer-block-1.C`).
+102. **Resolved (round 2026-12-02 b, splicing).** Was: a macro call was one
+    expression or one run of whole statements. This held everywhere, not
+    only for deferred calls: partial expansions such as `t.ty!() x = 3;`
+    or `return t.half!() 1;` were unsupported with a receiver that is not
+    dependent too (the earlier wording here, "with a receiver that is not
+    dependent both work", was wrong). Now every expansion is spliced into
+    the token stream (`splice-basic.C`), and the dependent case works
+    through rest-of-block deferral.
+103. **Resolved (round 2026-12-02 b).** Was: the "no return statement"
+    checks ran on the template definition and did not see a deferred
+    expansion. Now they run at instantiation for a function with a
+    deferred region (`defer-block-1.C`, `defer-block-neg.C`).
 104. **The raw-token macro of the enclosing scopes is looked up at the
     definition** (it is an unqualified name without argument-dependent
     lookup, as in hand-written code); only whether it is used, that is,
@@ -1152,3 +1150,69 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     macro when the template is parsed (item 84). So moving code from a
     template into injected tokens can change which macro a call means.
     `integration-template-macros.C` uses a macro name that is no member.
+
+## Round 2026-12-02 b: splicing, rest-of-block deferral, bracketless calls
+
+178. **Macro calls are recognized at fixed places**, not at every token:
+    the start of a statement, declaration, member-declaration,
+    decl-specifier-seq, type-specifier-seq, cast-, unary- and
+    postfix-expression, and after an operand of a binary expression.
+    Elsewhere (`void g(int close!());`, after a declarator, inside a
+    template-argument-list that is not parsed as an expression) the call
+    is not expanded and the `!` is a syntax error.
+179. **A splice is permanent, also under a tentative parse.** The macro is
+    evaluated once, at the first parse that reaches it; if that parse is
+    abandoned the expansion stays in the token stream. A macro whose
+    expansion depends on state changed between the two parses is not
+    evaluated again.
+180. **The C macro pitfalls are back**: `id!(1 + 2) * 3` is 7,
+    `count(pair!())` with `^^{ 1, 2 }` has two arguments, a statement
+    macro with two statements under an unbraced `if` puts only the first
+    one under the `if`, `-x.m!()` passes `x` (not `-x`) as receiver, and
+    the receiver of the second call of a chain is the expansion of the
+    first. By decision; macro authors parenthesize.
+181. **Operator form: the operands are those of the parse before the
+    expansion.** `w5 - w3 * 4` selects `operator-` for `w5` and `w3 * 4`
+    (an error if `W` has no `operator*`), although the expansion
+    `w5.v - w3.v * 4` would parse. After the expansion no selection is
+    revisited, by decision.
+182. **A type-dependent operator-form call is not spliced.** It has no
+    lexical marker to defer from, so it stays one expression parsed at
+    instantiation (`macro-expr-operator-in-template.C`); an unparenthesized
+    expansion therefore behaves differently in a template and outside.
+    Likewise dependent macro calls outside a block of a function template
+    (default member initializers, default arguments, variable templates):
+    one expression at instantiation, no rest-of-block deferral.
+183. **A deferred region is not checked at the definition** and its names
+    are looked up at instantiation (not two-phase), including the
+    non-dependent statements after the dependent call:
+    `return call!(v) + call!(0);` expands both calls at instantiation
+    (`macro-expr-dependent.C`). Non-dependent macros in the region run
+    once per instantiation. Diagnostics of the statement that contains
+    the dependent call are thrown away at the definition.
+184. **"Declared after the template" is detected by source location**:
+    in a deferred region a namespace-scope raw-token macro whose
+    declaration is after the call is rejected. A macro declared after the
+    template that is reached through the expansion of another macro is
+    not detected, and expression macros (found by overload resolution at
+    instantiation, ADL included) are not checked.
+185. **Bracketless calls**: `x.name!= y` is `x.name != y` (the lexer makes
+    `!=`); `x.name![0]` passes `0` as arguments; `1.plus!(2)` is one
+    pp-number followed by garbage. The token-sequence-member fallback of
+    `obj.name!` is tried when name lookup finds no macro named `name`
+    (no member macro, no raw-token macro, no annotated function in
+    scope); an annotated free function that only ADL would find loses to
+    the member. With a type-dependent receiver outside a block (item 182)
+    the fallback is not tried.
+186. **A token sequence variable whose value depends on a template
+    parameter** (`dep!`) is still "not implemented"
+    (`seq-var-neg.C`); rest-of-block deferral is not triggered by it.
+187. **Braces in spliced expansions.** A token sequence literal has
+    balanced braces, so an expansion cannot open or close a block. A
+    member function body or default argument saved unparsed (the usual
+    late parsing of class members) is saved as written; macro calls in it
+    are expanded when it is parsed.
+188. **`co_return` in a statement expression with `co_await`** is lowered
+    by a small addition to coroutines.cc (`co_return_in_expr_walker`);
+    only what `bracketless-coroutine.C` needs was tested (no awaits in
+    the operand of that `co_return`, no cleanups between).
