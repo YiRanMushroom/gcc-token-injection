@@ -3279,9 +3279,10 @@ eval_variable_of (location_t loc, const constexpr_ctx *ctx, tree r,
 
 /* Token reflections (project extension X1): process
    std::meta::__default_argument_tokens (WHICH 0),
-   __default_initializer_tokens (1), __member_initializer_tokens (2) and
-   __function_body_tokens (3), the functions behind default_argument_of,
-   default_initializer_of, member_initializers_of and function_body_of.
+   __default_initializer_tokens (1), __member_initializer_tokens (2),
+   __function_body_tokens (3) and __declaration_tokens (4), the functions
+   behind default_argument_of, default_initializer_of,
+   member_initializers_of, function_body_of and declaration_tokens_of.
    Returns: a reflection of kind REFLECT_TOKENS holding the tokens as
    written.
    Throws: meta::exception if R is not the right kind of entity or no such
@@ -3329,7 +3330,9 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
 	  break;
 	}
       ok = true;
-      msg = "function has no body written in this translation unit";
+      msg = (which == 4
+	     ? "function has no declaration written in this translation unit"
+	     : "function has no body written in this translation unit");
       break;
     }
   if (ok)
@@ -8467,6 +8470,7 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
     case METAFN_DEFAULT_INITIALIZER_TOKENS:
     case METAFN_MEMBER_INITIALIZER_TOKENS:
     case METAFN_FUNCTION_BODY_TOKENS:
+    case METAFN_DECLARATION_TOKENS:
       return eval_token_reflection (loc, ctx, h, kind,
 				    minfo->code
 				    - METAFN_DEFAULT_ARGUMENT_TOKENS,
