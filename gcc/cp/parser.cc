@@ -760,6 +760,61 @@ cp_lexer_handle_early_pragma (cp_lexer *lexer)
 static cp_parser *cp_parser_new (cp_lexer *);
 static GTY (()) cp_parser *the_parser;
 
+/* Token reflections (project extension X1, -ftoken-reflections).
+
+   The parser rewrites the tokens of the main lexer in place and frees
+   them at the end of the translation unit, so with the flag a copy of the
+   whole buffer is taken right after lexing.  A default argument, default
+   member initializer, mem-initializer-list or function body is then only
+   a pair of indices into that copy, recorded when the parser has gone
+   over it.  */
+
+/* The copy of the main lexer's buffer.  */
+static GTY (()) vec<cp_token, va_gc> *token_refl_pristine;
+
+/* The bounds of the main lexer's buffer, for turning a token pointer
+   into an index.  Only compared, never dereferenced.  */
+static cp_token *token_refl_first, *token_refl_last;
+
+/* PARM_DECL, FIELD_DECL or FUNCTION_DECL -> TREE_LIST (first, last), the
+   range of the default argument, default member initializer or function
+   body.  */
+static GTY (()) hash_map<tree, tree> *token_refl_ranges;
+
+/* Constructor -> range of its mem-initializer-list.  */
+static GTY (()) hash_map<tree, tree> *token_refl_minit_ranges;
+
+/* Record that the tokens [FIRST, LAST) of the pristine copy belong to
+   DECL.  */
+
+void
+note_token_reflection_range (tree decl, unsigned first, unsigned last,
+			     bool minit)
+{
+  hash_map<tree, tree> *&map
+    = minit ? token_refl_minit_ranges : token_refl_ranges;
+  if (!map)
+    map = hash_map<tree, tree>::create_ggc (64);
+  map->put (decl, build_tree_list (size_int (first), size_int (last)));
+}
+
+/* Likewise for the tokens [FIRST, LAST) of the main lexer's buffer.  Tokens
+   of any other buffer are not recorded.  */
+
+static void
+cp_parser_note_tokens (tree decl, cp_token *first, cp_token *last,
+		       bool minit = false)
+{
+  if (!flag_token_reflections
+      || !decl
+      || first < token_refl_first
+      || last > token_refl_last
+      || last < first)
+    return;
+  note_token_reflection_range (decl, first - token_refl_first,
+			       last - token_refl_first, minit);
+}
+
 /* Create a new main C++ lexer, the lexer that gets tokens from the
    preprocessor, and also create the main parser.  */
 
@@ -908,6 +963,13 @@ cp_lexer_new_main (void)
   lexer->last_token = lexer->next_token
                       + lexer->buffer->length ()
 		      - 1;
+
+  if (flag_token_reflections)
+    {
+      token_refl_pristine = vec_safe_copy (lexer->buffer);
+      token_refl_first = lexer->buffer->address ();
+      token_refl_last = token_refl_first + lexer->buffer->length ();
+    }
 
   if (lexer->buffer->length () != 1)
     {
@@ -2191,6 +2253,7 @@ make_parameter_declarator (cp_decl_specifier_seq *decl_specifiers,
     clear_decl_specs (&parameter->decl_specifiers);
   parameter->declarator = declarator;
   parameter->default_argument = default_argument;
+  parameter->defarg_tok_first = parameter->defarg_tok_last = 0;
   parameter->template_parameter_pack_p = template_parameter_pack_p;
   parameter->loc = loc;
 
@@ -10524,6 +10587,177 @@ token_seq_of_value (tree v)
   return NULL_TREE;
 }
 
+/* Token reflections: the queries.  */
+
+/* DECL is a field or function for which no tokens are recorded.  Return
+   the declaration it was instantiated from, or NULL_TREE.  */
+
+static tree
+token_refl_more_general (tree decl)
+{
+  if (!DECL_LANG_SPECIFIC (decl) || !DECL_TEMPLATE_INFO (decl))
+    return NULL_TREE;
+  if (TREE_CODE (decl) == FUNCTION_DECL && DECL_TEMPLATE_SPECIALIZATION (decl))
+    return NULL_TREE;
+  tree tmpl = DECL_TI_TEMPLATE (decl);
+  /* An instantiated FIELD_DECL with an NSDMI points at the field of the
+     pattern.  */
+  if (TREE_CODE (tmpl) == FIELD_DECL)
+    return tmpl;
+  if (TREE_CODE (tmpl) != TEMPLATE_DECL)
+    return NULL_TREE;
+  tree res = DECL_TEMPLATE_RESULT (tmpl);
+  if (res != decl)
+    return res;
+  /* DECL is the pattern of a partial instantiation of a member template.  */
+  if (!DECL_TEMPLATE_INFO (tmpl))
+    return NULL_TREE;
+  tree gen = DECL_TI_TEMPLATE (tmpl);
+  if (!gen || gen == tmpl || TREE_CODE (gen) != TEMPLATE_DECL)
+    return NULL_TREE;
+  return DECL_TEMPLATE_RESULT (gen);
+}
+
+/* Look DECL up in MAP, going from an instantiation to its pattern.  Set
+   *WHERE to the declaration that was found.  */
+
+static tree
+token_refl_lookup (hash_map<tree, tree> *map, tree decl, tree *where)
+{
+  for (; decl; decl = token_refl_more_general (decl))
+    if (tree *v = map->get (decl))
+      {
+	*where = decl;
+	return *v;
+      }
+  return NULL_TREE;
+}
+
+/* A new token sequence: LEAD if nonnull, then the tokens [FIRST, LAST) of
+   the pristine copy.  */
+
+static tree
+token_refl_build (location_t loc, unsigned first, unsigned last,
+		  cp_token *lead = NULL)
+{
+  vec<cp_token, va_gc> *v = NULL;
+  vec_alloc (v, last - first + 2);
+  if (lead)
+    v->quick_push (*lead);
+  for (unsigned i = first; i < last; i++)
+    v->quick_push ((*token_refl_pristine)[i]);
+  return build_token_seq_reflection (loc, v);
+}
+
+/* The tokens of a part of DECL as a reflection of kind REFLECT_TOKENS, or
+   NULL_TREE if none are recorded.  KIND is 0 for the default argument of
+   the PARM_DECL DECL, 1 for the default member initializer of the
+   FIELD_DECL DECL, 2 for the mem-initializer-list and 3 for the body of
+   the FUNCTION_DECL DECL.  */
+
+tree
+token_reflection_of (location_t loc, tree decl, int kind)
+{
+  if (!token_refl_ranges)
+    return NULL_TREE;
+  tree r = NULL_TREE, where = NULL_TREE;
+  if (kind == 0)
+    {
+      tree fn = DECL_CONTEXT (decl);
+      int idx = 0;
+      for (tree p = DECL_ARGUMENTS (fn); p && p != decl; p = DECL_CHAIN (p))
+	idx++;
+      for (; fn && !r; fn = token_refl_more_general (fn))
+	{
+	  tree p = DECL_ARGUMENTS (fn);
+	  for (int i = 0; p && i < idx; i++)
+	    p = DECL_CHAIN (p);
+	  if (!p)
+	    break;
+	  if (tree *v = token_refl_ranges->get (p))
+	    r = *v;
+	}
+    }
+  else
+    r = token_refl_lookup (token_refl_ranges, decl, &where);
+  if (!r)
+    return NULL_TREE;
+  unsigned first = tree_to_uhwi (TREE_PURPOSE (r));
+  unsigned last = tree_to_uhwi (TREE_VALUE (r));
+  cp_token *tok = &(*token_refl_pristine)[first];
+  if (kind == 0)
+    return token_refl_build (loc, first, last);
+  if (kind == 1)
+    /* `= e' gives e, `{ ... }' gives the braces too.  */
+    return token_refl_build (loc, first + (tok->type == CPP_EQ), last);
+
+  tree *m = (token_refl_minit_ranges
+	     ? token_refl_minit_ranges->get (where) : NULL);
+  if (kind == 2)
+    {
+      if (!m)
+	return token_refl_build (loc, 0, 0);
+      return token_refl_build (loc, tree_to_uhwi (TREE_PURPOSE (*m)),
+			       tree_to_uhwi (TREE_VALUE (*m)));
+    }
+  /* The range of a constructor's body starts at the `:'.  */
+  if (m && tok->type == CPP_COLON)
+    {
+      first = tree_to_uhwi (TREE_VALUE (*m));
+      tok = &(*token_refl_pristine)[first];
+    }
+  /* The contents of the compound-statement.  */
+  if (tok->type == CPP_OPEN_BRACE)
+    return token_refl_build (loc, first + 1, last - 1);
+  /* A function-try-block: `try', the compound-statement and the handlers,
+     without the ctor-initializer.  */
+  if (tok->keyword == RID_TRY)
+    return token_refl_build (loc, (m ? tree_to_uhwi (TREE_VALUE (*m))
+				   : first + 1), last, tok);
+  return token_refl_build (loc, first, last);
+}
+
+/* The function TO is the instantiation of the body of FROM, the call
+   operator of a lambda in a template; nothing else links the two.  */
+
+void
+copy_token_reflections (tree from, tree to)
+{
+  if (token_refl_ranges)
+    if (tree *v = token_refl_ranges->get (from))
+      {
+	tree r = *v;
+	token_refl_ranges->put (to, r);
+      }
+}
+
+/* NEWFN is a redeclaration of OLDFN and duplicate_decls keeps the
+   parameters of one of them.  Make the default argument tokens recorded
+   for a parameter of either known for both.  */
+
+void
+merge_token_reflections (tree newfn, tree oldfn)
+{
+  if (!token_refl_ranges)
+    return;
+  for (tree n = DECL_ARGUMENTS (newfn), o = DECL_ARGUMENTS (oldfn);
+       n && o; n = DECL_CHAIN (n), o = DECL_CHAIN (o))
+    {
+      tree *nv = token_refl_ranges->get (n);
+      tree *ov = token_refl_ranges->get (o);
+      if (nv && !ov)
+	{
+	  tree v = *nv;
+	  token_refl_ranges->put (o, v);
+	}
+      else if (ov && !nv)
+	{
+	  tree v = *ov;
+	  token_refl_ranges->put (n, v);
+	}
+    }
+}
+
 /* Return a call to the function NAME that <meta> declares in std::meta,
    with ARGS.  */
 
@@ -15084,7 +15318,10 @@ cp_parser_lambda_body (cp_parser* parser, tree lambda_expr)
     /* Originally C++11 required us to peek for 'return expr'; and
        process it specially here to deduce the return type.  N3638
        removed the need for that.  */
+    cp_token *body_first = parser->lexer->next_token;
     cp_parser_function_body (parser, false);
+    /* For std::meta::function_body_of.  */
+    cp_parser_note_tokens (fco, body_first, parser->lexer->next_token);
 
     /* We need to parse deferred contract conditions before we try to call
        finish_function (which will try to emit the contracts).  */
@@ -21131,8 +21368,12 @@ cp_parser_ctor_initializer_opt (cp_parser* parser)
 
   /* Consume the `:' token.  */
   cp_lexer_consume_token (parser->lexer);
+  cp_token *minit_first = parser->lexer->next_token;
   /* And the mem-initializer-list.  */
   cp_parser_mem_initializer_list (parser);
+  /* For std::meta::member_initializers_of.  */
+  cp_parser_note_tokens (current_function_decl, minit_first,
+			 parser->lexer->next_token, /*minit=*/true);
 }
 
 /* Parse a mem-initializer-list.
@@ -29722,6 +29963,11 @@ cp_parser_parameter_declaration_list (cp_parser* parser,
 	  break;
 	}
 
+      /* For std::meta::default_argument_of.  */
+      if (parameter->defarg_tok_last)
+	note_token_reflection_range (decl, parameter->defarg_tok_first,
+				     parameter->defarg_tok_last);
+
       if (parameter->decl_specifiers.attributes)
 	cplus_decl_attributes (&decl,
 			       parameter->decl_specifiers.attributes,
@@ -30121,6 +30367,7 @@ cp_parser_parameter_declaration (cp_parser *parser,
      of the parameter, not to the default argument.  */
   parser->type_definition_forbidden_message = saved_message;
   cp_token *eq_token = nullptr;
+  cp_token *defarg_last = nullptr;
   /* If the next token is `=', then process a default argument.  */
   if (has_defarg_p)
     {
@@ -30155,6 +30402,8 @@ cp_parser_parameter_declaration (cp_parser *parser,
       else
 	default_argument
 	  = cp_parser_default_argument (parser, template_parm_p);
+
+      defarg_last = parser->lexer->next_token;
 
       if (!parser->default_arg_ok_p)
 	{
@@ -30242,11 +30491,23 @@ cp_parser_parameter_declaration (cp_parser *parser,
   if (declp && *declp != error_mark_node && param_loc != UNKNOWN_LOCATION)
     DECL_SOURCE_LOCATION (*declp) = param_loc;
 
-  return make_parameter_declarator (&decl_specifiers,
-				    declarator,
-				    default_argument,
-				    param_loc,
-				    template_parameter_pack_p);
+  cp_parameter_declarator *parm
+    = make_parameter_declarator (&decl_specifiers,
+				 declarator,
+				 default_argument,
+				 param_loc,
+				 template_parameter_pack_p);
+  /* For std::meta::default_argument_of: the tokens after the `='.  */
+  if (flag_token_reflections
+      && default_argument
+      && !xobj_param_p
+      && eq_token >= token_refl_first
+      && defarg_last <= token_refl_last)
+    {
+      parm->defarg_tok_first = eq_token + 1 - token_refl_first;
+      parm->defarg_tok_last = defarg_last - token_refl_first;
+    }
+  return parm;
 }
 
 /* Parse a default argument and return it.
@@ -32829,6 +33090,16 @@ cp_parser_member_declaration (cp_parser* parser)
 				   &decl_specifiers,
 				   width, initializer,
 				   attributes);
+
+	      /* For std::meta::default_initializer_of.  */
+	      if (flag_token_reflections
+	          && initializer
+	          && TREE_CODE (initializer) == DEFERRED_PARSE
+	          && decl
+	          && TREE_CODE (decl) == FIELD_DECL)
+	        cp_parser_note_tokens (decl,
+				       DEFPARSE_TOKENS (initializer)->first,
+				       DEFPARSE_TOKENS (initializer)->last);
 	    }
 	  else
 	    {
@@ -33084,6 +33355,16 @@ cp_parser_member_declaration (cp_parser* parser)
 		  decl = grokfield (declarator, &decl_specifiers,
 				    initializer, /*init_const_expr_p=*/true,
 				    asm_specification, attributes);
+
+		  /* For std::meta::default_initializer_of.  */
+		  if (flag_token_reflections
+		      && initializer
+		      && TREE_CODE (initializer) == DEFERRED_PARSE
+		      && decl
+		      && TREE_CODE (decl) == FIELD_DECL)
+		    cp_parser_note_tokens (decl,
+					   DEFPARSE_TOKENS (initializer)->first,
+					   DEFPARSE_TOKENS (initializer)->last);
 
 		  if (parser->fully_implicit_function_template_p)
 		    {
@@ -37674,6 +37955,7 @@ cp_parser_function_definition_after_declarator (cp_parser* parser,
      `__transaction_relaxed`, then we are looking at either function-try-block
      or function-transaction-block.  Note that all of these include the
      function-body.  */
+  cp_token *body_first = parser->lexer->next_token;
   if (cp_lexer_next_token_is_keyword (parser->lexer, RID_TRANSACTION_ATOMIC))
     cp_parser_function_transaction (parser, RID_TRANSACTION_ATOMIC);
   else if (cp_lexer_next_token_is_keyword (parser->lexer,
@@ -37684,6 +37966,9 @@ cp_parser_function_definition_after_declarator (cp_parser* parser,
   else
     cp_parser_ctor_initializer_opt_and_function_body
       (parser, /*in_function_try_block=*/false);
+  /* For std::meta::function_body_of.  */
+  cp_parser_note_tokens (current_function_decl, body_first,
+			 parser->lexer->next_token);
 
   /* Finish the function.  */
   fn = finish_function (inline_p);

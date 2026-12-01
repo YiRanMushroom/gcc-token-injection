@@ -7096,6 +7096,9 @@ struct cp_parameter_declarator {
   cp_declarator *declarator;
   /* The default-argument expression, or NULL_TREE, if none.  */
   tree default_argument;
+  /* With -ftoken-reflections, the tokens of the default argument: a range
+     for note_token_reflection_range.  Both zero if there is none.  */
+  unsigned defarg_tok_first, defarg_tok_last;
   /* True iff this is a template parameter pack.  */
   bool template_parameter_pack_p;
   /* Location within source.  */
@@ -9616,6 +9619,11 @@ extern tree cxx_eval_token_builtin (const constexpr_ctx *, tree, int, bool *,
 				    bool *, tree *);
 extern bool token_seqs_equal_p (tree, tree);
 extern tree token_seq_of_value (tree);
+extern void note_token_reflection_range (tree, unsigned, unsigned,
+					 bool = false);
+extern tree token_reflection_of (location_t, tree, int);
+extern void merge_token_reflections (tree, tree);
+extern void copy_token_reflections (tree, tree);
 /* In reflect.cc.  */
 extern int meta_operator_from_symbol (location_t, const char *);
 extern const char *meta_operator_symbol (location_t, unsigned HOST_WIDE_INT);

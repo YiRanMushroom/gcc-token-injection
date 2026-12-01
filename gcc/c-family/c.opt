@@ -2377,6 +2377,10 @@ ftoken-injection
 C++ ObjC++ Var(flag_token_injection) Init(0)
 Enable experimental P3294 token sequences and token injection.  Implies -freflection.
 
+ftoken-reflections
+C++ ObjC++ Var(flag_token_reflections) Init(0)
+Enable experimental token reflections (std::meta::function_body_of and friends).  Implies -ftoken-injection.
+
 freplace-objc-classes
 ObjC ObjC++ LTO Var(flag_replace_objc_classes)
 Used in Fix-and-Continue mode to indicate that object files may be swapped in at runtime.

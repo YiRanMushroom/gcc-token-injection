@@ -1281,6 +1281,11 @@ c_common_post_options (const char **pfilename)
   if (flag_immediate_escalation && cxx_dialect < cxx20)
     flag_immediate_escalation = 0;
 
+  /* -ftoken-reflections (project extension X1) is built on token
+     sequences.  */
+  if (flag_token_reflections)
+    flag_token_injection = 1;
+
   /* -ftoken-injection (P3294) is built on reflection.  */
   if (flag_token_injection)
     flag_reflection = 1;

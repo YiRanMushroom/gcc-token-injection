@@ -21483,6 +21483,9 @@ tsubst_lambda_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 
       tree fn = oldtmpl ? DECL_TEMPLATE_RESULT (inst) : inst;
 
+      /* For std::meta::function_body_of.  */
+      copy_token_reflections (oldfn, fn);
+
       /* Let finish_function set this.  */
       DECL_DECLARED_CONSTEXPR_P (fn) = false;
 

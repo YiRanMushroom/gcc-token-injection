@@ -3277,6 +3277,67 @@ eval_variable_of (location_t loc, const constexpr_ctx *ctx, tree r,
   return get_reflection_raw (loc, r, REFLECT_UNDEF);
 }
 
+/* Token reflections (project extension X1): process
+   std::meta::__default_argument_tokens (WHICH 0),
+   __default_initializer_tokens (1), __member_initializer_tokens (2) and
+   __function_body_tokens (3), the functions behind default_argument_of,
+   default_initializer_of, member_initializers_of and function_body_of.
+   Returns: a reflection of kind REFLECT_TOKENS holding the tokens as
+   written.
+   Throws: meta::exception if R is not the right kind of entity or no such
+   tokens were written in this translation unit.  */
+
+static tree
+eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
+		       reflect_kind kind, int which, bool *non_constant_p,
+		       tree *jump_target, tree fun)
+{
+  const char *msg;
+  bool ok;
+  switch (which)
+    {
+    case 0:
+      ok = eval_is_function_parameter (r, kind) == boolean_true_node;
+      if (ok)
+	r = maybe_update_function_parm (r);
+      msg = (ok
+	     ? "parameter has no default argument written in this "
+	       "translation unit"
+	     : "reflection does not represent a function parameter");
+      break;
+    case 1:
+      ok = (kind == REFLECT_UNDEF
+	    && eval_is_nonstatic_data_member (r) == boolean_true_node);
+      msg = (ok
+	     ? "member has no default member initializer written in this "
+	       "translation unit"
+	     : "reflection does not represent a non-static data member");
+      break;
+    default:
+      ok = false;
+      msg = "reflection does not represent a function";
+      if (kind != REFLECT_UNDEF)
+	break;
+      r = maybe_get_first_fn (r);
+      if (DECL_FUNCTION_TEMPLATE_P (r))
+	r = DECL_TEMPLATE_RESULT (r);
+      if (TREE_CODE (r) != FUNCTION_DECL)
+	break;
+      if (which == 2 && !DECL_CONSTRUCTOR_P (r))
+	{
+	  msg = "reflection does not represent a constructor";
+	  break;
+	}
+      ok = true;
+      msg = "function has no body written in this translation unit";
+      break;
+    }
+  if (ok)
+    if (tree t = token_reflection_of (loc, r, which))
+      return t;
+  return throw_exception (loc, ctx, msg, fun, non_constant_p, jump_target);
+}
+
 /* Process std::meta::return_type_of.
    Returns: The reflection of the return type of the function or function type
    represented by r.
@@ -8402,6 +8463,14 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 			     fun);
     case METAFN_DEALIAS:
       return eval_dealias (loc, h, kind);
+    case METAFN_DEFAULT_ARGUMENT_TOKENS:
+    case METAFN_DEFAULT_INITIALIZER_TOKENS:
+    case METAFN_MEMBER_INITIALIZER_TOKENS:
+    case METAFN_FUNCTION_BODY_TOKENS:
+      return eval_token_reflection (loc, ctx, h, kind,
+				    minfo->code
+				    - METAFN_DEFAULT_ARGUMENT_TOKENS,
+				    non_constant_p, jump_target, fun);
     case METAFN_HAS_TEMPLATE_ARGUMENTS:
       return eval_has_template_arguments (h);
     case METAFN_TEMPLATE_OF:
