@@ -10900,6 +10900,27 @@ build_std_meta_call (location_t loc, const char *name,
 			   /*koenig_p=*/false, tf_warning_or_error);
 }
 
+/* E is the operand of an interpolator.  If it names a constexpr variable
+   of an enclosing function, return the value of the variable: the operand
+   is passed to std::meta::__interp by reference, which would be an odr-use
+   and need a capture in a lambda or a consteval block.  */
+
+static tree
+token_interpolator_constant_operand (tree e)
+{
+  tree v = tree_strip_any_location_wrapper (e);
+  if (VAR_P (v)
+      && !processing_template_decl
+      && outer_automatic_var_p (v)
+      && decl_constant_var_p (v))
+    {
+      tree c = decl_really_constant_value (v);
+      if (c != v)
+	return c;
+    }
+  return e;
+}
+
 /* Parse the operand of an interpolator and return the expression, of type
    std::meta::token_sequence, that yields the tokens to insert:
 
@@ -10934,7 +10955,7 @@ cp_parser_token_interpolator_operand (cp_parser *parser, location_t loc)
     }
   if (error_operand_p (e))
     return error_mark_node;
-  vec_safe_push (args, e);
+  vec_safe_push (args, token_interpolator_constant_operand (e));
   return build_std_meta_call (loc, "__interp", &args);
 }
 
@@ -11002,6 +11023,7 @@ cp_parser_token_interpolator (cp_parser *parser)
 		}
 	      if (!error_operand_p (e))
 		{
+		  e = token_interpolator_constant_operand (e);
 		  releasing_vec args (make_tree_vector_single (e));
 		  e = build_std_meta_call (loc, "__interp", &args);
 		}
