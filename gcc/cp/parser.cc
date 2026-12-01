@@ -12539,6 +12539,18 @@ struct decl_cloner
     return e;
   }
 
+  /* The same for the constraint-expression C of a template.  */
+  tree subst_reqs (tree c)
+  {
+    if (tree outer = outer_template_args (tmpl))
+      {
+	++processing_template_decl;
+	c = tsubst_constraint (c, outer, tf_warning_or_error, NULL_TREE);
+	--processing_template_decl;
+      }
+    return c;
+  }
+
   /* requires (C)  */
   void requires_clause (tree c)
   {
@@ -12581,7 +12593,7 @@ struct decl_cloner
 	tparm_list (tparms, true, true);
 	punct (CPP_GREATER);
 	if (tree c = TEMPLATE_PARMS_CONSTRAINTS (DECL_TEMPLATE_PARMS (tmpl)))
-	  requires_clause (c);
+	  requires_clause (subst_reqs (c));
       }
     if (DECL_STATIC_FUNCTION_P (fn))
       kw (RID_STATIC);
@@ -12650,7 +12662,7 @@ struct decl_cloner
       ident (get_identifier ("override"));
     if (tmpl)
       if (tree c = get_trailing_function_requirements (fn))
-	requires_clause (subst (c));
+	requires_clause (subst_reqs (c));
     return NULL;
   }
 

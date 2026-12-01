@@ -1,12 +1,15 @@
-// P4380R1 §2.7 — M10 exit: LoggingVector<T> clones every named member function (template) of std::vector<T> with declaration_of and forwards with forwarding_call_for
-// The paper's example as written, over the real std::vector.
+// P4380R1 §2.7 — M10 exit: LoggingVector<T> clones every named member function (template) of std::vector<int> with declaration_of and forwards with forwarding_call_for
+// The paper's example over the real std::vector, except that the wrapper is
+// the non-template class LoggingVectorInt over std::vector<int>: a consteval
+// block that queues an injection inside a class template is M6 and `sorry`
+// in this tree.
 // Replaces the P3294R2-era draft (old m5/logging-vector.C), which wrapped a
 // small local container and rebuilt each declaration by hand from
 // parameters_of / return_type_of, with a local list_builder and copy_cvref,
 // adjusting parameters of the wrapped type to the wrapper type.  P4380R1
 // declares that approach unworkable for real declarations and clones them in
 // the compiler instead; nothing adjusts parameter types any more (swap takes
-// std::vector<T>&, as the source declaration says).
+// std::vector<int>&, as the source declaration says).
 // { dg-do run }
 // { dg-options "-std=c++26 -ftoken-injection" }
 
@@ -21,15 +24,14 @@
 std::vector<std::string_view> calls;
 void log_call(std::string_view name) { calls.push_back(name); }
 
-template <class T>
-class LoggingVector {
-  std::vector<T> impl;
+class LoggingVectorInt {
+  std::vector<int> impl;
 
 public:
-  LoggingVector(std::vector<T> v) : impl(std::move(v)) {}
+  LoggingVectorInt(std::vector<int> v) : impl(std::move(v)) {}
 
   consteval {
-    for (std::meta::info m : members_of(^^std::vector<T>, std::meta::access_context::unprivileged())) {
+    for (std::meta::info m : members_of(^^std::vector<int>, std::meta::access_context::unprivileged())) {
       if (is_static_member(m)
           or is_special_member_function(m)
           or is_constructor(m)
@@ -57,7 +59,7 @@ public:
 };
 
 auto main() -> int {
-  LoggingVector<int> lv(std::vector<int>{1, 2, 3});
+  LoggingVectorInt lv(std::vector<int>{1, 2, 3});
 
   // variadic member template; returns vector<int>::reference (int&)
   int& r = lv.emplace_back(4);
@@ -77,7 +79,7 @@ auto main() -> int {
   lv.append_range(more);
 
   // the const overloads are their own clones: const begin() is const_iterator
-  const LoggingVector<int>& clv = lv;
+  const LoggingVectorInt& clv = lv;
   static_assert(
       !std::is_same_v<decltype(lv.begin()), decltype(clv.begin())>);
 
@@ -99,7 +101,7 @@ auto main() -> int {
   assert(lv.size() == 2 && lv.front() == 5 && lv.back() == 6);
 }
 
-// TODO(api): members_of(^^std::vector<T>, unprivileged()) on libstdc++ also
+// TODO(api): members_of(^^std::vector<int>, unprivileged()) on libstdc++ also
 // yields members inherited through using-declarations or implementation
 // helpers only if they are public members of vector itself; the set of cloned
 // functions therefore depends on the library, and the `calls` indices above

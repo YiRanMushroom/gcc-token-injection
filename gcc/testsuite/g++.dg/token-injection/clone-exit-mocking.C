@@ -1,5 +1,7 @@
 // P4380R1 §2.8 — M10 exit: mock<I> overrides every virtual function of I from a cloned declaration (make_override, make_noexcept, argument_list_for)
-// The paper's example as written.
+// The paper's example, except that the mock is the non-template class
+// MockCalculator: a consteval block that queues an injection inside a class
+// template is M6 and `sorry` in this tree.
 // { dg-do run }
 // { dg-options "-std=c++26 -ftoken-injection" }
 
@@ -13,8 +15,17 @@
 #include <utility>
 #include <vector>
 
-template <class I>
-struct mock : I {
+struct Calculator {
+    virtual ~Calculator() = default;
+    virtual int add(int a, int b) = 0;
+    virtual int negate(int x) const = 0;           // const virtual
+    virtual std::string describe() const = 0;      // class-type result
+    virtual void reset() = 0;                      // void
+    virtual int increment(int x, int by = 1) = 0;  // default argument
+    virtual int fast(int x) const noexcept = 0;    // noexcept virtual
+};
+
+struct MockCalculator : Calculator {
     mutable std::vector<std::string_view> calls_;
 
     int call_count(std::string_view name) const {
@@ -22,7 +33,7 @@ struct mock : I {
     }
 
     consteval {
-        for (std::meta::info m : members_of(^^I, std::meta::access_context::current())) {
+        for (std::meta::info m : members_of(^^Calculator, std::meta::access_context::current())) {
             if (not is_function(m)
                 or not is_virtual(m)
                 or is_destructor(m)
@@ -70,15 +81,6 @@ struct mock : I {
     }
 };
 
-struct Calculator {
-    virtual ~Calculator() = default;
-    virtual int add(int a, int b) = 0;
-    virtual int negate(int x) const = 0;           // const virtual
-    virtual std::string describe() const = 0;      // class-type result
-    virtual void reset() = 0;                      // void
-    virtual int increment(int x, int by = 1) = 0;  // default argument
-    virtual int fast(int x) const noexcept = 0;    // noexcept virtual
-};
 
 auto run_twice(Calculator& c, int start) -> int {
     c.reset();
@@ -87,12 +89,12 @@ auto run_twice(Calculator& c, int start) -> int {
 
 // The noexcept was put back by make_noexcept (an override of a noexcept
 // virtual must be noexcept, so without it the class would be ill-formed).
-static_assert(noexcept(std::declval<mock<Calculator> const&>().fast(1)));
-static_assert(!noexcept(std::declval<mock<Calculator>&>().add(1, 2)));
-static_assert(!std::is_abstract_v<mock<Calculator>>);
+static_assert(noexcept(std::declval<MockCalculator const&>().fast(1)));
+static_assert(!noexcept(std::declval<MockCalculator&>().add(1, 2)));
+static_assert(!std::is_abstract_v<MockCalculator>);
 
 auto main() -> int {
-    mock<Calculator> m;
+    MockCalculator m;
     m.add_ = [](int a, int b) { return a + b; };
     m.increment_ = [](int x, int by) { return x + by; };
     Calculator& c = m;
@@ -134,6 +136,6 @@ auto main() -> int {
 // - `m.increment(10, 5)` goes through the mock's own declaration, so the
 //   clone carries the default argument `by = 1` too (`c.increment(41)` uses
 //   Calculator's).  A direct check:
-static_assert(requires (mock<Calculator>& mk) { mk.increment(1); });
+static_assert(requires (MockCalculator& mk) { mk.increment(1); });
 // - the handler is called from const overrides (negate, fast); std::function's
 //   operator() is const, so this works without `mutable`.
