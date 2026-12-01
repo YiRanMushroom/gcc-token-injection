@@ -938,7 +938,7 @@ approach of `recon/spike-late-parse.md`, "bind" scheme).
 | How template parameter names are found | Bound to the arguments (a `TYPE_DECL` for a type, the template for a template template parameter, a `CONST_DECL` holding the value for a non-type parameter). The tokens are parsed as non-dependent code: no `typename` / `template` disambiguators are needed, and none of the tokens is ever a template pattern |
 | Partial specializations | The block of the partial specialization runs, with the partial specialization's own parameter names bound to the deduced arguments |
 | Explicit specializations | Not templates: the M3 path at the definition |
-| Access of injected members | The access in effect where the block was written (recorded on the `STATIC_ASSERT` with `TREE_PRIVATE` / `TREE_PROTECTED`; GCC kept no access for it). An access specifier inside injected tokens lasts until the next member of the pattern |
+| Access of injected members | The access in effect where the block was written (recorded on the `STATIC_ASSERT` with `TREE_PRIVATE` / `TREE_PROTECTED`; GCC kept no access for it). An access specifier inside injected tokens lasts until the next access-specifier written in the template (follow-up below) |
 | When a block that depends on no template parameter runs | Per instantiation, like every block in a template (GCC's deferral; not changed). Its declarations are therefore never visible to the template's own code, which is checked at the definition (`template-function-template-nondependent-block.C`) |
 | Name lookup in the tokens | At the point where GCC instantiates: the scope of the specialization, then the enclosing namespace as it is then. For a function template that is usually the end of the translation unit, so names declared after the template are found, and a namespace-form injection from a function template body happens only then |
 | Errors in the tokens | Hard errors, with the "In instantiation of" chain and the "in token sequence injected here" note. Not a substitution failure in any context |
@@ -971,3 +971,33 @@ The paper's §2.1 type erasure example is `template-exit-type-erasure.C`.
   walk and the generated members parsed from tokens; if the real class is
   to have only the generated ones, the walk has to target a hidden
   prototype specialization.
+
+### Follow-up (user decisions of 2026-12-01)
+
+Decided, no change: template parameters stay usable by name in injected
+tokens; an ill-formed injection is a hard error, never a substitution
+failure; a block that depends on no template parameter runs once per
+instantiation (no cache: KNOWN_ISSUES 70).
+
+- **Loop and switch context.** `cp_parser_consteval_block` records
+  `parser->in_statement` and `in_switch_statement_p` of a block-scope
+  consteval block in `cp_consteval_block_in_statement`;
+  `finish_static_assert` stores it on the deferred `STATIC_ASSERT`
+  (`STATIC_ASSERT_IN_STATEMENT`, a new field); `tsubst_stmt` puts it back
+  in the global around the evaluation and the injection, and
+  `cp_inject_into_function_instantiation` gives it to its parser. So
+  `break`, `continue`, `case` and `default` in injected statements are
+  accepted exactly where they would be at the block's position, also for
+  `immediate_injection`. `break_maybe_infinite_loop` had to tolerate the
+  missing loop stack (loops are not tracked for `-Wreturn-type` during
+  instantiation).
+- **Access-specifier left by injected tokens.** Instantiation takes the
+  access of each member from its declaration, so a `private:` at the end
+  of injected tokens had no effect on the pattern's following members.
+  Now every access-specifier written in a class template adds a marker to
+  `CLASSTYPE_DECL_LIST` (a `STATIC_ASSERT` without condition,
+  `STATIC_ASSERT_ACCESS_MARKER_P`; only with `-ftoken-injection`).
+  `instantiate_class_template` remembers the access in effect after a
+  block if the injection changed it (`injected_access`), applies it to the
+  members and nested classes that follow and to later blocks, and forgets
+  it at the next marker.

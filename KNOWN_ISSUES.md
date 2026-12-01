@@ -421,12 +421,9 @@ above.
     Tests: `template-template-late-name-lookup.C`,
     `template-function-template-nondependent-block.C`.
 
-65. **`break`, `continue`, `case` in statements injected at instantiation**
-    are rejected ("break statement not within loop or switch"): the new
-    parser does not know that the block stands in a loop or switch
-    (`tsubst_stmt` does not track it; the spike copied `in_statement` at
-    capture, which a STATIC_ASSERT has no room for). A whole loop or
-    switch inside the tokens is fine. Test: `template-neg.C`.
+65. **`break`, `continue`, `case` in statements injected at instantiation**:
+    fixed (M6 follow-up). The loop and switch context of the block is
+    recorded when the template is parsed. Test: `template-loop-context.C`.
 
 66. **Where lookup happens is GCC's point of instantiation.** For function
     templates usually the end of the translation unit: later declarations
@@ -443,9 +440,13 @@ above.
     prvalue; for a class-type parameter the template parameter object's
     identity is lost).
 
-68. **An access specifier in injected tokens** lasts until the next member
-    of the pattern (instantiation sets the access for each member), not to
-    the next access specifier as outside templates.
+68. **An access specifier in injected tokens**: fixed (M6 follow-up). It
+    lasts until the next access-specifier written in the template, as
+    outside templates. Not covered: a member enumeration of the pattern
+    that follows keeps its written access. Each access-specifier written
+    in a class template now adds an entry to `CLASSTYPE_DECL_LIST` (with
+    `-ftoken-injection` only); module streaming of such a class was not
+    tried. Test: `template-access-specifier.C`.
 
 69. **Not tested**: modules and PCH; `#pragma` in the tokens (segfaulted
     in the spike); blocks in local classes of function templates; friend
@@ -455,3 +456,20 @@ above.
     only compiled, not linked across translation units; unions; constraint
     checking order when an injected member is needed while the class is
     still being instantiated.
+
+70. **A block that depends on no template parameter is still evaluated
+    for every instantiation** (the user decided the semantics stay; a
+    cache of the queued sequences was considered and not built). GCC has
+    no "non-dependent" notion for these blocks: the block is a lambda
+    written in a template, so its closure type and call are dependent by
+    construction, and deciding independence means walking the lambda body
+    for uses of template parameters and of enclosing declarations. On top
+    of that the evaluation itself would have to report that it made no
+    reflection query whose answer depends on the specialization
+    (`members_of(^^S)`, `access_context::current()`,
+    `macro_expansion_context`, `define_aggregate`, ...), which needs a
+    flag set at every such query in `reflect.cc`, and `immediate_injection`
+    could not be cached at all because it parses during the evaluation.
+    That is a new analysis plus an audit of the metafunctions, not a small
+    change, and the saving is only the constant evaluation: the tokens
+    are parsed per instantiation either way.
