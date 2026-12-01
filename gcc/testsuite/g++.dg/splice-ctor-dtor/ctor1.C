@@ -114,7 +114,7 @@ main ()
   if (n != 8)
     __builtin_abort ();
 
-  // Braces: the elements are the arguments.
+  // Braces: list-initialization with that constructor (see brace1.C).
   S j = [:c_ii:]{1, 2};
   if (j.a != 1 || j.b != 2 || j.which != 1)
     __builtin_abort ();

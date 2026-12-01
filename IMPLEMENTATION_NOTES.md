@@ -682,7 +682,7 @@ expression") is issued from the same place with the same text.
 | Construct | Status |
 |---|---|
 | `[:ctor:](args)` | prvalue of the constructor's class, direct-initialized by a call to exactly that constructor |
-| `[:ctor:]{args}` | the same call, the elements being the arguments; only when the splice is not dependent |
+| `[:ctor:]{args}` | direct-list-initialization with exactly that constructor (ordered evaluation, no narrowing, `initializer_list` formed for an initializer-list constructor); only when the splice is not dependent |
 | `[:ctor_tmpl:](args)`, `template [:ctor_tmpl:]<targs>(args)` | constructor templates, with deduction or explicit template arguments |
 | `obj.[:dtor:]()`, `ptr->[:dtor:]()` | explicit destructor call, type `void` |
 | dependent `[:R:](args)`, `template [:R:]<targs>(args)`, `p->[:R:]()` | checked at instantiation; work when `R` turns out to be a constructor or destructor |
@@ -731,14 +731,36 @@ p->[:^^S::~S:]();           // same as p->~S()
    indeterminate; `build_value_init` zero-initializes first. With a
    user-provided default constructor it is a plain call.
 7. **Abstract class**: error "cannot construct an object of abstract type".
-8. **Braces.** `[:ctor:]{a, b}` is `[:ctor:](a, b)`: the elements are the
-   arguments. It is not list-initialization: no narrowing check, an
-   `initializer_list` constructor receives N arguments, not a list (write
-   `[:c:]({1, 2, 3})`), designators are ignored. It is parsed inside
-   `cp_parser_splice_expression`, only when the splice is already known to
-   designate a constructor: after a dependent splice `{` cannot be taken,
-   because `requires [:R:] { ... }` (a requires-clause followed by a
-   function body) has the same shape.
+8. **Braces are direct-list-initialization with the spliced constructor**
+   (user correction; the first version treated `{a, b}` as `(a, b)`).
+   `[:ctor:]{a, b}` keeps every rule of `T{a, b}` except the choice of the
+   constructor: the elements are evaluated strictly left to right, a
+   narrowing conversion is ill-formed (same diagnostic as `T{2.5}`: an
+   error for a constant, the `-Wnarrowing` warning for a non-constant, as
+   GCC does everywhere), and when the spliced constructor is an
+   initializer-list constructor the elements form the `initializer_list`
+   (`[:il_ctor:]{1, 2, 3}`); for any other constructor the elements are
+   the arguments, even if the class has an initializer-list constructor
+   that `T{...}` would have preferred. A designated list is an error.
+   Mechanism: the parser passes the list as the single argument with
+   `CONSTRUCTOR_IS_DIRECT_INIT` set, exactly what `T{...}` hands to
+   `build_special_member_call`; `build_new_method_call` then runs
+   `add_list_candidates` on the one-candidate set, which gives the two
+   phases, `LOOKUP_NO_NARROWING`, and `LOOKUP_LIST_INIT_CTOR` (from which
+   `build_over_call` sets `CALL_EXPR_ORDERED_ARGS`). Two cases where that
+   code would not call the spliced constructor are unpacked into plain
+   arguments in `build_spliced_ctor_call` first: an empty list (it would
+   value-initialize whatever the constructor is; now `[:default_ctor:]{}`
+   is `[:default_ctor:]()`, decision 6, and `{}` with any other constructor
+   is a call with no arguments) and an aggregate class (it would do
+   aggregate initialization; only the implicit default/copy/move
+   constructors exist there). `[:il_ctor:]{}` therefore passes no
+   arguments, where `T{}` would not pick that constructor at all.
+   The braced list is parsed inside `cp_parser_splice_expression`, only
+   when the splice is already known to designate a constructor: after a
+   dependent splice `{` cannot be taken, because `requires [:R:] { ... }`
+   (a requires-clause followed by a function body) has the same shape.
+   Dependent elements after a non-dependent splice are fine.
 9. **Constructor templates** work with deduction and with explicit
    arguments; a reflection of a specialization from `substitute` also
    works. The template-id is not resolved to a specialization up front
@@ -785,5 +807,6 @@ p->[:^^S::~S:]();           // same as p->~S()
 
 Tests: `gcc/testsuite/g++.dg/splice-ctor-dtor/` (`ctor1.C` forms and
 elision, `ctor2.C` constant expressions and special cases, `ctor3.C`
-templates, `dtor1.C`, `dtor2.C` constant evaluation, `template1.C`
-dependent splices, `error1.C`, `noflag1.C`).
+templates, `brace1.C` and `brace2.C` the braced form and its errors,
+`dtor1.C`, `dtor2.C` constant evaluation, `template1.C` dependent splices,
+`error1.C`, `noflag1.C`).

@@ -86,8 +86,7 @@ struct L
   constexpr L (std::initializer_list<int> l) : n (l.size ()) {}
 };
 static_assert ([:ctor (^^L, 1):]({1, 2, 3}).n == 3);
-// The elements of a braced list are the arguments, not an initializer_list.
-auto l3 = [:ctor (^^L, 1):]{1, 2, 3};	// { dg-error "no matching function for call to .L::L.int, int, int." }
+static_assert ([:ctor (^^L, 1):]{1, 2, 3}.n == 3);
 
 struct I
 {

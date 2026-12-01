@@ -9375,6 +9375,23 @@ build_spliced_ctor_call (tree fn, vec<tree, va_gc> **args,
   tree type = DECL_CONTEXT (fn);
   if (abstract_virtuals_error (NULL_TREE, type, complain))
     return error_mark_node;
+  /* [:ctor:]{...} arrives as one list marked CONSTRUCTOR_IS_DIRECT_INIT, and
+     build_new_method_call does for it what it does for T{...}
+     (add_list_candidates: an initializer-list constructor takes the list,
+     any other one the elements, no narrowing, left-to-right evaluation).
+     Two cases it would not give to FN are unpacked here: an empty list
+     (value-initialization whatever FN is) and an aggregate class
+     (aggregate initialization); for those the elements are plain
+     arguments.  */
+  vec<tree, va_gc> *unpacked = NULL;
+  if (vec_safe_length (*args) == 1
+      && DIRECT_LIST_INIT_P ((**args)[0])
+      && (CONSTRUCTOR_NELTS ((**args)[0]) == 0 || CP_AGGREGATE_TYPE_P (type)))
+    {
+      unpacked = make_tree_vector ();
+      unpacked = append_ctor_to_tree_vector (unpacked, (**args)[0]);
+      args = &unpacked;
+    }
   /* As for T(), an implicit or defaulted default constructor
      value-initializes; calling a trivial one would leave nothing to read.  */
   if (vec_safe_is_empty (*args)

@@ -337,10 +337,15 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
     splice already known to designate a constructor; see X5 decision 8.
     Use parentheses in templates.
 
-47. **The braced form is not list-initialization.** No narrowing check, no
-    `initializer_list` constructor selection (`[:il_ctor:]{1, 2, 3}` is "no
-    matching function for call to 'L::L(int, int, int)'"), designators are
-    silently dropped.
+47. **Corners of the braced form** (it is list-initialization with the
+    spliced constructor, X5 decision 8). An empty list and a list for an
+    aggregate class are passed as plain arguments: `[:il_ctor:]{}` is a call
+    with no arguments ("no matching function"; write `[:il_ctor:]({})` for
+    an empty list), and `[:copy_ctor_of_aggregate:]{a}` is
+    `[:copy_ctor_of_aggregate:](a)`. A mismatch names the list, not the
+    elements (`no matching function for call to
+    'S::S(<brace-enclosed initializer list>)'`). Narrowing of a non-constant is the `-Wnarrowing` warning,
+    not an error, as for `T{x}` in GCC.
 
 48. **Access is checked for a destructor splice.** `p->[:private_dtor:]()`
     is "is private within this context", although a constructor splice does

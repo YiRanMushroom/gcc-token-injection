@@ -6837,16 +6837,17 @@ cp_parser_splice_expression (cp_parser *parser, bool template_p,
     {
       /* [:ctor:](args): the postfix-expression loop sees the constructor
 	 as the callee and finish_call_expr does the rest.  [:ctor:]{args}
-	 is the same call with the elements as the arguments.  */
+	 is direct-list-initialization with that constructor: the list is
+	 the one argument, marked as T{...} marks it.  */
       if (cp_lexer_next_token_is_not (parser->lexer, CPP_OPEN_BRACE))
 	return t;
       bool non_constant_p;
       tree init = cp_parser_braced_list (parser, &non_constant_p);
       if (init == error_mark_node)
 	return error_mark_node;
+      CONSTRUCTOR_IS_DIRECT_INIT (init) = 1;
       releasing_vec args;
-      for (constructor_elt &e : CONSTRUCTOR_ELTS (init))
-	vec_safe_push (args, e.value);
+      vec_safe_push (args, init);
       return finish_call_expr (t, &args, /*disallow_virtual=*/false,
 			       /*koenig_p=*/false, tf_warning_or_error);
     }

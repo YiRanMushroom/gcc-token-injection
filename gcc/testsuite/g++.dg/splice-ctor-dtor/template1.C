@@ -123,7 +123,7 @@ main ()
   S s = call<ctor (^^S)> (4, 5);
   if (s.a != 4 || s.b != 5)
     __builtin_abort ();
-  if (make<S> ().b != 3 || nondep (1.5) != 4 || nondep2<char> () != 7)
+  if (make<S> ().b != 3 || nondep ('a') != 'a' + 3 || nondep2<char> () != 7)
     __builtin_abort ();
   if (tmpl<ctor_template (^^S)> (short (1)) != sizeof (short) + 1)
     __builtin_abort ();
