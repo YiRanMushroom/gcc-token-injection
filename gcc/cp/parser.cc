@@ -14783,6 +14783,92 @@ struct decl_cloner
   }
 };
 
+/* Load the native macro library PATH for native_call; NULL after an error
+   at LOC.  native_lib_sym: the address of SYM in library H, or NULL.  */
+
+#ifdef _WIN32
+/* The few kernel32 functions needed, declared here rather than including
+   <windows.h> (and its macros) into this file.  */
+extern "C" {
+__declspec(dllimport) void *__stdcall LoadLibraryExA (const char *, void *,
+						      unsigned long);
+__declspec(dllimport) void *__stdcall GetProcAddress (void *, const char *);
+__declspec(dllimport) unsigned long __stdcall GetFullPathNameA (const char *,
+								unsigned long,
+								char *,
+								char **);
+__declspec(dllimport) unsigned long __stdcall GetLastError (void);
+__declspec(dllimport) unsigned long __stdcall FormatMessageA (unsigned long,
+							      const void *,
+							      unsigned long,
+							      unsigned long,
+							      char *,
+							      unsigned long,
+							      void *);
+}
+
+/* PATH may use / or \.  A path with a directory part is made absolute and
+   loaded with LOAD_WITH_ALTERED_SEARCH_PATH, so that the DLLs it depends
+   on are searched in its own directory first; a bare name is searched like
+   any DLL.  DLL imports are bound per module, so the library uses the C++
+   runtime it was linked with (there is no RTLD_DEEPBIND to ask for).  */
+
+static void *
+native_lib_open (location_t loc, const char *path)
+{
+  std::string p (path);
+  for (char &c : p)
+    if (c == '/')
+      c = '\\';
+  unsigned long flags = 0;
+  if (p.find_first_of ("\\:") != std::string::npos)
+    {
+      char full[32768];
+      unsigned long n = GetFullPathNameA (p.c_str (), sizeof full, full,
+					  NULL);
+      if (n && n < sizeof full)
+	p = full;
+      flags = 0x00000008; /* LOAD_WITH_ALTERED_SEARCH_PATH */
+    }
+  if (void *h = LoadLibraryExA (p.c_str (), NULL, flags))
+    return h;
+  unsigned long e = GetLastError ();
+  char msg[512];
+  /* FORMAT_MESSAGE_FROM_SYSTEM | IGNORE_INSERTS | MAX_WIDTH_MASK  */
+  unsigned long n = FormatMessageA (0x1000 | 0x200 | 0xff, NULL, e, 0, msg,
+				    sizeof msg, NULL);
+  while (n && (msg[n - 1] == ' ' || msg[n - 1] == '\r' || msg[n - 1] == '\n'))
+    n--;
+  msg[n] = '\0';
+  error_at (loc, "cannot load native macro library: %s: error %lu: %s",
+	    p.c_str (), e, msg);
+  return NULL;
+}
+
+static void *
+native_lib_sym (void *h, const char *sym)
+{
+  return GetProcAddress (h, sym);
+}
+#else
+static void *
+native_lib_open (location_t loc, const char *path)
+{
+  /* RTLD_DEEPBIND: the library uses its own libstdc++, not the symbols of
+     the one linked into the compiler.  */
+  void *h = dlopen (path, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+  if (!h)
+    error_at (loc, "cannot load native macro library: %s", dlerror ());
+  return h;
+}
+
+static void *
+native_lib_sym (void *h, const char *sym)
+{
+  return dlsym (h, sym);
+}
+#endif
+
 /* std::meta::native_call: call the native function that the reflection FN
    represents, std::string_view FN (std::string_view), with TEXT and store
    the text it returns in RESULT.  The function is looked up by its
@@ -14832,24 +14918,21 @@ native_call (location_t loc, tree fn, const std::string &text,
     {
       loaded = true;
       for (const char *path : native_macro_libs)
-	{
-	  /* RTLD_DEEPBIND: the library uses its own libstdc++, not the
-	     symbols of the one linked into the compiler.  */
-	  void *h = dlopen (path, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
-	  if (h)
-	    handles.safe_push (h);
-	  else
-	    error_at (loc, "cannot load native macro library: %s",
-		      dlerror ());
-	}
+	if (void *h = native_lib_open (loc, path))
+	  handles.safe_push (h);
     }
 
   const char *sym = IDENTIFIER_POINTER (DECL_ASSEMBLER_NAME (fn));
-  /* A std::string_view as the psABI passes and returns it.  */
+  /* A std::string_view as the psABI passes and returns it: in two
+     registers on x86-64 SysV and AArch64; on Win64 the argument by
+     reference to a copy and the result through a hidden pointer.  GCC
+     classifies this struct exactly like libstdc++'s string_view (16 bytes,
+     trivially copyable) under either ABI, so the same code is right for
+     the ABI of the host cc1plus is built for.  */
   struct sv_abi { size_t len; const char *str; };
   union { void *p; sv_abi (*f) (sv_abi); } u = { NULL };
   for (void *h : handles)
-    if ((u.p = dlsym (h, sym)))
+    if ((u.p = native_lib_sym (h, sym)))
       break;
   if (!u.p)
     {

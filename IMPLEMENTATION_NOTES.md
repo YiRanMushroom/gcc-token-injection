@@ -2325,3 +2325,66 @@ no other branch; no branch added a tree code; only X1 changed
   `native_call(^^f, ^^{ 2 * 21 })` in a consteval block, compiled, linked
   and run with the build-int compiler; `declaration_of` (operation 7) in the
   same file.
+
+
+### Windows hosts (x86_64-w64-mingw32)
+
+Verified on Windows 11 with the package from `/opt/p3294/win/build-win.sh`
+(cc1plus.exe built by the Canadian cross, UCRT).
+
+- Loading: `native_lib_open`/`native_lib_sym` in `parser.cc` have a
+  `_WIN32` branch: `LoadLibraryExA` and `GetProcAddress`. The five kernel32
+  functions are declared by hand in `parser.cc` instead of including
+  `<windows.h>` (its macros would collide with names in the parser). It does
+  not depend on `ENABLE_PLUGIN`: the Windows package is configured with
+  `--disable-lto`, which disables plugins, and native_call works anyway
+  (the Linux branch needs only `<dlfcn.h>`, not plugin support, either).
+- Paths: `/` is turned into `\`. A path with a directory part (or a drive)
+  is made absolute (`GetFullPathNameA`) and loaded with
+  `LOAD_WITH_ALTERED_SEARCH_PATH`, so DLLs it depends on are searched in
+  its own directory first; a bare name (`macros.dll`) uses the normal DLL
+  search (which includes the current directory). `C:\x\m.dll`, `C:/x/m.dll`,
+  `.\m.dll`, `./m.dll` and `m.dll` all work; from Git Bash, MSYS rewrites
+  `-fnative-macro-lib=/c/x/m.dll` to `C:/x/m.dll` before g++ sees it. An
+  error prints the path and the system message ("error 126: The specified
+  module could not be found.").
+- Exports: `GetProcAddress` finds the Itanium-mangled name only if the DLL
+  exports it. GNU ld exports every global symbol of a DLL when no symbol is
+  `__declspec(dllexport)` and no `.def` file is given, so a plain
+  `g++ -shared` DLL works with no annotations (checked with `objdump -p`:
+  `_Z10embed_fileSt17basic_string_viewIcSt11char_traitsIcEE` and friends
+  are in the export table; libstdc++ symbols are filtered out by the
+  auto-export exclusions of ld, a few libgcc unwinder symbols leak,
+  harmless). If a library marks anything `dllexport`, auto-export is off
+  and the native metafunctions must be marked too;
+  `-Wl,--export-all-symbols` forces it. CMake's `WINDOWS_EXPORT_ALL_SYMBOLS`
+  is not needed with MinGW.
+- C++ runtime: there is no `RTLD_DEEPBIND`, and none is needed: the imports
+  of a DLL are bound to the DLLs it names, so it never resolves against the
+  libstdc++ linked statically into cc1plus.exe. What matters is that its
+  own `libstdc++-6.dll` is found when it is loaded (the `bin/` of the
+  compiler is not the directory of cc1plus.exe, and another MinGW on PATH
+  may come first). Simplest: link the macro DLL with `-static`
+  (`g++ -shared -static`): it then imports only kernel32 and the UCRT, and
+  carries its own libstdc++, libgcc and winpthread. `target_native_macros`
+  adds `-static` to the link of each macro library on `WIN32`.
+- ABI: unchanged code. On Win64 a 16-byte struct is passed by reference to
+  a caller-made copy (RDX) and returned through a hidden pointer (RCX), not
+  in registers; GCC applies that rule to `sv_abi` and to the
+  `std::string_view` of libstdc++ alike (both 16-byte trivially copyable
+  classes), and cc1plus.exe is compiled by mingw g++ for the same ABI.
+  Checked in the disassembly: the function in the DLL reads the argument
+  through `(%rdx)` and keeps `%rcx` as the result address; the
+  `sv_abi (*)(sv_abi)` call site passes exactly that. cc1plus is C++14, so
+  it cannot name `std::string_view` itself. A DLL built by MSVC is not
+  supported (MSVC mangling and string_view layout differ).
+- Manual use (Windows, compiler not on PATH):
+
+      g++ -std=c++26 -O2 -shared -static -o macros.dll macros.cpp
+      g++ -std=c++26 -fnative-macro-lib=C:/work/macros.dll -DDATA_PATH="\"C:/work/data.txt\"" main.cpp
+
+  `contrib/token-injection/example` builds with
+  `cmake -G Ninja -DCMAKE_CXX_COMPILER=<pkg>/bin/g++.exe` and its CTest
+  passes; touching `macros.cpp` relinks the DLL and recompiles `main.cpp`.
+  build-win.sh ships `contrib/token-injection/{cmake,example}` in
+  `<pkg>/share/token-injection/`.
