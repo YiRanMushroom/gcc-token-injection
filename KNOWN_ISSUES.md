@@ -1152,3 +1152,29 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     macro when the template is parsed (item 84). So moving code from a
     template into injected tokens can change which macro a call means.
     `integration-template-macros.C` uses a macro name that is no member.
+
+## X2 `class(metafn)` (2026-12-02)
+
+178. **Prototypes mangle like the real class.** A prototype is a class
+    named `Name` in the same scope (and the prototypes of `Box<int>` and
+    `Box<long>` are both a plain `Box`), so a symbol emitted for both (an
+    odr-used inline member function of the prototype, a template
+    specialized on both types, a vtable or typeinfo of a prototype) gets
+    the same assembler name. None of the tests emits a prototype symbol.
+    A local prototype has its own discriminator.
+179. **The class-head is parsed once per class.** The copied head (base
+    names, attributes, `alignas`) is parsed again for every intermediate
+    prototype and for `Name`: a warning in it is given that many times, and
+    a lambda in it gives a different closure type each time.
+180. **Class templates: the prototype is a re-parse, not an
+    instantiation** (decision in the X2 section): the written body is not
+    checked at the definition, `template_of(proto)` throws, `Box<U>` in the
+    written body does not name the template.
+181. **Not supported: `class(...)` on a member class of a class template
+    and on a local class of a function template** (`sorry`), and on
+    explicit or partial specializations (error).
+182. **A class(metafn) definition that is itself in injected tokens or a
+    macro expansion**: its first prototype is parsed from that buffer, so
+    X1 has no tokens for it and `member_specification_tokens_of` on it
+    throws (item 141). Prototypes of later stages and of class templates
+    are recorded explicitly and are not affected.

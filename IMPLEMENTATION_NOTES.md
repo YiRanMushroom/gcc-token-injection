@@ -13,7 +13,8 @@ Sections: X1 (token reflections, a project extension with its own flag
 `-ftoken-reflections`) first, then M2, M1, M3, M4, M5, M7, M8, the
 follow-up and the rounds 2026-12-01 b and 2026-12-02 of the mainline, then
 the branches merged into the integration tree in merge order (M6, X5,
-M10, X4) and the integration notes. The X1 section was written
+M10, X4) and the integration notes, and last X2 (class(metafn), flag
+`-fmetaclass`). The X1 section was written
 on a tree without injection; see "After the integration merge" at its end.
 
 ## X1: token reflections (project extension)
@@ -2770,3 +2771,131 @@ injection at instantiation; one mechanism is kept for each:
   it give the same result (raw-token macro beside an ordinary member;
   annotated member macro), and the statement form in a loop with
   `continue` in injected tokens.
+
+## X2: `class(metafn) Name { ... }` (project extension)
+
+Branch `x2-metaclass` on the integration tip `222ff182686`. Plan §3.4,
+milestones row X2, with the user decisions of 2026-12-02 (any callable
+constant expression, chains, class templates per instantiation, no
+metafunction on tokens).
+
+Flag: `-fmetaclass`. It implies `-ftoken-injection` (so `-freflection`)
+and defines `__cpp_impl_metaclass=202612L`. Without the flag `class(` is
+the old syntax error.
+
+### What exists
+
+| Construct | Status |
+|---|---|
+| `class(e) Name { body };`, also `struct(e)` and `union(e)` | `body` is parsed as a hidden prototype class; `e(^^prototype)` is constant-evaluated; the resulting tokens are parsed as the member-specification of the real class `Name` |
+| `class(a, b, c) Name { }` | a chain: the result of `a` is parsed as a second hidden prototype that is passed to `b`, and so on; the result of the last one is the body of `Name` |
+| `e` | any assignment-expression that can be called with one `std::meta::info` and whose result converts to `std::meta::token_sequence`: a function, an overload set, a template-id, a qualified name, `&f`, a callable object, a variable template of a callable (`with_mixins<A, B>`), `cond ? f : g` |
+| head extras | attributes, `final`, `alignas`, base-clause: apply to every prototype and to `Name` |
+| declarators after `}` | declare objects of the real class (`struct(m) V { } v, *p;`) |
+| nested and local classes | work (a local class in a function template does not, below) |
+| `template <...> class(e) Name { body };` | per instantiation: `body` is parsed as a prototype for the specialization, `e` runs, the result becomes the members of the specialization |
+| `member_specification_tokens_of(class_definition_of(proto))` (with `-ftoken-reflections`) | works for every prototype, also those parsed from tokens (second and later stages of a chain, prototypes of class templates); `base_clause_tokens_of` and `class_key_of` likewise |
+| `class(e) Name;`, `struct(e) X* p;` | error "'class(...)' must be followed by a class definition" |
+
+Exit examples, all run tests in `g++.dg/metaclass/`: `exit-interface.C`
+(P0707 interface), `exit-value.C` (private data, constructor from all
+members, getters, defaulted `==` and `<=>`), `exit-mixins.C`
+(`with_mixins<Counted, Named>` as a variable template of a callable,
+copying with X1), `exit-chain.C` (`class(value, value_check)`; the second
+checks the first's output and returns
+`member_specification_tokens_of(class_definition_of(proto))` unchanged),
+`exit-template.C` (`template <class T> struct(value) Box`).
+
+### Where things happen (`cp/parser.cc` unless said)
+
+- **Class-head** (`cp_parser_class_head`): after the class-key, with the
+  flag and a `(` next, `cp_parser_metaclass_head` first scans ahead for a
+  `{` after the matching `)` and the rest of the head. Without one it
+  fails the tentative parse, and `cp_parser_elaborated_type_specifier`
+  reports the error and skips the `( ... )`. With one it commits, parses
+  the comma-separated assignment-expressions and copies the class-key, the
+  rest of the class-head and the `{` as tokens (not yet parsed, so as
+  written). The result (a `TREE_VEC`) is pushed on `metaclass_heads`, a GC
+  root. The name must be an unqualified identifier. For a non-template
+  head `cp_metaclass_make_prototype` replaces `xref_tag`: a class type
+  with an implicit typedef named `Name`, context the current scope, never
+  pushed into that scope (a local one gets a discriminator).
+- **Class-specifier** (`cp_parser_class_specifier`): unchanged for the
+  prototype, which is parsed in place from the written tokens (so X1
+  records its member-specification, bodies, default arguments and NSDMIs
+  as for any class). At the end `cp_parser_metaclass_finish` runs the
+  chain (`cp_metaclass_run`, `cp_metaclass_apply`) and parses the real
+  class (`cp_parser_metaclass_class`): the tokens
+  `class-key head { result } ;` are materialized like an injection
+  (`cp_materialize_injection`, so entity tokens work and diagnostics get
+  the note "in token sequence injected here" at the class-key) and
+  `cp_parser_class_specifier` is called again on a pushed lexer. The real
+  class is therefore declared exactly like a class written there:
+  `xref_tag` finds a forward declaration, a second definition is a
+  redefinition error, member function bodies wait for the outermost class.
+  Its type is what the class-specifier returns. An intermediate prototype
+  is parsed the same way with `metaclass_hidden_next` set, which makes the
+  next class-head declare a hidden prototype.
+- **Call**: `cp_metaclass_apply` is the macro evaluation of M4/M8 with one
+  argument: `finish_call_expr (e, {^^proto})` (no ADL), the implicit
+  conversion to `std::meta::token_sequence` a return statement would do,
+  `cxx_constant_value`, `token_seq_of_value`. `input_location` is the
+  class-key, so "uncaught exception", conversion and overload errors are
+  reported at the class.
+- **Class templates**: the head of `template <class T> class(e) Box` is
+  parsed normally (the template, its bases); the body is not parsed: its
+  tokens are copied (`TREE_VEC_ELT (info, 2)`), the pattern is defined
+  empty, and the pattern is recorded in `metaclass_templates`.
+  `instantiate_class_template` (`pt.cc`) treats such a pattern like one
+  with a consteval block: `cp_begin_class_instantiation_injection` binds
+  the parameter names; then, before `pushclass`, `cp_metaclass_instantiate`
+  parses `class-key head { written body } ;` with a parser of its own as a
+  hidden prototype (non-dependent code, parameter names meaning the
+  arguments), substitutes the arguments into the metafunction expressions,
+  runs the chain; after the walk of the pattern (so that the
+  injected-class-name of the specialization exists)
+  `cp_metaclass_inject_members` parses the result with
+  `cp_inject_into_class_instantiation`. The late passes and the lazy
+  member function bodies are M6's.
+- **X1**: `metaclass_proto_tokens` maps a prototype parsed from tokens to
+  its member-specification (the previous stage's result as returned, or
+  the copied written body) and its base-clause (the copied head after the
+  first top-level `:`); `token_reflection_of` kinds 5 and 7 and
+  `token_reflection_class_key` look there first.
+
+### Decisions
+
+| Point | Choice |
+|---|---|
+| The expression | Anything callable with one `info` (user decision); called as `e(^^proto)` without ADL; the result converts to `token_sequence` implicitly (a `string_view` does not). A `constexpr` function that returns `token_sequence` is already ill-formed by itself (consteval-only type) |
+| Empty list `class()`, trailing comma `class(a,)` | Syntax errors (an assignment-expression is required) |
+| Base-clause, attributes, `final`, `alignas` | Written once, applied to the prototypes and to `Name`: the copied head is parsed again for each class, in the same scope. The written body can use base members; `bases_of(proto)` sees them. The returned tokens cannot add to the head (they are a member-specification) |
+| Access in the returned body | Starts at the default of the class-key; access specifiers of the prototype are not carried over (the metafunction writes `public:` or asks `is_public`) |
+| The prototype | A complete class named `Name` (`identifier_of(proto) == "Name"`), `parent_of` the scope of the definition, not found by any name lookup, not a member of its scope (`members_of` of the namespace or class does not list it). Inside the written body `Name` is the prototype's injected-class-name, so a constructor `Name(int)` can be written there. Reflections of it are not remapped (user decision); the prototype can escape (`using proto_type = \(proto);`) and is an ordinary class then |
+| Side effects of the written body | Happen once, for the prototype: a `static_assert` is checked, a friend befriends the prototype and takes the prototype's type, instantiations stay |
+| Member function bodies of the prototype | Parsed before the metafunction runs when the definition is not nested in another class; inside a class they wait for the outermost class as always, so the metafunction sees declared-only functions |
+| The real class `Name` | Declared and defined where the definition was written, after the chain; while the metafunctions run, `Name` is only declared if it was forward-declared |
+| An error in a metafunction (exception, non-constant, bad result) or in a stage's tokens | Reported at the class-key (exceptions like macro errors: "uncaught exception ..."); the chain stops and `Name` is defined with an empty body, so later uses do not cascade |
+| Errors in returned tokens | At the token in the metafunction's literal, with "in token sequence injected here" at the class-key. Also for errors in the head of the real class (redefinition), because it is parsed from the copy |
+| Unions, enums | `union(e)` works; `enum(e)` is a syntax error |
+| Unnamed, qualified name, template-id (explicit or partial specialization) | Error "a class defined with 'struct(...)' must be named by an unqualified identifier" |
+| Templated entities | A primary class template (also a member template of a non-template class) is supported. A member class of a class template and a local class of a function template: `sorry` |
+| Class templates: what the prototype is | **The written body parsed again for each specialization with the parameter names bound** (as M6 injected tokens), not an instantiation of a template prototype. Same members and types for the metafunction; but the prototype is a plain class (`template_of(proto)` throws, `identifier_of` is `Box`), the written body is checked only when a specialization is instantiated (never if none is), names in it are looked up at the point of instantiation, and `Box<U>` inside the written body does not name the template (inside the prototype `Box` is the prototype). Making a hidden class template whose name is not bound would touch `push_template_decl`; not done |
+| Class templates: the metafunction expressions | Parsed in the template, substituted with the arguments at each instantiation (`class(with_mixins<T>)` works) |
+| Class templates: the returned tokens | Members of the specialization, parsed as M6 parses injected members (non-dependent; template parameter names usable; member function bodies parsed when used) |
+| X1 on prototypes | Every prototype has `member_specification_tokens_of` / `base_clause_tokens_of` / `class_key_of`. Only a non-template first-stage prototype written in the main buffer also has the per-member queries (`function_body_of`, `default_initializer_of`, ...); the others throw as for any class parsed from tokens (KNOWN_ISSUES 141). The real class is parsed from tokens: `class_definition_of(^^Name)` throws |
+| Intermediate prototype tokens | The result of the previous stage as it was returned (entity tokens are still reflections, so copying them on gives the same entities) |
+| M10 `declaration_of` of a prototype member | A semantic clone: types in it still mean the prototype (plan §3.4); `proto-is-separate.C` asserts it |
+
+### Tests
+
+`g++.dg/metaclass/`: the five exit tests (`exit-interface.C` is the draft
+of that name), `template.C` (substituted metafunction expressions, a
+chain, X1 on the prototype of a specialization, a dependent base, a member
+template), and the other eleven drafts of `tests-draft/x2` adapted to the decisions above (unions, class templates,
+`&f`, `(f)`, lambdas and other callables are now accepted; a `constexpr`
+metafunction and a function pointer variable were dropped because they
+are ill-formed before X2 is involved; errors in returned tokens are
+expected in the literal with the note at the class; `declaration_of`
+keeps prototype types; two test bugs fixed: a non-`constexpr` getter and
+a non-`constexpr` variable used in `static_assert`).

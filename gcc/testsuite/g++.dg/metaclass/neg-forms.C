@@ -32,6 +32,9 @@ struct(keep) Plain { };                         // { dg-error "redefinition" }
 
 // A primary class template is supported (template.C); explicit and partial
 // specializations are not.
+template <class T>
+struct(keep) Tmpl { T w; };
+static_assert(sizeof(Tmpl<char>) == sizeof(int));
 template <class T> struct Primary { };
 template <>
 struct(keep) Primary<int> { };                  // { dg-error "unqualified identifier" }

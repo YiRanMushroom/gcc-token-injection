@@ -13129,9 +13129,17 @@ instantiate_class_template (tree type)
      to the members of the pattern up to the next access-specifier written
      there.  */
   tree injected_access = NULL_TREE;
+  /* X2: a class template defined with class(metafn): its members are
+     what the metafunctions make of the written body, parsed here as a
+     prototype for this specialization.  */
+  bool metaclass_p = flag_metaclass && !t && cp_metaclass_template_p (pattern);
+  if (metaclass_p)
+    inject_p = true;
   if (inject_p)
     cp_begin_class_instantiation_injection
       (DECL_TEMPLATE_PARMS (t ? TI_TEMPLATE (t) : templ), args);
+  tree metaclass_members
+    = metaclass_p ? cp_metaclass_instantiate (pattern, args) : NULL_TREE;
 
   pushclass (type);
 
@@ -13441,6 +13449,10 @@ instantiate_class_template (tree type)
 	    }
 	}
     }
+
+  /* X2: after the injected-class-name, which the walk added.  */
+  if (metaclass_members)
+    cp_metaclass_inject_members (pattern, metaclass_members);
 
   /* Set the file and line number information to whatever is given for
      the class itself.  This puts error messages involving generated
