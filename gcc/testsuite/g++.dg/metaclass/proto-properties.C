@@ -43,7 +43,7 @@ struct(name_check) Named {};
 // The prototype lives in the scope where the definition was written.
 namespace N {
   consteval auto in_n(std::meta::info proto) -> seq {
-    if (parent_of(proto) != ^^N) throw "unexpected parent";
+    if (parent_of(parent_of(parent_of(proto))) != ^^N) throw "unexpected parent";
     return ^^{ };
   }
   struct(in_n) Q {};

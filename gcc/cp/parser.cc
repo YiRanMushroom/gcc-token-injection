@@ -35967,9 +35967,61 @@ cp_parser_metaclass_head (cp_parser *parser, cp_token *key)
   return info;
 }
 
+/* The number of reserved scopes made for prototypes so far.  */
+static unsigned metaclass_scope_count;
+
+/* The reserved scope for a new prototype class whose definition is in
+   CONTEXT, so that its mangled name differs from that of the real class
+   and of every other prototype:
+     a namespace NS	NS::__details_metafunction_generated::__N, a fresh
+			namespace for each prototype inside a reserved
+			namespace that is not public (internal linkage, like
+			an unnamed namespace, but without a using-directive)
+     a class C		C::__details_metafunction_generated_N, a complete
+			empty class that is not a member of C and not bound
+			to its name
+     a function		the function itself: local classes have
+			discriminators already.
+   Names in the prototype's body are still looked up where it was written:
+   the reserved scopes are nested in CONTEXT.  */
+
+static tree
+cp_metaclass_reserved_scope (tree context)
+{
+  char buf[64];
+  unsigned n = metaclass_scope_count++;
+  if (TREE_CODE (context) == NAMESPACE_DECL)
+    {
+      push_nested_namespace (context);
+      push_namespace (get_identifier ("__details_metafunction_generated"));
+      TREE_PUBLIC (current_namespace) = 0;
+      sprintf (buf, "__%u", n);
+      push_namespace (get_identifier (buf));
+      tree scope = current_namespace;
+      TREE_PUBLIC (scope) = 0;
+      pop_namespace ();
+      pop_namespace ();
+      pop_nested_namespace (context);
+      return scope;
+    }
+  if (CLASS_TYPE_P (context))
+    {
+      sprintf (buf, "__details_metafunction_generated_%u", n);
+      tree scope = make_class_type (RECORD_TYPE);
+      tree tdef = create_implicit_typedef (get_identifier (buf), scope);
+      DECL_CONTEXT (tdef) = context;
+      TYPE_CONTEXT (scope) = context;
+      xref_basetypes (scope, NULL_TREE);
+      scope = begin_class_definition (scope);
+      scope = finish_struct (scope, NULL_TREE);
+      return scope;
+    }
+  return context;
+}
+
 /* Make the hidden prototype class named NAME for a class-head with
-   CLASS_KEY: a class of the current scope that is not bound to its name
-   there.  */
+   CLASS_KEY: a class of a reserved scope inside the current scope
+   (cp_metaclass_reserved_scope) that is not bound to its name anywhere.  */
 
 static tree
 cp_metaclass_make_prototype (enum tag_types class_key, tree name)
@@ -35979,6 +36031,7 @@ cp_metaclass_make_prototype (enum tag_types class_key, tree name)
   tree context = current_scope ();
   if (!context)
     context = current_namespace;
+  context = cp_metaclass_reserved_scope (context);
   tree tdef = create_implicit_typedef (name, type);
   DECL_CONTEXT (tdef) = FROB_CONTEXT (context);
   set_originating_module (tdef);

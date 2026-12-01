@@ -2818,8 +2818,38 @@ checks the first's output and returns
   written). The result (a `TREE_VEC`) is pushed on `metaclass_heads`, a GC
   root. The name must be an unqualified identifier. For a non-template
   head `cp_metaclass_make_prototype` replaces `xref_tag`: a class type
-  with an implicit typedef named `Name`, context the current scope, never
-  pushed into that scope (a local one gets a discriminator).
+  with an implicit typedef named `Name`, whose context is a reserved scope
+  inside the current scope (`cp_metaclass_reserved_scope`, below), never
+  pushed into any scope.
+- **Reserved scopes** (user decision 2026-12-02, so that prototypes do not
+  mangle like the real class or like each other):
+  - namespace scope `ns::Point`: the prototype is
+    `ns::__details_metafunction_generated::__N::Point`. The reserved
+    namespace is made on demand with `push_namespace` and is not public
+    (`TREE_PUBLIC` 0, so everything in it has internal linkage, as in an
+    unnamed namespace, but there is no using-directive);
+    `__N` is a new namespace per prototype (counter per translation unit),
+    so every chain stage and every class template specialization has its
+    own. `members_of` of a namespace skips the reserved namespace
+    (`namespace_members_of` in `reflect.cc`);
+  - class scope `Outer::Inner`: a complete empty class
+    `Outer::__details_metafunction_generated_N` (a class type with an
+    implicit typedef, context `Outer`, defined with no members) holds the
+    prototype. It is not a member of `Outer` (not in `TYPE_FIELDS`, so not
+    in `members_of`, no effect on layout) and its name is bound nowhere;
+  - block scope: unchanged, the function is the context; the local
+    discriminators already give the prototype and the real class different
+    manglings.
+  Lookup from the written body is unchanged: the reserved scopes are
+  nested inside the scope of the definition (the namespace, or `Outer`
+  through the nested-class chain when member function bodies are parsed
+  late). `identifier_of(proto)` is still `Name`; `parent_of(proto)` is the
+  reserved scope (`__N`, or the wrapper class); `display_string_of(proto)`
+  shows the full path. Mangled examples (`mangle.C`):
+  `geo::__details_metafunction_generated::__0::Point::f()` (local symbol)
+  beside `geo::Point::f()` (weak), `Outer::__details_metafunction_generated_3::Inner::f()`.
+  Argument-dependent lookup for a prototype type looks in the reserved
+  namespace, not in `ns`.
 - **Class-specifier** (`cp_parser_class_specifier`): unchanged for the
   prototype, which is parsed in place from the written tokens (so X1
   records its member-specification, bodies, default arguments and NSDMIs
@@ -2871,7 +2901,7 @@ checks the first's output and returns
 | Empty list `class()`, trailing comma `class(a,)` | Syntax errors (an assignment-expression is required) |
 | Base-clause, attributes, `final`, `alignas` | Written once, applied to the prototypes and to `Name`: the copied head is parsed again for each class, in the same scope. The written body can use base members; `bases_of(proto)` sees them. The returned tokens cannot add to the head (they are a member-specification) |
 | Access in the returned body | Starts at the default of the class-key; access specifiers of the prototype are not carried over (the metafunction writes `public:` or asks `is_public`) |
-| The prototype | A complete class named `Name` (`identifier_of(proto) == "Name"`), `parent_of` the scope of the definition, not found by any name lookup, not a member of its scope (`members_of` of the namespace or class does not list it). Inside the written body `Name` is the prototype's injected-class-name, so a constructor `Name(int)` can be written there. Reflections of it are not remapped (user decision); the prototype can escape (`using proto_type = \(proto);`) and is an ordinary class then |
+| The prototype | A complete class named `Name` (`identifier_of(proto) == "Name"`), in a reserved scope inside the scope of the definition (`parent_of` is that reserved scope, see "Reserved scopes"), not found by any name lookup, not a member of any scope a user can see (`members_of` of the namespace or class does not list it or its reserved scope). Inside the written body `Name` is the prototype's injected-class-name, so a constructor `Name(int)` can be written there. Reflections of it are not remapped (user decision); the prototype can escape (`using proto_type = \(proto);`) and is an ordinary class then |
 | Side effects of the written body | Happen once, for the prototype: a `static_assert` is checked, a friend befriends the prototype and takes the prototype's type, instantiations stay |
 | Member function bodies of the prototype | Parsed before the metafunction runs when the definition is not nested in another class; inside a class they wait for the outermost class as always, so the metafunction sees declared-only functions |
 | The real class `Name` | Declared and defined where the definition was written, after the chain; while the metafunctions run, `Name` is only declared if it was forward-declared |
@@ -2892,7 +2922,11 @@ checks the first's output and returns
 `g++.dg/metaclass/`: the five exit tests (`exit-interface.C` is the draft
 of that name), `template.C` (substituted metafunction expressions, a
 chain, X1 on the prototype of a specialization, a dependent base, a member
-template), and the other eleven drafts of `tests-draft/x2` adapted to the decisions above (unions, class templates,
+template), `mangle.C` with `mangle-tu2.cc` and `mangle.h` (two
+translation units in which prototypes and real classes, chain stages and
+two specializations emit symbols), `reserved-scopes.C` (where prototypes
+live, `members_of`, `identifier_of`), and the other eleven drafts of
+`tests-draft/x2` adapted to the decisions above (unions, class templates,
 `&f`, `(f)`, lambdas and other callables are now accepted; a `constexpr`
 metafunction and a function pointer variable were dropped because they
 are ill-formed before X2 is involved; errors in returned tokens are

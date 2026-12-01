@@ -1155,13 +1155,16 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
 
 ## X2 `class(metafn)` (2026-12-02)
 
-178. **Prototypes mangle like the real class.** A prototype is a class
-    named `Name` in the same scope (and the prototypes of `Box<int>` and
-    `Box<long>` are both a plain `Box`), so a symbol emitted for both (an
-    odr-used inline member function of the prototype, a template
-    specialized on both types, a vtable or typeinfo of a prototype) gets
-    the same assembler name. None of the tests emits a prototype symbol.
-    A local prototype has its own discriminator.
+178. **Prototypes mangled like the real class**: fixed (user decision
+    2026-12-02). Every prototype is in a reserved scope of its own
+    (IMPLEMENTATION_NOTES, X2, "Reserved scopes"); `mangle.C` links two
+    translation units in which prototypes and real classes, chain stages
+    and two specializations all emit symbols. What it was: a prototype was
+    a class named `Name` in the scope of the definition, so a symbol
+    emitted for both got the same assembler name ("Two symbols with same
+    comdat_group").
+    Left over: argument-dependent lookup for a prototype type looks in its
+    reserved namespace (empty), not in the namespace of the definition.
 179. **The class-head is parsed once per class.** The copied head (base
     names, attributes, `alignas`) is parsed again for every intermediate
     prototype and for `Name`: a warning in it is given that many times, and

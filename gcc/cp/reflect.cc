@@ -7197,6 +7197,12 @@ namespace_members_of (location_t loc, tree ns)
       auto *data = static_cast<data_t *>(data_);
       tree m = b;
 
+      /* X2: the reserved namespace of class(metafn) prototypes.  */
+      if (TREE_CODE (b) == NAMESPACE_DECL
+	  && DECL_NAME (b)
+	  && id_equal (DECL_NAME (b), "__details_metafunction_generated"))
+	return;
+
       if (VAR_P (b) && DECL_ANON_UNION_VAR_P (b))
 	{
 	  /* TODO: This doesn't handle namespace N { static union {}; }
