@@ -3114,7 +3114,10 @@ check_explicit_specialization (tree declarator,
 	ok:;
 	}
 
-      if (ctype && CLASSTYPE_TEMPLATE_INSTANTIATION (ctype))
+      if (ctype && CLASSTYPE_TEMPLATE_INSTANTIATION (ctype)
+	  /* M6: a member template declared by tokens injected into the
+	     instantiation is a new template.  */
+	  && !TYPE_BEING_DEFINED (ctype))
 	/* This is a specialization of a member template, without
 	   specialization the containing class.  Something like:
 
