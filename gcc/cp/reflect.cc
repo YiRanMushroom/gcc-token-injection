@@ -3921,6 +3921,7 @@ eval_template_arguments_of (location_t loc, const constexpr_ctx *ctx, tree r,
   if (eval_has_template_arguments (r) != boolean_true_node)
     return throw_exception_notargs (loc, ctx, fun, non_constant_p, jump_target);
 
+  r = MAYBE_BASELINK_FUNCTIONS (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   tree args = NULL_TREE;
   if (TYPE_P (r) && typedef_variant_p (r))
