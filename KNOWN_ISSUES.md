@@ -402,12 +402,25 @@ above.
     once), which costs `typename`/`template` in the tokens.
     Test: `template-neg.C`.
 
-62. **Injected members are checked eagerly.** A member function injected
-    into `Box<int>` is an ordinary member of that class: its body is parsed
-    when `Box<int>` is instantiated, used or not, and an error in it is an
-    error of the class instantiation. A member written in the template is
-    only instantiated when used. The tokens are also parsed again for
-    every specialization.
+62. **Injected members are checked eagerly**: changed (M6 follow-up).
+    The body of a member function injected into a class template
+    specialization is parsed when the function is first needed. Still
+    parsed when the class is instantiated: default arguments,
+    noexcept-specifiers, default member initializers; the bodies of
+    injected member function *templates* (as template definitions, so
+    only their non-dependent parts are checked); friend function
+    definitions; everything in a local class of a function template.
+    Differences from a member written in the template:
+    - a `constexpr` injected member is parsed at its first use of any
+      kind, also in an unevaluated operand;
+    - the body is parsed at the first odr-use, not at the end of the
+      translation unit, so it sees the declarations visible there (the
+      enclosing namespace as it is at that moment);
+    - the tokens are still parsed once per specialization that needs
+      them; nothing is shared between specializations;
+    - a body that is never needed is never parsed, so a syntax error in
+      it is not reported (a template member is at least parsed once).
+    Tests: `template-lazy-bodies.C`, `template-lazy-bodies-neg.C`.
 
 63. **Never a substitution failure.** Errors in injected tokens are hard
     errors, also when the instantiation was triggered from a SFINAE

@@ -1001,3 +1001,42 @@ instantiation (no cache: KNOWN_ISSUES 70).
   block if the injection changed it (`injected_access`), applies it to the
   members and nested classes that follow and to later blocks, and forgets
   it at the next marker.
+
+### Lazy bodies of injected member functions (user decision of 2026-12-01)
+
+`template <class T> struct W { T v; consteval { queue_injection(^^{ void
+sort() { std::sort(v.begin(), v.end()); } }); } }; W<int> w;` is accepted;
+`w.sort()` gives the error, headed "In injected member 'void
+W<int>::sort()': required from here".
+
+- **What waits.** When the class instantiation ends
+  (`cp_end_class_instantiation_injection`), `cp_defer_injected_bodies`
+  takes every member `FUNCTION_DECL` that still has
+  `DECL_PENDING_INLINE_INFO` out of the parser's queue of function
+  definitions and records it in `lazy_injected_bodies` (a GC'd map from
+  the function to the template parameters and arguments of the class
+  instantiation). The function stays what an in-class member is between
+  the class body and the late parse: declared, inline, no `DECL_INITIAL`.
+  Constructors and destructors included (the map is keyed by the function
+  the clones were made from). Not deferred: member function templates,
+  friends, functions of local classes, and the other late-parsed parts
+  (default arguments, noexcept, NSDMIs), which run as before.
+- **What triggers the parse** (`cp_maybe_parse_injected_body`):
+  `mark_used`, at the two places where it instantiates templates: before
+  the deduced-return-type check for a function with an undeduced `auto`
+  or declared `constexpr`, and at the odr-use; and `do_type_instantiation`
+  for an explicit instantiation definition of the class. Virtual functions
+  need nothing more: `mark_vtable_entries` calls `mark_used` when the
+  vtable is emitted.
+- **How it is parsed.** `push_tinst_level (fn)` (for the diagnostic
+  context and the "required from here" location), `push_to_top_level`,
+  the namespace of the class, a block scope with the template parameter
+  names bound as at class instantiation, a new parser, and
+  `cp_parser_late_parsing_for_member`, the function the class's late pass
+  uses; it enters the class scope itself. The buffer of injected tokens is
+  never freed (M3), so the token range is still valid, and the "in token
+  sequence injected here" note still appears.
+- **Diagnostics.** `print_instantiation_full_context` says "In injected
+  member" when the innermost level is a function without template info.
+- Non-template classes are unchanged: the main parser parses injected
+  bodies when the class is complete.
