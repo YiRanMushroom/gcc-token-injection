@@ -3279,8 +3279,9 @@ eval_variable_of (location_t loc, const constexpr_ctx *ctx, tree r,
 
 /* Token reflections (project extension X1): process
    std::meta::__default_argument_tokens (WHICH 0),
-   __default_initializer_tokens (1), function_body_of (2), __body_tokens (3)
-   and __member_initializers (4).
+   __default_initializer_tokens (1), function_body_of (2), __body_tokens (3),
+   __member_initializers (4), class_definition_of (5) and
+   __member_specification_tokens (6).
    Returns: for 0, 1 and 3 a reflection of kind REFLECT_TOKENS holding the
    tokens as written; for 2 a reflection of the function-body of R; for 4 a
    vector<info> with two elements per mem-initializer, the reflection of
@@ -3327,6 +3328,29 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
       msg = "function has no body written in this translation unit";
       if (token_reflection_of (loc, r, 3))
 	return get_reflection_raw (loc, r, REFLECT_FUNCTION_BODY);
+      break;
+    case 5:
+      ok = false;
+      msg = "reflection does not represent a class";
+      if (kind != REFLECT_UNDEF)
+	break;
+      if (DECL_CLASS_TEMPLATE_P (r))
+	r = TREE_TYPE (r);
+      if (!CLASS_TYPE_P (r))
+	break;
+      r = TYPE_MAIN_VARIANT (r);
+      msg = "class has no definition written in this translation unit";
+      if (LAMBDA_TYPE_P (r))
+	break;
+      if (!uses_template_parms (r))
+	complete_type (r);
+      if (token_reflection_of (loc, r, 5))
+	return get_reflection_raw (loc, r, REFLECT_CLASS_DEFINITION);
+      break;
+    case 6:
+      ok = kind == REFLECT_CLASS_DEFINITION;
+      msg = "reflection does not represent a class definition";
+      which = 5;
       break;
     default:
       ok = kind == REFLECT_FUNCTION_BODY;
@@ -3940,6 +3964,8 @@ eval_display_string_of (location_t loc, const constexpr_ctx *ctx, tree r,
     pp_printf (&pp, "^^{ %s }", token_seq_to_string (r));
   else if (kind == REFLECT_FUNCTION_BODY)
     pp_printf (&pp, "<function-body of %D>", r);
+  else if (kind == REFLECT_CLASS_DEFINITION)
+    pp_printf (&pp, "<class-definition of %T>", r);
   else if (TYPE_P (r))
     pp_printf (&pp, "%T", r);
   else if (kind == REFLECT_PARM)
@@ -8247,10 +8273,13 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 	/* The handle of a function-body reflection is the function.  Only
 	   the token reflection metafunctions and display_string_of may see
 	   it; every other metafunction gets a handle that is nothing.  */
-	if (REFLECT_EXPR_KIND (info) == REFLECT_FUNCTION_BODY
+	if ((REFLECT_EXPR_KIND (info) == REFLECT_FUNCTION_BODY
+	     || REFLECT_EXPR_KIND (info) == REFLECT_CLASS_DEFINITION)
 	    && minfo->code != METAFN_BODY_TOKENS
 	    && minfo->code != METAFN_MEMBER_INITIALIZERS
 	    && minfo->code != METAFN_IS_FUNCTION_BODY
+	    && minfo->code != METAFN_MEMBER_SPECIFICATION_TOKENS
+	    && minfo->code != METAFN_IS_CLASS_DEFINITION
 	    && minfo->code != METAFN_DISPLAY_STRING_OF
 	    && minfo->code != METAFN_U8DISPLAY_STRING_OF)
 	  ht = make_node (TOKEN_SEQ);
@@ -8529,6 +8558,15 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 				    jump_target, fun);
     case METAFN_IS_FUNCTION_BODY:
       return (kind == REFLECT_FUNCTION_BODY
+	      ? boolean_true_node : boolean_false_node);
+    case METAFN_CLASS_DEFINITION_OF:
+      return eval_token_reflection (loc, ctx, h, kind, 5, non_constant_p,
+				    jump_target, fun);
+    case METAFN_MEMBER_SPECIFICATION_TOKENS:
+      return eval_token_reflection (loc, ctx, h, kind, 6, non_constant_p,
+				    jump_target, fun);
+    case METAFN_IS_CLASS_DEFINITION:
+      return (kind == REFLECT_CLASS_DEFINITION
 	      ? boolean_true_node : boolean_false_node);
     case METAFN_HAS_TEMPLATE_ARGUMENTS:
       return eval_has_template_arguments (h);
@@ -8992,6 +9030,11 @@ splice (tree refl)
   if (REFLECT_EXPR_KIND (refl) == REFLECT_FUNCTION_BODY)
     {
       error_at (loc, "cannot splice a reflection of a function body");
+      return error_mark_node;
+    }
+  if (REFLECT_EXPR_KIND (refl) == REFLECT_CLASS_DEFINITION)
+    {
+      error_at (loc, "cannot splice a reflection of a class definition");
       return error_mark_node;
     }
 
@@ -9762,6 +9805,12 @@ reflection_mangle_prefix (tree refl, char prefix[3])
     {
       sorry ("mangling a token sequence");
       h = unknown_type_node;
+    }
+  if (kind == REFLECT_CLASS_DEFINITION)
+    {
+      /* Project extension: "cd" followed by the type.  */
+      strcpy (prefix, "cd");
+      return h;
     }
   if (kind == REFLECT_FUNCTION_BODY)
     {

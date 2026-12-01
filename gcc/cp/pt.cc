@@ -34350,4 +34350,38 @@ cp_pt_cc_tests ()
 
 #endif /* #if CHECKING_P */
 
+/* Token reflections: TYPE is a class type whose definition was not
+   written as such.  Return the class type whose definition TYPE is (or
+   would be) instantiated from: that of the selected partial specialization
+   or of the template, or NULL_TREE.  */
+
+tree
+class_definition_pattern (tree type)
+{
+  if (!CLASS_TYPE_P (type)
+      || !CLASSTYPE_TEMPLATE_INFO (type)
+      || CLASSTYPE_TEMPLATE_SPECIALIZATION (type))
+    return NULL_TREE;
+  tree tmpl = CLASSTYPE_TI_TEMPLATE (type);
+  if (TREE_CODE (tmpl) != TEMPLATE_DECL)
+    return NULL_TREE;
+  if (same_type_p (TREE_TYPE (tmpl), type))
+    {
+      /* The pattern of a partially instantiated member template.  */
+      if (!DECL_TEMPLATE_INFO (tmpl))
+	return NULL_TREE;
+      tree gen = DECL_TI_TEMPLATE (tmpl);
+      if (!gen || gen == tmpl || TREE_CODE (gen) != TEMPLATE_DECL)
+	return NULL_TREE;
+      return TREE_TYPE (gen);
+    }
+  if (PRIMARY_TEMPLATE_P (tmpl) && !uses_template_parms (type))
+    {
+      tree t = most_specialized_partial_spec (type, tf_none);
+      if (t && t != error_mark_node)
+	return TREE_TYPE (TI_TEMPLATE (t));
+    }
+  return TREE_TYPE (tmpl);
+}
+
 #include "gt-cp-pt.h"

@@ -10691,7 +10691,8 @@ token_refl_build (location_t loc, unsigned first, unsigned last,
 /* The tokens of a part of DECL as a reflection of kind REFLECT_TOKENS, or
    NULL_TREE if none are recorded.  KIND is 0 for the default argument of
    the PARM_DECL DECL, 1 for the default member initializer of the
-   FIELD_DECL DECL and 3 for the body of the FUNCTION_DECL DECL.  */
+   FIELD_DECL DECL, 3 for the body of the FUNCTION_DECL DECL and 5 for the
+   member-specification of the class type DECL.  */
 
 tree
 token_reflection_of (location_t loc, tree decl, int kind)
@@ -10716,15 +10717,23 @@ token_reflection_of (location_t loc, tree decl, int kind)
 	    r = *v;
 	}
     }
+  else if (kind == 5)
+    {
+      /* From a specialization to the class definition it is instantiated
+	 from.  */
+      for (; decl && !r; decl = class_definition_pattern (decl))
+	if (tree *v = token_refl_ranges->get (TYPE_MAIN_VARIANT (decl)))
+	  r = *v;
+    }
   else
     r = token_refl_lookup (token_refl_ranges, decl, &where);
   if (!r)
     return NULL_TREE;
   unsigned first = tree_to_uhwi (TREE_PURPOSE (r));
   unsigned last = tree_to_uhwi (TREE_VALUE (r));
-  cp_token *tok = &(*token_refl_pristine)[first];
-  if (kind == 0)
+  if (kind == 0 || kind == 5)
     return token_refl_build (loc, first, last);
+  cp_token *tok = &(*token_refl_pristine)[first];
   if (kind == 1)
     /* `= e' gives e, `{ ... }' gives the braces too.  */
     return token_refl_build (loc, first + (tok->type == CPP_EQ), last);
@@ -31649,8 +31658,14 @@ cp_parser_class_specifier (cp_parser* parser)
     /* If the type is erroneous, skip the entire body of the class.  */
     cp_parser_skip_to_closing_brace (parser);
   else
-    /* Parse the member-specification.  */
-    cp_parser_member_specification_opt (parser);
+    {
+      cp_token *member_spec = parser->lexer->next_token;
+      /* Parse the member-specification.  */
+      cp_parser_member_specification_opt (parser);
+      /* For std::meta::member_specification_tokens_of.  */
+      cp_parser_note_tokens (TYPE_MAIN_VARIANT (type), member_spec,
+			     parser->lexer->next_token);
+    }
 
   /* Register any "begin declare variant" functions in this class, since
      references to the base function can only be resolved after the

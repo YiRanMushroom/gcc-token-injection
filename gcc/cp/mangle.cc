@@ -4298,7 +4298,7 @@ write_reflection (tree refl)
       write_char ('_');
       write_type (DECL_ORIGINAL_TYPE (arg));
     }
-  else if (strcmp (prefix, "ty") == 0)
+  else if (strcmp (prefix, "ty") == 0 || strcmp (prefix, "cd") == 0)
     write_type (arg);
   else if (strcmp (prefix, "dm") == 0)
     {

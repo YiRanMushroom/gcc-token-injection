@@ -1987,7 +1987,10 @@ enum reflect_kind : addr_space_t {
   REFLECT_TOKENS,
   /* The reflection represents the function-body of a function (token
      reflections); the handle is the FUNCTION_DECL.  */
-  REFLECT_FUNCTION_BODY
+  REFLECT_FUNCTION_BODY,
+  /* The reflection represents the definition of a class (token
+     reflections); the handle is the class type.  */
+  REFLECT_CLASS_DEFINITION
 };
 
 /* True if NODE is a REFLECT_EXPR holding a token sequence.  */
@@ -9628,6 +9631,7 @@ extern tree token_reflection_of (location_t, tree, int);
 extern tree token_reflection_mem_initializers (location_t, tree);
 extern void note_delegation_target (tree, tree);
 extern tree delegation_target (tree);
+extern tree class_definition_pattern (tree);
 extern void merge_token_reflections (tree, tree);
 extern void copy_token_reflections (tree, tree);
 /* In reflect.cc.  */
