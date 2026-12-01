@@ -253,3 +253,27 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     sequence of the new declaration and check its text
     (`exit-logging-wrapper.C`, `exit-move-initializers.C`); they do not
     compile the result.
+
+38. **`declaration_tokens_of`: a function that is not the first declarator
+    of its declaration gets the whole declaration up to its own
+    declarator.** `void a(int = 3), b(long);`: for `b` the result is
+    `void a(int = 3), b(long)`.
+
+39. **`declaration_tokens_of`: what is written before the declaration
+    proper is not included**: `extern "C"` of a linkage-specification
+    without braces (`extern "C" void f(int);` gives `void f(int)`),
+    `__extension__`, `export`. A class defined in the decl-specifiers is
+    included whole (`struct R { int f(); } make(int);`).
+
+40. **`declaration_tokens_of`: the out-of-class head is not a declaration
+    that can be written inside the class**, and the in-class one cannot be
+    written outside; nothing converts between them. The result for a
+    member function changes when its out-of-class definition is seen.
+
+41. **`declaration_tokens_of`: not looked at**: member templates of class
+    templates defined out of class (two template heads), friend
+    declarations, deduction guides, explicit instantiations (an explicit
+    instantiation declaration may be recorded as the "first declaration"
+    of that specialization and hide the template's tokens), block-scope
+    function declarations (they cannot be reflected), functions declared
+    through a typedef of function type.

@@ -159,6 +159,58 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
     plain `dg-do compile`; a `target c++26` selector together with `-std=`
     in `dg-options` makes the g++ harness report the test unsupported.
 
+### `declaration_tokens_of` (added after the first four)
+
+`std::meta::declaration_tokens_of(info fn) -> token_sequence`: the tokens
+of a function's declaration as written, without the body, so that
+`^^{ \(declaration_tokens_of(f)) { \(function_body_of(f)) } }` is the
+function again. For
+`[[nodiscard]] static inline constexpr auto trail(int x) noexcept -> int { return x; }`
+it gives `[[nodiscard]] static inline constexpr auto trail(int x) noexcept -> int`.
+
+- **Range.** From the first token of the declaration: leading attributes,
+  decl-specifiers, and for a template the whole template head
+  (`template <...>` and its requires-clause; `template <>` for an explicit
+  specialization). Up to, not including, the `{` of the body, the `:` of a
+  ctor-initializer, the `try` of a function-try-block, the `=` of
+  `= default` / `= delete` / `= 0`, or the `;`. So the declarator with its
+  default arguments, cv- and ref-qualifiers, `noexcept`, trailing return
+  type, `override` / `final`, trailing requires-clause, asm-specification
+  and trailing attributes are in.
+- **Which declaration.** The head of the function-definition if one has
+  been seen; otherwise the first declaration. A later redeclaration never
+  replaces either.
+- **Member functions.** Defined in the class: the tokens written in the
+  class (`int v(int k) const noexcept override final`). Declared in the
+  class and defined outside: the head of the out-of-class definition, with
+  its qualifier and its own template head (`void S::pv()`,
+  `template <class T, int N> T Box<T, N>::out_of_class(T a)`), and so
+  without the `virtual`, `static`, `explicit`, `override`, default
+  arguments and attributes that only the in-class declaration has. Before
+  the definition is seen, and when there is none, the in-class declaration.
+- **Constructors**: stops before the `:`; the function is
+  `\(declaration_tokens_of(c)) : \(member_initializers_of(c)) { \(function_body_of(c)) }`.
+- **Templates**: a specialization gives the tokens of its template,
+  unsubstituted, template head included; `^^tmpl` gives the same.
+- **Throws** for lambdas' call operators, implicitly declared functions and
+  everything that is not a function ("function has no declaration written
+  in this translation unit" / "reflection does not represent a function").
+- **Variables and data members: not done.** One declaration can declare
+  several of them (`int a = 1, b;`), so "the tokens up to the initializer"
+  needs the declaration split per declarator, which is not nearly free.
+- Implementation: `token_refl_decl_start` (a static in `parser.cc`) is set,
+  with save and restore, on entry to `cp_parser_declaration`,
+  `cp_parser_member_declaration` and `cp_parser_declaration_statement`.
+  `cp_parser_note_declaration_head` records `[start, here)` for the
+  function in one of two more maps: `token_refl_head_def_ranges` (from
+  `cp_parser_function_definition_from_specifiers_and_declarator` and
+  `cp_parser_save_member_function_body`, lexer at the body) and
+  `token_refl_head_decl_ranges` (from `cp_parser_init_declarator` after
+  `start_decl` and `cp_parser_member_declaration` after `grokfield`, with
+  the token after the declarator and its attributes saved before the
+  initializer is looked at; first one wins). The query is kind 4 of
+  `token_reflection_of`, metafunction `std::meta::__declaration_tokens`.
+
 ## M2: `token_sequence`, `token` and the library
 
 M2 replaces the M1 type model. Where this section and the M1 section below
