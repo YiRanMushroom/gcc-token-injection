@@ -9528,6 +9528,10 @@ make_splice_scope (tree expr, bool type_p)
   tree t = cxx_make_type (SPLICE_SCOPE);
   SPLICE_SCOPE_EXPR (t) = expr;
   SPLICE_SCOPE_TYPE_P (t) = type_p;
+  /* Each SPLICE_SCOPE is a new node, so two of them that denote the same
+     type have to be compared by their operands (structural_comptypes),
+     not by TYPE_CANONICAL.  */
+  SET_TYPE_STRUCTURAL_EQUALITY (t);
   return t;
 }
 
