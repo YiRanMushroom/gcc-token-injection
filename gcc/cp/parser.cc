@@ -10760,14 +10760,59 @@ token_reflection_mem_initializers (location_t loc, tree fn)
   tree *e = token_refl_minit_entries->get (where);
   if (!e)
     return NULL_TREE;
+  /* Template arguments for the dependent bases: FN is a constructor of a
+     class template specialization.  */
+  tree args = NULL_TREE;
+  tree ctx = DECL_CONTEXT (fn);
+  if (CLASS_TYPE_P (ctx) && !uses_template_parms (ctx))
+    {
+      if (DECL_TEMPLATE_INFO (fn) && !uses_template_parms (DECL_TI_ARGS (fn)))
+	args = DECL_TI_ARGS (fn);
+      else if (CLASSTYPE_TEMPLATE_INFO (ctx))
+	args = CLASSTYPE_TI_ARGS (ctx);
+    }
   tree ret = NULL_TREE;
   for (tree t = *e; t; t = TREE_CHAIN (t))
     {
       tree r = TREE_VALUE (t);
-      ret = tree_cons (TREE_PURPOSE (t),
-		       token_refl_build (loc, tree_to_uhwi (TREE_PURPOSE (r)),
-					 tree_to_uhwi (TREE_VALUE (r))),
-		       ret);
+      tree who = TREE_PURPOSE (t);
+      unsigned HOST_WIDE_INT first = tree_to_uhwi (TREE_PURPOSE (r));
+      unsigned HOST_WIDE_INT last = tree_to_uhwi (TREE_VALUE (r));
+      unsigned HOST_WIDE_INT whole = tree_to_uhwi (TREE_PURPOSE (TREE_CHAIN (r)));
+      bool ellipsis = integer_onep (TREE_VALUE (TREE_CHAIN (r)));
+      if (who && TYPE_P (who) && args
+	  && (PACK_EXPANSION_P (who) || uses_template_parms (who)))
+	{
+	  if (PACK_EXPANSION_P (who))
+	    {
+	      /* One entry per base of the expansion.  */
+	      tree v = tsubst_pack_expansion (who, args, tf_none, NULL_TREE);
+	      if (v && TREE_CODE (v) == TREE_VEC)
+		{
+		  for (tree elt : tree_vec_range (v))
+		    ret = tree_cons (elt, token_refl_build (loc, first, last),
+				     ret);
+		  continue;
+		}
+	      who = NULL_TREE;
+	    }
+	  else
+	    {
+	      who = tsubst (who, args, tf_none, NULL_TREE);
+	      if (who == error_mark_node)
+		who = NULL_TREE;
+	    }
+	}
+      else if (!who || (TYPE_P (who) && (PACK_EXPANSION_P (who)
+					 || uses_template_parms (who))))
+	who = NULL_TREE;
+      /* Not resolved: the whole mem-initializer.  */
+      if (!who)
+	{
+	  first = whole;
+	  last += ellipsis;
+	}
+      ret = tree_cons (who, token_refl_build (loc, first, last), ret);
     }
   return nreverse (ret);
 }
@@ -21478,17 +21523,20 @@ cp_parser_mem_initializer_list (cp_parser* parser)
 	      && same_type_p (who, current_class_type))
 	    /* A delegation is marked with the delegating constructor.  */
 	    who = current_function_decl;
-	  else if (ellipsis
-		   || !who
-		   || (TREE_CODE (who) != FIELD_DECL
-		       && !(TYPE_P (who) && !dependent_type_p (who))))
-	    {
-	      who = NULL_TREE;
-	      first = token;
-	      last += ellipsis;
-	    }
-	  tree range = build_tree_list (size_int (first - token_refl_first),
-					size_int (last - token_refl_first));
+	  else if (ellipsis && who && TYPE_P (who))
+	    /* Expanded, like a dependent base, when the tokens are asked
+	       for.  */
+	    who = make_pack_expansion (who);
+	  else if (ellipsis || (who && !TYPE_P (who)
+				&& TREE_CODE (who) != FIELD_DECL))
+	    who = NULL_TREE;
+	  /* The initializer, and where the whole mem-initializer starts.  */
+	  tree range
+	    = tree_cons (size_int (first - token_refl_first),
+			 size_int (last - token_refl_first),
+			 build_tree_list (size_int (token - token_refl_first),
+					  ellipsis ? integer_one_node
+					  : integer_zero_node));
 	  minit_entries = tree_cons (who, range, minit_entries);
 	}
       if (ellipsis
