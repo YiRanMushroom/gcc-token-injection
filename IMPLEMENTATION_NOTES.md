@@ -75,8 +75,6 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
   a dependent base type or `TYPE_PACK_EXPANSION` (resolved at the query),
   or null; value = the range of the initializer, where the whole
   mem-initializer starts and whether `...` follows.
-  A fourth, `token_refl_delegation_targets`, maps a delegating constructor
-  to the constructor it calls.
   A `TOKEN_SEQ` is only built when a metafunction asks
   (`token_reflection_of`, `token_reflection_mem_initializers`), by copying
   the range out of the pristine buffer.
@@ -107,15 +105,6 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
     the list) and the loop in `cp_parser_mem_initializer_list` (one entry
     per mem-initializer, from what `cp_parser_mem_initializer` /
     `expand_member_init` returned for it).
-  - delegation target: `perform_target_ctor` in `init.cc`, after
-    `build_aggr_init`, looks in the built initialization for the call to a
-    constructor of the class and records its callee (the abstract
-    constructor when the callee is a clone).
-  - function body: `cp_parser_function_definition_after_declarator` (direct
-    and late-parsed definitions both come through here) and
-    `cp_parser_lambda_body`. The recorded range is everything that function
-    parsed: `{ ... }`, `: inits { ... }` or `try ... handlers`; the query
-    trims it.
 - Redeclarations: `duplicate_decls` keeps the `PARM_DECL`s of one of the
   two declarations, so `merge_token_reflections` (called from both the
   template and the non-template path of `duplicate_decls`) copies the
@@ -252,13 +241,14 @@ Same design as function bodies.
    - the reflection of the base class type, when that type is not
      dependent where the mem-initializer was parsed (`TBase(2)` naming the
      base by its injected-class-name gives `^^TBase<int>`);
-   - **for a delegating constructor the reflection of the target
-     constructor** (user decision). It is known once the delegating
-     constructor's definition has been processed: for a non-template right
-     after its body, for a member of a class template only after that
-     definition has been instantiated. Until then, and for a constructor
-     template queried as a template, `first` is the reflection of the
-     class (cheapest fallback);
+   - **for a delegating constructor the reflection of the class that is
+     constructed** (user decision 2026-12-01, replacing "the target
+     constructor": the target is not known before the delegating
+     constructor's definition has been processed or instantiated). For a
+     constructor of `Box<long>` it is `^^Box<long>`. The parser marks the
+     entry (purpose = the delegating constructor) and the query replaces
+     the mark by the constructor's class. Nothing is recorded about the
+     target;
    - **a dependent base and a pack expansion are resolved when the body
      is that of a constructor of a class template specialization** (user
      decision). The parser keeps the dependent type (`TBase<T>`, or the

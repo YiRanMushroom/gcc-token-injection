@@ -203,7 +203,6 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     defined in the class are parsed at the end of the outermost enclosing
     class. `struct S { void f() {} static constexpr auto b =
     function_body_of(^^f); };` is an uncaught exception.
-    Same for the delegation target of item 38.
 
 30. **`#pragma` inside a body** comes back as pragma tokens that print as
     `<pragma>` (M1 item 2). `int f() {` / `#pragma GCC diagnostic push` /
@@ -255,18 +254,12 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     (`exit-logging-wrapper.C`, `exit-move-initializers.C`); they do not
     compile the result.
 
-38. **Delegating constructor: the target is only known after the
-    delegating constructor's definition has been processed.**
-    `member_initializers_of(body)[0].first` is the target constructor for a
-    non-template class once the constructor's body has been parsed. For
-    `template <class T> struct Box { Box(); Box(int) : Box() {} };` it is
-    `^^Box<long>` (the class) as long as `Box<long>::Box(int)` has not been
-    instantiated, and the target constructor afterwards; so the answer
-    changes during the translation unit. A constructor template queried as
-    a template always gives the class. The target is taken from the
-    initialization `perform_target_ctor` built (first call to a constructor
-    of the class); a delegation whose initialization contains no such call
-    (never seen) gives the class.
+38. **Delegating constructor: `member_initializers_of` gives the class,
+    never the target constructor** (user decision). Which constructor a
+    delegation selects is not available from the token reflections; a
+    caller that re-emits `: \(id(identifier_of(first))) \(second)` gets
+    the class name, which is the right mem-initializer-id for a delegation
+    only if the new class has that name.
 
 39. **`member_initializers_of`: dependent bases and pack expansions are
     substituted at the query, with the class's template arguments only.**

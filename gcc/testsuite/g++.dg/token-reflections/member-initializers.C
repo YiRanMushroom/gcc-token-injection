@@ -50,13 +50,14 @@ static_assert(inits(ctor(^^S, ^^void, 0))[2].second == ^^{ (1) });
 static_assert(inits(ctor(^^S, ^^void, 0))[3].first == ^^S::b);
 static_assert(inits(ctor(^^S, ^^void, 0))[3].second == ^^{ {2} });
 
-// A delegating constructor: the constructor that the delegation selects.
+// A delegating constructor: the class that is constructed, not the target
+// constructor.
 static_assert(inits(ctor(^^S, ^^int, 1)).size() == 1);
-static_assert(inits(ctor(^^S, ^^int, 1))[0].first == ctor(^^S, ^^void, 0));
-static_assert(inits(ctor(^^S, ^^int, 1))[0].first != ^^S);
-static_assert(is_constructor(inits(ctor(^^S, ^^int, 1))[0].first));
+static_assert(inits(ctor(^^S, ^^int, 1))[0].first == ^^S);
+static_assert(inits(ctor(^^S, ^^int, 1))[0].first != ctor(^^S, ^^void, 0));
+static_assert(is_class_type(inits(ctor(^^S, ^^int, 1))[0].first));
 static_assert(inits(ctor(^^S, ^^int, 1))[0].second == ^^{ () });
-static_assert(inits(ctor(^^S, ^^char, 1))[0].first == ctor(^^S, ^^int, 2));
+static_assert(inits(ctor(^^S, ^^char, 1))[0].first == ^^S);
 static_assert(inits(ctor(^^S, ^^char, 1))[0].second == ^^{ (c, 1) });
 
 static_assert(inits(ctor(^^S, ^^int, 2))[0].second == ^^{ {x} });
@@ -154,8 +155,9 @@ static_assert(inits(ctor(^^Wrapper<char*>, ^^void, 0)).size() == 2);
 static_assert(inits(ctor(^^Wrapper<char*>, ^^void, 0))[0].first == ^^TBase<char>);
 static_assert(inits(ctor(^^Wrapper<char*>, ^^void, 0))[0].second == ^^{ (T()) });
 static_assert(inits(ctor(^^Wrapper<char*>, ^^void, 0))[1].first == ^^Base);
-// DECIDED: a delegation in a class template gives the class until the
-// constructor's definition has been instantiated, the target after that.
+// A delegation in a class template: the specialization, whether or not the
+// constructor's definition has been instantiated.
 static_assert(inits(ctor(^^Box<long>, ^^int, 1))[0].first == ^^Box<long>);
+static_assert(inits(ctor(^^Box<long>, ^^int, 1))[0].second == ^^{ () });
 constexpr Box<short> used(1);
-static_assert(inits(ctor(^^Box<short>, ^^int, 1))[0].first == ctor(^^Box<short>, ^^void, 0));
+static_assert(inits(ctor(^^Box<short>, ^^int, 1))[0].first == ^^Box<short>);
