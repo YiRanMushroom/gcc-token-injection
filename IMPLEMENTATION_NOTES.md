@@ -32,6 +32,7 @@ the flag the names below do not exist in `<meta>`.
 | `class_definition_of(info)` -> `info` | class type, class template, specialization, union | a reflection of the class definition (a second new kind of reflection) |
 | `is_class_definition(info)` -> `bool` | anything | whether it is such a reflection |
 | `member_specification_tokens_of(info)` -> `token_sequence` | class-definition reflection | the tokens between the braces of the class definition, without the braces; empty for `struct E {};` |
+| `base_clause_tokens_of(info)` -> `token_sequence` | class-definition reflection | the base-clause as written, without the leading `:` (`public Base, private Mixin<T>`); empty when there is none |
 | `member_initializers_of(info)` -> `vector<pair<info, token_sequence>>` | function-body reflection | one entry per mem-initializer in source order: what is initialized, and the initializer tokens with their `( )` or `{ }`; empty when there is no ctor-initializer |
 
 Example: for `int compute(int x, int y = 10) { int r = x * y; return r + 1; }`,
@@ -192,8 +193,21 @@ Same design as function bodies.
   argument it mangles as `cd` + the type.
 - **Unions work** (same parser path, nothing extra). Enums are out of
   scope.
-- The class-head (class-key, name, `final`, base-clause, attributes) is
-  not part of the result and not available as tokens.
+- **Base-clause** (`base_clause_tokens_of`, user decision 2026-12-01):
+  `cp_parser_class_head` records the tokens from after the `:` to the end
+  of `cp_parser_base_clause` under the class type, in
+  `token_refl_minit_ranges` (the map that has the mem-initializer-lists of
+  constructors; the keys cannot collide). The query finds the definition
+  exactly as for the member-specification (own / selected partial
+  specialization / primary) and returns that definition's base-clause, or
+  the empty sequence when it has none. Same argument kind and same
+  exception as `member_specification_tokens_of`. The tokens are as
+  written: access specifiers, `virtual`, attributes, nested-name-
+  specifiers, and for a template the dependent names and pack expansions
+  of the pattern (`Tmpl<int, A, B>` gives `Mixin<T>, Bs...`, not
+  `Mixin<int>, A, B`; the resolved bases are `bases_of`).
+- The rest of the class-head (class-key, attributes, name, `final`) is
+  not part of any result and not available as tokens.
 
 ### Decisions
 

@@ -297,7 +297,8 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     in `function-body.C`.
 
 42. **Class definitions: what `member_specification_tokens_of` does not
-    give.** No class-head (base-clause, `final`, attributes). The tokens
+    give.** No class-key, class name, `final` or class attributes; the
+    base-clause is separate (`base_clause_tokens_of`, item 46). The tokens
     are the member-specification as written, so access defaults are
     implicit: the members of a `class` copied into a `struct` change
     access. Names are not qualified or resolved (`T`, a typedef of the
@@ -323,3 +324,14 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
 45. **Mangling** of a class-definition reflection as a template argument
     is `cd` + the type's mangling (project invention; one variable
     template in `class-definition.C` uses it).
+
+46. **`base_clause_tokens_of` returns the pattern's tokens for a
+    specialization.** `template <class T, class... Bs> struct Tmpl :
+    Mixin<T>, Bs... {};` gives `Mixin<T>, Bs...` for `Tmpl<int, A, B>`;
+    pasted into a non-template class it does not compile. Names are not
+    qualified (a base found by lookup in the enclosing class or namespace
+    of the original may not be found where the tokens are used). The
+    range is recorded even for a class-head whose class is then not
+    defined because of an error. Not tested: a local class of a function
+    template, a member class of a partial specialization, `decltype` /
+    splice base-specifiers.
