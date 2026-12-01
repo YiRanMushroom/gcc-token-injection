@@ -66,6 +66,6 @@ consteval auto later(seq receiver, seq) -> seq { return receiver; }
 // Selecting an implementation by the type of `t` at instantiation is not
 // possible for a raw-token macro; that is what m8/dependent.C does.
 
-// { dg-error "macro 'no_such_macro' has not been declared" "" { target *-*-* } 54 }
+// { dg-error "expression macro call 'no_such_macro!' with type-dependent arguments o" "" { target *-*-* } 54 }
 // { dg-error "request for member 'size' in 't', which is of non-class type 'int'" "" { target *-*-* } 13 }
-// { dg-error "macro 'later' has not been declared" "" { target *-*-* } 63 }
+// { dg-error "expression macro call 'later!' with type-dependent arguments or object" "" { target *-*-* } 63 }

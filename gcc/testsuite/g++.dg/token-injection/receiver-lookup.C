@@ -87,10 +87,10 @@ constexpr int hidden() {
 // { dg-error "unable to find numeric literal operator 'operator..twice'" "" { target *-*-* } 27 }
 // { dg-error "macro 'triple' has not been declared" "" { target *-*-* } 37 }
 // { dg-error "macro 'triple' has not been declared" "" { target *-*-* } 44 }
-// { dg-error "macro 'triple' has not been declared" "" { target *-*-* } 45 }
+// { dg-error "no matching function for call to 'triple.const lib::T..'" "" { target *-*-* } 45 }
 // { dg-message "in expansion of macro 'half'" "" { target *-*-* } 66 }
 // { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 62 }
-// { dg-error "macro 'half' has not been declared" "" { target *-*-* } 69 }
+// { dg-error "no matching function for call to 'Own::half..'" "" { target *-*-* } 69 }
 // { dg-message "in expansion of macro 'half'" "" { target *-*-* } 70 }
 // { dg-error "'lib::triple' is not a class member" "" { target *-*-* } 73 }
 // { dg-error "'::::twice' is not a class member" "" { target *-*-* } 74 }
