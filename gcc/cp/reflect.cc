@@ -9375,6 +9375,13 @@ build_spliced_ctor_call (tree fn, vec<tree, va_gc> **args,
   tree type = DECL_CONTEXT (fn);
   if (abstract_virtuals_error (NULL_TREE, type, complain))
     return error_mark_node;
+  /* As for T(), an implicit or defaulted default constructor
+     value-initializes; calling a trivial one would leave nothing to read.  */
+  if (vec_safe_is_empty (*args)
+      && TREE_CODE (fn) == FUNCTION_DECL
+      && !user_provided_p (fn)
+      && !processing_template_decl)
+    return get_target_expr (build_value_init (type, complain), complain);
   fn = complete_cdtor_clone (fn);
   if (TREE_CODE (fn) == TEMPLATE_DECL)
     fn = ovl_make (fn);
