@@ -72,8 +72,7 @@ static_assert(named!(1 + 2).second == 3);
 static_assert(text!(f()   ==   g()) == "f()   ==   g()"sv);
 static_assert(text!(  f() /* c */ == g()  /* d */ ) == "f() /* c */ == g()"sv);
 static_assert(text!(f() ==
-                    g()) == "f() ==
-                    g()"sv);
+                    g()) == "f() ==\n                    g()"sv);
 static_assert(text!(1 /* one */ + TWO) == "1 + 2"sv);
 static_assert(text!(1+2) == "1+2"sv);
 

@@ -326,3 +326,74 @@ above.
 45. **`queue_injection(token)` does not compile**; write
     `queue_injection(token_sequence{t})`. The paper has only the
     `token_sequence` overloads and `token` has no implicit conversion here.
+
+
+## M4 and M5: macros, `immediate_injection`, helpers
+
+46. **A macro call cannot stand where a type, a base-specifier or a
+    declarator is expected.** Only statement, declaration (whole
+    declarations) and expression positions. `id!(int) y = 3;`,
+    `struct D : id!(B) { }`, `void f(id!(int) a)`, `H<id!(int)>` are
+    errors (in a template argument or parameter the call is tried as an
+    expression). Mem-initializer lists and enumerator lists likewise.
+
+47. **The macro name cannot be a template-id or have one in its
+    qualifier**: `dep<T>!(x)` and `H<int>::m!(3)` are not recognised
+    (recognition is `[::] id (:: id)* !` on raw tokens). A function
+    template whose arguments are deduced from the two token sequences
+    works.
+
+48. **Statement or expression at the start of a statement is decided by
+    one token** after the closing bracket (IMPLEMENTATION_NOTES M4,
+    decision 7). `m!(a) + 1;` and `m!(a) * b;` are parsed as a statement
+    macro followed by `+ 1;` / `* b;`, here an error ("expected ';' at end of input").
+
+49. **Expression-position expansion is as if parenthesised**, which the
+    drafts did not assume: `decltype(id!(x))` is `int&`, an expansion
+    cannot supply two function arguments, and an expansion cannot be a
+    partial expression (`a +`). No way to opt out.
+
+50. **`immediate_injection` in a template** is `sorry, unimplemented`
+    ("during template instantiation"): at instantiation there is no parser
+    position to inject at.
+
+51. **`immediate_injection` is not transactional.** When the tokens fail
+    to parse, what was declared before the error stays, and the block goes
+    on being evaluated.
+
+52. **A splice in a `consteval` block cannot name what the same block
+    injects** (operand evaluated at parse of the block). Reflection
+    queries at evaluation time work.
+
+53. **Calls taking token sequences are never memoized** by the constexpr
+    cache (correct locations bought with compile time). Not measured.
+
+54. **`macro_expansion_context` in a template** is the template pattern's
+    scope (the function or class template being parsed), not an
+    instantiation: expansion happens at parse.
+
+55. **`split_commas` is a library loop over a compiler builtin**: one
+    builtin call per piece, each rescanning from its start position.
+    Linear per piece, fine for argument lists.
+
+56. **`source_text_of` falls back to `stringize` silently** when the
+    tokens are not one piece of source (preprocessor macro in the
+    argument, concatenation). The caller cannot tell which it got.
+
+57. **Only `std::source_location` among class types becomes a value
+    token**; this was added for the assertion macro and is not a general
+    rule for structural class values.
+
+58. **A label at the end of a statement-position expansion** (`m!(again:)
+    ++n;`) is an error: the expansion is parsed as complete statements.
+
+59. **Negative tests are blessed, not designed**: their `dg-error` lines
+    record what the compiler says now, with absolute line numbers at the
+    end of each file. Some follow-on errors are poor (for example after a
+    mismatched bracket in a macro argument, the rest of the line is
+    swallowed up to the bracket that balances).
+
+60. **The macro-or-not decision ignores the name's meaning until the
+    lookup**: with `-fproc-macro`, `x !(y)` where `x` is a variable is now
+    the error "'x' is not a macro" (it was never valid C++ in statement
+    or expression start, but the message is new).
