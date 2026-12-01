@@ -5406,6 +5406,83 @@ static vec<macro_context> macro_contexts;
 /* The value of std::meta::macro_receiver_is_arrow (): 1 or 0, or -1
    outside of the evaluation of a macro.  */
 
+/* M8: T is a name.  If name ! bracket or name < ... > ! bracket starts
+   there, return the '!', otherwise NULL.  The template argument list is
+   found by counting brackets.  */
+
+static cp_token *
+cp_macro_name_bang (cp_token *t)
+{
+  auto next = [] (cp_token *t)
+    {
+      do
+	++t;
+      while (t->purged_p);
+      return t;
+    };
+  cp_token *b;
+  if (t->type == CPP_TEMPLATE_ID)
+    b = next (t);
+  else if (t->type != CPP_NAME)
+    return NULL;
+  else
+    {
+      b = next (t);
+      if (b->type == CPP_LESS)
+	{
+	  int angle = 0, depth = 0;
+	  for (;; b = next (b))
+	    {
+	      switch (b->type)
+		{
+		case CPP_LESS:
+		  if (!depth)
+		    ++angle;
+		  break;
+		case CPP_GREATER:
+		  if (!depth)
+		    --angle;
+		  break;
+		case CPP_RSHIFT:
+		  if (!depth)
+		    angle -= 2;
+		  break;
+		case CPP_OPEN_PAREN:
+		case CPP_OPEN_SQUARE:
+		case CPP_OPEN_BRACE:
+		  ++depth;
+		  break;
+		case CPP_CLOSE_PAREN:
+		case CPP_CLOSE_SQUARE:
+		case CPP_CLOSE_BRACE:
+		  if (depth-- == 0)
+		    return NULL;
+		  break;
+		case CPP_SEMICOLON:
+		case CPP_EOF:
+		case CPP_PRAGMA_EOL:
+		  return NULL;
+		default:
+		  break;
+		}
+	      if (angle <= 0)
+		break;
+	    }
+	  if (angle < 0)
+	    return NULL;
+	  b = next (b);
+	}
+    }
+  if (b->type != CPP_NOT)
+    return NULL;
+  cpp_ttype open = next (b)->type;
+  if (open == CPP_OPEN_PAREN
+      || open == CPP_OPEN_SQUARE
+      || open == CPP_OPEN_BRACE)
+    return b;
+  return NULL;
+}
+
 int
 cp_macro_receiver_is_arrow (void)
 {
@@ -5487,23 +5564,22 @@ cp_parser_macro_call_p (cp_parser *parser)
     t = cp_lexer_peek_nth_token (parser->lexer, ++n);
   if (t->type == CPP_NESTED_NAME_SPECIFIER)
     t = cp_lexer_peek_nth_token (parser->lexer, ++n);
-  while (t->type == CPP_NAME)
+  while (t->type == CPP_NAME || t->type == CPP_TEMPLATE_ID)
     {
       cp_token *t2 = cp_lexer_peek_nth_token (parser->lexer, n + 1);
-      if (t2->type == CPP_SCOPE)
+      if (t->type == CPP_NAME && t2->type == CPP_SCOPE)
 	{
 	  n += 2;
 	  t = cp_lexer_peek_nth_token (parser->lexer, n);
 	  continue;
 	}
-      if (t2->type != CPP_NOT)
+      cp_token *bang = cp_macro_name_bang (t);
+      if (!bang)
 	return 0;
-      cpp_ttype open = cp_lexer_peek_nth_token (parser->lexer, n + 2)->type;
-      if (open == CPP_OPEN_PAREN
-	  || open == CPP_OPEN_SQUARE
-	  || open == CPP_OPEN_BRACE)
-	return n + 1;
-      return 0;
+      for (; t != bang; ++t)
+	if (!t->purged_p)
+	  ++n;
+      return n;
     }
   return 0;
 }
@@ -5688,8 +5764,12 @@ cp_parser_macro_call_expr_macro_p (cp_parser *parser)
 				       /*is_declaration=*/false);
   bool r = false;
   cp_token *name_tok = cp_lexer_peek_token (parser->lexer);
-  if (name_tok->type == CPP_NAME
-      && cp_lexer_peek_nth_token (parser->lexer, 2) == bang)
+  if (cp_macro_name_bang (name_tok) == bang
+      && cp_lexer_peek_nth_token (parser->lexer, 2) != bang)
+    /* name<args>!(...).  */
+    r = true;
+  else if (name_tok->type == CPP_NAME
+	   && cp_lexer_peek_nth_token (parser->lexer, 2) == bang)
     {
       tree decl = cp_parser_lookup_name (parser, name_tok->u.value, none_type,
 					 /*is_template=*/false,
@@ -5720,13 +5800,17 @@ cp_parser_macro_call_expr_macro_p (cp_parser *parser)
 
 static tree
 cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
-		      tree object, bool arrow, vec<tree, va_gc> **argv)
+		      tree object, bool arrow, vec<tree, va_gc> **argv,
+		      tree targs)
 {
   for (tree a : **argv)
     if (error_operand_p (a))
       return error_mark_node;
+  if (targs == error_mark_node)
+    return error_mark_node;
   if (processing_template_decl
       && (any_type_dependent_arguments_p (*argv)
+	  || (targs && any_dependent_template_arguments_p (targs))
 	  || (object && type_dependent_expression_p (object))
 	  || (fns != error_mark_node && type_dependent_expression_p (fns))))
     return NULL_TREE;
@@ -5772,6 +5856,8 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
 
   if (instance)
     {
+      if (targs)
+	fns = lookup_template_function (fns, targs);
       fn = select_method_for_call (instance, fns, argv, tf_warning_or_error);
       if (!fn)
 	return error_mark_node;
@@ -5780,9 +5866,13 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
     {
       if (kind == MNK_NONE)
 	fns = name;
+      if (targs)
+	fns = lookup_template_function (fns, targs);
       if (!qualified_p)
 	fns = perform_koenig_lookup (cp_expr (fns, loc), *argv, tf_none);
-      if (identifier_p (fns))
+      if (identifier_p (fns)
+	  || (TREE_CODE (fns) == TEMPLATE_ID_EXPR
+	      && identifier_p (TREE_OPERAND (fns, 0))))
 	{
 	  error_at (loc, "macro %qE has not been declared", name);
 	  return error_mark_node;
@@ -5957,9 +6047,14 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 {
   late_macro_entry e = (*late_macro_table)[tree_to_uhwi (TREE_OPERAND (t, 0))];
   location_t loc = EXPR_LOCATION (t);
+  tree etargs = e.targs;
+  if (etargs)
+    etargs = tsubst_template_args (etargs, targs, tf_warning_or_error,
+				   NULL_TREE);
   tree impl = cp_macro_expr_select (loc, e.name,
 				    e.fns ? e.fns : error_mark_node,
-				    e.qualified_p, object, e.arrow, argv);
+				    e.qualified_p, object, e.arrow, argv,
+				    etargs);
   if (!impl || impl == error_mark_node)
     return error_mark_node;
   tree seq = cp_macro_evaluate (impl, e.name, loc, loc, e.receiver, e.toks,
@@ -6051,11 +6146,32 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
   location_t name_loc = name_tok->location;
   bool expr_macro_p = false;
   bool qualified_p = false;
+  tree targs = NULL_TREE;
   *name = NULL_TREE;
-  if (name_tok->type == CPP_NAME
-      && cp_lexer_peek_nth_token (parser->lexer, 2) == bang)
+  if (cp_macro_name_bang (name_tok) == bang)
     {
-      *name = name_tok->u.value;
+      /* M8: name<args> where an earlier parse made one token of it.  */
+      bool template_id_p = name_tok->type == CPP_TEMPLATE_ID;
+      if (template_id_p)
+	{
+	  tree v = name_tok->u.tree_check_value->value;
+	  if (BASELINK_P (v))
+	    v = BASELINK_FUNCTIONS (v);
+	  if (TREE_CODE (v) == TEMPLATE_ID_EXPR)
+	    {
+	      targs = TREE_OPERAND (v, 1);
+	      tree f = TREE_OPERAND (v, 0);
+	      *name = identifier_p (f) ? f : OVL_NAME (f);
+	    }
+	  else
+	    {
+	      error_at (name_loc, "%qE is not a macro", v);
+	      targs = error_mark_node;
+	      *name = get_identifier ("template-id");
+	    }
+	}
+      else
+	*name = name_tok->u.value;
       decl = cp_parser_lookup_name (parser, *name, none_type,
 				    /*is_template=*/false,
 				    /*is_namespace=*/false,
@@ -6065,8 +6181,18 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	 found by name wins; anything else selects by the object.  */
       macro_name_kind k = cp_macro_name_kind (decl);
       qualified_p = parser->scope != NULL_TREE;
-      if (object ? k != MNK_RAW
-	  : (k == MNK_EXPR || (k == MNK_NONE && !qualified_p)))
+      /* M8: name<args>!(...) is always an expression macro call.  */
+      if (!template_id_p
+	  && cp_lexer_nth_token_is (parser->lexer, 2, CPP_LESS))
+	{
+	  cp_lexer_consume_token (parser->lexer);
+	  cp_lexer_consume_token (parser->lexer);
+	  targs = cp_parser_enclosed_template_argument_list (parser);
+	  template_id_p = true;
+	}
+      if (template_id_p
+	  || (object ? k != MNK_RAW
+	      : (k == MNK_EXPR || (k == MNK_NONE && !qualified_p))))
 	expr_macro_p = true;
       else if (decl == error_mark_node)
 	error_at (name_loc, "macro %qE has not been declared", *name);
@@ -6155,7 +6281,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
       toks = cp_pristine_tokens (first, close);
       tree fns = decl;
       decl = cp_macro_expr_select (*site, *name, decl, qualified_p, object,
-				   arrow, &argv);
+				   arrow, &argv, targs);
       if (!decl)
 	{
 	  /* Type-dependent: select and expand at instantiation.  */
@@ -6167,7 +6293,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	    }
 	  late_macro_entry e
 	    = { *name, fns == error_mark_node ? NULL_TREE : fns, receiver,
-		toks, current_template_parms, qualified_p, arrow };
+		toks, current_template_parms, targs, qualified_p, arrow };
 	  vec_safe_push (late_macro_table, e);
 	  tree v = make_tree_vec (vec_safe_length (argv));
 	  for (unsigned i = 0; i < vec_safe_length (argv); ++i)
@@ -6494,6 +6620,8 @@ cp_parser_macro_call_expression (cp_parser *parser,
       cp_token *dot = cp_lexer_consume_token (parser->lexer);
       receiver = cp_pristine_tokens (recv_start, dot);
       arrow = dot->type == CPP_DEREF;
+      if (cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE))
+	cp_lexer_consume_token (parser->lexer);
       if (start)
 	start = recv_start;
     }
@@ -10947,11 +11075,11 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	     tokens of the postfix-expression so far as receiver; its
 	     expansion replaces the whole.  */
 	  if (flag_proc_macro
-	      && cp_lexer_nth_token_is (parser->lexer, 2, CPP_NAME)
-	      && cp_lexer_nth_token_is (parser->lexer, 3, CPP_NOT)
-	      && (cp_lexer_nth_token_is (parser->lexer, 4, CPP_OPEN_PAREN)
-		  || cp_lexer_nth_token_is (parser->lexer, 4, CPP_OPEN_SQUARE)
-		  || cp_lexer_nth_token_is (parser->lexer, 4, CPP_OPEN_BRACE)))
+	      && cp_macro_name_bang
+		   (cp_lexer_peek_nth_token
+		      (parser->lexer,
+		       cp_lexer_nth_token_is_keyword (parser->lexer, 2,
+						      RID_TEMPLATE) ? 3 : 2)))
 	    {
 	      if (token == receiver_stmt_dot
 		  && recv_start == receiver_stmt_start)
@@ -25093,6 +25221,30 @@ cp_parser_template_argument (cp_parser* parser)
   cp_token *token = NULL, *argument_start_token = NULL;
   location_t loc = 0;
   cp_id_kind idk;
+
+  /* M8 (P2996 splice-template-argument): [: r :] or template [: r :]
+     where r reflects a class template, an alias template or a template
+     template parameter is a template argument for a template template
+     parameter.  */
+  if (flag_reflection
+      && (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_SPLICE)
+	  || (cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE)
+	      && cp_lexer_nth_token_is (parser->lexer, 2, CPP_OPEN_SPLICE))))
+    {
+      cp_parser_parse_tentatively (parser);
+      bool kw = cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE);
+      if (kw)
+	cp_lexer_consume_token (parser->lexer);
+      tree t = cp_parser_splice_specifier (parser, kw);
+      if (!(t
+	    && TREE_CODE (t) == TEMPLATE_DECL
+	    && (DECL_TYPE_TEMPLATE_P (t)
+		|| DECL_TEMPLATE_TEMPLATE_PARM_P (t))
+	    && cp_parser_next_token_ends_template_argument_p (parser)))
+	cp_parser_simulate_error (parser);
+      if (cp_parser_parse_definitely (parser))
+	return t;
+    }
 
   /* There's really no way to know what we're looking at, so we just
      try each alternative in order.

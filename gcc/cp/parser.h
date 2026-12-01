@@ -269,6 +269,8 @@ struct GTY(()) late_macro_entry {
   vec<cp_token, va_gc> *toks;
   /* current_template_parms at the call.  */
   tree parms;
+  /* Explicit template arguments after the name, or null.  */
+  tree targs;
   bool qualified_p;
   bool arrow;
 };

@@ -12132,6 +12132,9 @@ build_new_method_call (tree instance, tree fns, vec<tree, va_gc> **args,
 		       tree conversion_path, int flags,
 		       tree *fn_p, tsubst_flags_t complain)
 {
+  /* M8: only this call selects, not what its substitutions call.  */
+  bool selecting = macro_expr_selecting;
+  macro_expr_selecting = false;
   struct z_candidate *candidates = 0, *cand;
   tree explicit_targs = NULL_TREE;
   tree basetype = NULL_TREE;
@@ -12372,7 +12375,7 @@ build_new_method_call (tree instance, tree fns, vec<tree, va_gc> **args,
   else
     {
       cand = tourney (candidates, complain);
-      if (cand == 0 || (macro_expr_selecting && cand->viable != 1))
+      if (cand == 0 || (selecting && cand->viable != 1))
 	{
 	  char *pretty_name;
 	  bool free_p;
@@ -12453,7 +12456,7 @@ build_new_method_call (tree instance, tree fns, vec<tree, va_gc> **args,
 	      if (fn_p)
 		*fn_p = fn;
 	      /* Build the actual CALL_EXPR.  */
-	      call = (macro_expr_selecting ? error_mark_node
+	      call = (selecting ? error_mark_node
 		      : build_over_call (cand, flags, complain));
 
 	      /* Suppress warnings for if (my_struct.operator= (x)) where
