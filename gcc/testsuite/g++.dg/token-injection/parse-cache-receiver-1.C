@@ -20,6 +20,8 @@ struct counter {
 consteval seq once(seq receiver, seq) { return ^^{ (\(receiver) + 100) }; }
 // Used twice: evaluated twice, like pasted text.
 consteval seq twice(seq receiver, seq) { return ^^{ (\(receiver) * 10 + \(receiver)) }; }
+// Also the second occurrence is one operand.
+consteval seq cube(seq receiver, seq) { return ^^{ \(receiver) * \(receiver) * \(receiver) }; }
 // Inside a lambda in the expansion: the tokens are parsed again there, so
 // the lambda captures what they name.
 consteval seq in_lambda(seq receiver, seq) { return ^^{ [=] { return \(receiver); } }; }
@@ -61,6 +63,9 @@ int main() {
   counter c;
   if (c.next().once!() != 101 or c.n != 1) __builtin_abort();
   if (c.next().twice!() != 23 or c.n != 3) __builtin_abort();
+
+  int two = 2;
+  if ((two + 1).cube!() != 27) __builtin_abort();
 
   int v = 5;
   auto f = (v + 1).in_lambda!();

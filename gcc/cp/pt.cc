@@ -1968,7 +1968,7 @@ iterative_hash_template_arg (tree arg, hashval_t val)
     case REFLECT_EXPR:
       val = iterative_hash_hashval_t (REFLECT_EXPR_KIND (arg), val);
       if (REFLECT_EXPR_KIND (arg) == REFLECT_TOKENS)
-	return val;
+	return token_seq_hash (REFLECT_EXPR_HANDLE (arg), val);
       if (REFLECT_EXPR_KIND (arg) == REFLECT_BASE)
 	{
 	  tree binfo = REFLECT_EXPR_HANDLE (arg);

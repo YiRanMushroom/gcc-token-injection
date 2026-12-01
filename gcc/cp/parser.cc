@@ -5130,6 +5130,9 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
       for (macro_parsed_piece &p : *pieces)
 	{
 	  unsigned len = p.toks->length ();
+	  /* The first place gets the parsed expression, the others parse
+	     the tokens again, each as one operand.  */
+	  tree expr = p.expr;
 	  for (unsigned i = 0; i + len <= n; ++i)
 	    {
 	      if ((*src)[i].location != (*p.toks)[0].location)
@@ -5150,22 +5153,23 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 		  || (prev == CPP_OPEN_PAREN && next == CPP_CLOSE_PAREN
 		      && i > 1 && (*src)[i - 2].type == CPP_KEYWORD
 		      && (*src)[i - 2].keyword == RID_DECLTYPE))
-		break;
+		continue;
 	      bool overlap = false;
 	      for (run &r : runs)
 		if (i < r.last && r.first < i + len)
 		  overlap = true;
 	      if (overlap)
-		break;
+		continue;
 	      tree m = make_tree_vec (4);
 	      TREE_VEC_ELT (m, 0)
 		= REFLECT_EXPR_HANDLE (build_token_seq_reflection (site,
 								   p.toks));
-	      TREE_VEC_ELT (m, 1) = p.expr;
+	      TREE_VEC_ELT (m, 1) = expr;
 	      TREE_VEC_ELT (m, 2) = current_function_decl;
 	      TREE_VEC_ELT (m, 3) = size_int (cp_parse_context_key ());
 	      runs.safe_push ({ i, i + len, m });
-	      break;
+	      expr = NULL_TREE;
+	      i += len - 1;
 	    }
 	}
     }
@@ -8918,7 +8922,8 @@ cp_parser_primary_expression (cp_parser *parser,
 	     expansion) or kind of context the tokens are parsed again.  */
 	  cp_lexer_consume_token (parser->lexer);
 	  tree c = token->u.value;
-	  if (TREE_VEC_ELT (c, 2) == current_function_decl
+	  if (TREE_VEC_ELT (c, 1)
+	      && TREE_VEC_ELT (c, 2) == current_function_decl
 	      && (tree_to_shwi (TREE_VEC_ELT (c, 3))
 		  == cp_parse_context_key ()))
 	    return cp_expr (TREE_VEC_ELT (c, 1), token->location);
@@ -12601,13 +12606,64 @@ cp_parser_reflection_name (cp_parser *parser)
    is a TOKEN_SEQ_EXPR that produces a new TOKEN_SEQ each time it is
    constant-evaluated.  */
 
+
+/* The tokens of the TOKEN_SEQ SEQ.  A sequence that was made by appending
+   shares a store with the sequence it was made from; if that store has
+   grown since, SEQ gets its own copy.  */
+
+vec<cp_token, va_gc> *
+token_seq_tokens (tree seq)
+{
+  if (token_store *st = TOKEN_SEQ_STORE (seq))
+    {
+      if (TOKEN_SEQ_LEN (seq) == vec_safe_length (st->v))
+	return st->v;
+      vec<cp_token, va_gc> *v = NULL;
+      vec_alloc (v, TOKEN_SEQ_LEN (seq));
+      for (unsigned i = 0; i < TOKEN_SEQ_LEN (seq); ++i)
+	v->quick_push ((*st->v)[i]);
+      TOKEN_SEQ_TOKENS_RAW (seq) = v;
+      TOKEN_SEQ_STORE (seq) = NULL;
+    }
+  return TOKEN_SEQ_TOKENS_RAW (seq);
+}
+
+/* A store to append to that starts with the tokens of SEQ: the store of
+   SEQ if SEQ is all of it (s += x in a loop then costs the tokens added,
+   not the tokens there), otherwise a copy.  */
+
+static token_store *
+token_seq_store_for_append (tree seq)
+{
+  token_store *st = TOKEN_SEQ_STORE (seq);
+  if (st && TOKEN_SEQ_LEN (seq) == vec_safe_length (st->v))
+    return st;
+  vec<cp_token, va_gc> *src = token_seq_tokens (seq);
+  st = ggc_cleared_alloc<token_store> ();
+  vec_safe_reserve (st->v, vec_safe_length (src) * 2 + 8);
+  vec_safe_splice (st->v, src);
+  return st;
+}
+
+/* A token sequence value at LOC that is all of ST.  */
+
+static tree
+build_token_seq_of_store (location_t loc, token_store *st)
+{
+  tree r = build_token_seq_reflection (loc, NULL);
+  tree seq = REFLECT_EXPR_HANDLE (r);
+  TOKEN_SEQ_STORE (seq) = st;
+  TOKEN_SEQ_LEN (seq) = vec_safe_length (st->v);
+  return r;
+}
+
 /* Build the token sequence reflection for TOKS, which the result owns.  */
 
 tree
 build_token_seq_reflection (location_t loc, vec<cp_token, va_gc> *toks)
 {
   tree seq = make_node (TOKEN_SEQ);
-  TOKEN_SEQ_TOKENS (seq) = toks;
+  TOKEN_SEQ_TOKENS_RAW (seq) = toks;
   tree r = build1_loc (loc, REFLECT_EXPR, meta_info_type_node, seq);
   SET_REFLECT_EXPR_KIND (r, REFLECT_TOKENS);
   TREE_CONSTANT (r) = true;
@@ -12654,10 +12710,16 @@ token_values_equal_p (tree x, tree y)
 bool
 token_seqs_equal_p (tree a, tree b)
 {
+  if (a == b)
+    return true;
   vec<cp_token, va_gc> *va = TOKEN_SEQ_TOKENS (a);
   vec<cp_token, va_gc> *vb = TOKEN_SEQ_TOKENS (b);
   if (vec_safe_length (va) != vec_safe_length (vb))
     return false;
+  /* Copies of one value: the constant evaluator compares the arguments
+     of every call with those of earlier calls.  */
+  if (va == vb)
+    return true;
   for (unsigned i = 0; i < vec_safe_length (va); ++i)
     {
       const cp_token &x = (*va)[i];
@@ -13290,12 +13352,14 @@ cxx_eval_token_seq_expr (const constexpr_ctx *ctx, tree t,
 {
   vec<cp_token, va_gc> *src = TOKEN_SEQ_TOKENS (TOKEN_SEQ_EXPR_SEQ (t));
   vec<cp_token, va_gc> *dst = NULL;
+  token_store *st = NULL;
+#define DST (st ? st->v : dst)
   tree interp = TOKEN_SEQ_EXPR_INTERPOLATORS (t);
   for (const cp_token &tok : *src)
     {
       if (!token_placeholder_p (tok))
 	{
-	  vec_safe_push (dst, tok);
+	  vec_safe_push (DST, tok);
 	  continue;
 	}
 
@@ -13313,13 +13377,25 @@ cxx_eval_token_seq_expr (const constexpr_ctx *ctx, tree t,
 	  *non_constant_p = true;
 	  return t;
 	}
+      if (&tok == &(*src)[0])
+	{
+	  /* s = ^^{ \(s) ... }: append to the store of the sequence.  */
+	  st = token_seq_store_for_append (seq);
+	  continue;
+	}
       /* The inserted tokens are spaced like the interpolator was.  */
-      unsigned i = vec_safe_length (dst);
-      vec_safe_splice (dst, TOKEN_SEQ_TOKENS (seq));
-      if (i < vec_safe_length (dst))
-	(*dst)[i].flags = (((*dst)[i].flags & ~PREV_WHITE)
+      unsigned i = vec_safe_length (DST);
+      vec<cp_token, va_gc> *iv = TOKEN_SEQ_TOKENS (seq);
+      if (iv && iv == DST)
+	iv = vec_safe_copy (iv);
+      vec_safe_splice (DST, iv);
+      if (i < vec_safe_length (DST))
+	(*DST)[i].flags = (((*DST)[i].flags & ~PREV_WHITE)
 			   | (tok.flags & PREV_WHITE));
     }
+  if (st)
+    return build_token_seq_of_store (EXPR_LOCATION (t), st);
+#undef DST
   return build_token_seq_reflection (EXPR_LOCATION (t), dst);
 }
 
@@ -13349,6 +13425,27 @@ lex_text_into_tokens (location_t loc, const std::string &text,
       vec_safe_push (dst, tok);
     }
   free (buf);
+}
+
+/* A hash of the TOKEN_SEQ SEQ that is equal for sequences that
+   token_seqs_equal_p says are equal: the length, and the kinds and
+   identifiers of the first tokens.  */
+
+hashval_t
+token_seq_hash (tree seq, hashval_t val)
+{
+  vec<cp_token, va_gc> *v = TOKEN_SEQ_TOKENS (seq);
+  unsigned n = vec_safe_length (v);
+  val = iterative_hash_hashval_t (n, val);
+  for (unsigned i = 0; i < n && i < 8; ++i)
+    {
+      const cp_token &tok = (*v)[i];
+      val = iterative_hash_hashval_t (tok.type, val);
+      if (tok.type == CPP_NAME)
+	val = iterative_hash_hashval_t (IDENTIFIER_HASH_VALUE (tok.u.value),
+					val);
+    }
+  return val;
 }
 
 /* If the tokens V are the tokens of one piece of source text, in order
@@ -13409,8 +13506,8 @@ token_seq_source_text (location_t loc, vec<cp_token, va_gc> *v,
   vec<cp_token, va_gc> *again = NULL;
   lex_text_into_tokens (loc, out, again);
   tree a = make_node (TOKEN_SEQ), b = make_node (TOKEN_SEQ);
-  TOKEN_SEQ_TOKENS (a) = v;
-  TOKEN_SEQ_TOKENS (b) = again;
+  TOKEN_SEQ_TOKENS_RAW (a) = v;
+  TOKEN_SEQ_TOKENS_RAW (b) = again;
   return token_seqs_equal_p (a, b);
 }
 
@@ -13644,7 +13741,7 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 	  return NULL;
 	}
       if (!TOKEN_SEQ_TOKENS (seq))
-	vec_alloc (TOKEN_SEQ_TOKENS (seq), 1);
+	vec_alloc (TOKEN_SEQ_TOKENS_RAW (seq), 1);
       return TOKEN_SEQ_TOKENS (seq);
     };
 
@@ -13686,7 +13783,7 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 	  && token_seq_source_text (loc, v, text))
 	return build_string_literal (text.length () + 1, text.c_str ());
       tree seq = make_node (TOKEN_SEQ);
-      TOKEN_SEQ_TOKENS (seq) = v;
+      TOKEN_SEQ_TOKENS_RAW (seq) = v;
       const char *s = token_seq_to_string (seq);
       return build_string_literal (strlen (s) + 1, s);
     }
@@ -13730,13 +13827,22 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 
   if (code == CP_BUILT_IN_TOKEN_CONCAT)
     {
-      for (int i = 0; i < 2; ++i)
-	{
-	  vec<cp_token, va_gc> *v = seq_arg (i);
-	  RETURN_IF_FAILED;
-	  vec_safe_splice (dst, v);
-	}
-      return build_token_seq_reflection (loc, dst);
+      tree a = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, 0),
+					     vc_prvalue, non_constant_p,
+					     overflow_p, jump_target);
+      RETURN_IF_FAILED;
+      a = token_seq_of_value (a);
+      if (!a)
+	return fail ("argument is not a token sequence");
+      vec<cp_token, va_gc> *v = seq_arg (1);
+      RETURN_IF_FAILED;
+      /* Append to the store of the left operand.  */
+      token_store *st = token_seq_store_for_append (a);
+      if (v == st->v)
+	v = vec_safe_copy (v);
+      vec_safe_reserve (st->v, v->length ());
+      vec_safe_splice (st->v, v);
+      return build_token_seq_of_store (loc, st);
     }
 
   if (code == CP_BUILT_IN_TOKEN_SEQ && op == 2)

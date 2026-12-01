@@ -1432,15 +1432,31 @@ struct GTY (()) tree_deferred_parse {
   vec<tree, va_gc> *instantiations;
 };
 
-/* The tokens of a TOKEN_SEQ.  The vector is owned by the node and is
-   never modified once the node has been built.  */
-#define TOKEN_SEQ_TOKENS(NODE)   (((struct tree_token_seq *)TOKEN_SEQ_CHECK (NODE))->tokens)
+/* The tokens of a TOKEN_SEQ.  The vector is never modified once built,
+   seen through the node: a TOKEN_SEQ made by appending to another one
+   shares a store with it (token_seq_tokens).  Do not keep the result
+   across the evaluation of a concatenation.  */
+#define TOKEN_SEQ_TOKENS(NODE)   token_seq_tokens (NODE)
+#define TOKEN_SEQ_TOKENS_RAW(NODE)   (((struct tree_token_seq *)TOKEN_SEQ_CHECK (NODE))->tokens)
+#define TOKEN_SEQ_STORE(NODE)   (((struct tree_token_seq *)TOKEN_SEQ_CHECK (NODE))->store)
+#define TOKEN_SEQ_LEN(NODE)   (((struct tree_token_seq *)TOKEN_SEQ_CHECK (NODE))->len)
 
 struct cp_token;
+/* A growable vector of tokens that several TOKEN_SEQs share: each of them
+   is a prefix of it.  */
+struct GTY (()) token_store {
+  vec<cp_token, va_gc> *v;
+};
+
 struct GTY (()) tree_token_seq {
   struct tree_typed typed;
+  /* The tokens, or null if they are the first LEN tokens of STORE.  */
   vec<cp_token, va_gc> *tokens;
+  struct token_store *store;
+  unsigned len;
 };
+extern vec<cp_token, va_gc> *token_seq_tokens (tree);
+extern hashval_t token_seq_hash (tree, hashval_t);
 
 /* The operands of a TOKEN_SEQ_EXPR.  */
 #define TOKEN_SEQ_EXPR_SEQ(NODE)   TREE_OPERAND (TOKEN_SEQ_EXPR_CHECK (NODE), 0)

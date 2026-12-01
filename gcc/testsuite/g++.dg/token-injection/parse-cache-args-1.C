@@ -32,6 +32,13 @@ consteval seq dup_impl(seq, seq args) {
 }
 [[=std::meta::macro_expr(^^dup_impl)]] decltype(auto) dup(int, int);
 
+// Every whole occurrence is one operand, not only the first.
+consteval seq sq_impl(seq, seq args) { return ^^{ \(args) * \(args) }; }
+[[=std::meta::macro_expr(^^sq_impl)]] decltype(auto) sq(int);
+static_assert(sq!(1 + 2) == 9);
+template <int N> constexpr int sq_dep = sq!(N + 2);
+static_assert(sq_dep<1> == 9);
+
 // In a lambda in the expansion.
 consteval seq later_impl(seq, seq args) { return ^^{ [&] { return \(args); } }; }
 [[=std::meta::macro_expr(^^later_impl)]] decltype(auto) later(int);
