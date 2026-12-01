@@ -160,3 +160,96 @@ by construction, see 19.
     `--param ggc-min-expand=0 --param ggc-min-heapsize=0` (optimized
     compiler, `-fsyntax-only`, about 21 minutes with 12 jobs) gave no
     internal compiler error and no timeout. It only looked for ICEs.
+
+## X1
+
+All commands here assume `-std=c++26 -ftoken-reflections` and
+`#include <meta>`.
+
+26. **Memory: the whole main token buffer is kept twice, and the copy
+    lives until the end of compilation.** `-ftoken-reflections` copies every
+    token of the translation unit after lexing and never frees the copy; the buffer the parser uses is still freed
+    when parsing ends. Measured on a file that includes `<meta>`, `<vector>`,
+    `<string>` and `<algorithm>` (`-fsyntax-only`, `-O0` compiler): peak
+    RSS 104.8 MB with `-ftoken-injection`, 115.8 MB with
+    `-ftoken-reflections`, no measurable difference in time. The two hash maps add one entry per
+    function body, default argument, default member initializer and
+    mem-initializer-list in the translation unit, headers included, and
+    keep those declarations alive (also `PARM_DECL`s of declarators that
+    were parsed tentatively and dropped).
+
+27. **Only tokens of the main buffer are recorded.** A function, default
+    argument or initializer whose tokens the parser reads from any other
+    buffer has no token reflection and the query throws. No ordinary
+    declaration in this tree is parsed from another buffer (not checked
+    for OpenMP). **It will matter for injected
+    code**: a function defined by `queue_injection` is parsed from the
+    injected sequence's buffer, so `function_body_of` on it will throw
+    until the merge teaches `cp_parser_note_tokens` about such buffers
+    (copy the range at that point; the injected tokens come from an
+    immutable `TOKEN_SEQ`, so the copy can be taken from there). Modules and
+    PCH: nothing is streamed; an imported entity throws (not tested).
+
+28. **A defaulted parameter after a function parameter pack is not
+    found in a specialization.** The parameter is looked up by position in
+    the pattern, and a pack shifts positions.
+    `template <class... Ts> int f(Ts... ts, int last = 42);`
+    `default_argument_of(parameters_of(^^f<int, long>)[2])` throws although
+    `has_default_argument` is true.
+
+29. **A function's body is not available inside the function, and a
+    member function's body not inside its class.** The range is recorded
+    when the parser has finished the body; bodies of member functions
+    defined in the class are parsed at the end of the outermost enclosing
+    class. `struct S { void f() {} static constexpr auto b =
+    function_body_of(^^f); };` is an uncaught exception.
+
+30. **`#pragma` inside a body** comes back as pragma tokens that print as
+    `<pragma>` (M1 item 2). `int f() {` / `#pragma GCC diagnostic push` /
+    `return 1; }`.
+
+31. **Tokens are GCC's, not the source spelling** (as for every sequence,
+    M1 "Equality"): `int f(int a = 0x10)` gives `16`; a floating literal
+    prints as `5.0e-1`; `"ab" "cd"` is two tokens. Alternative tokens and
+    raw strings keep their spelling.
+
+32. **The contents of a nested token sequence literal are returned raw.**
+    `function_body_of` of `consteval auto gen(int n) { return ^^{ int v =
+    \(n); }; }` is 13 tokens including `^^`, `{`, the backslash (kind
+    `unknown`), `(`, `n`, `)`. That is the same as the M2 form of a nested
+    literal, so it equals `^^{ return ^^{ int v = \(n); }; }`. A `$name`
+    inside such a body is returned as the one identifier `$name` (the copy
+    is taken before the M2 `$` rewriting, item 19). Whether such a body
+    parses again as intended needs injection and was not tried.
+
+33. **A friend function defined in a class template has no token
+    reflection.** `template <class T> struct F { friend T fr(F f, T t)
+    { return t; } };` with a matching namespace-scope
+    `template <class T> T fr(F<T>, T);` and `F<int> x;`:
+    `function_body_of(^^fr<int>)` throws. The walk from a specialization to
+    its pattern (`token_refl_more_general`) does not find the friend's
+    definition. A friend defined in a non-template class works.
+
+34. **`__transaction_atomic` / `__transaction_relaxed` function bodies**
+    are returned whole, keyword included; never tested.
+
+35. **Error recovery is not considered.** After a syntax error in a body
+    the recorded range ends wherever the parser stopped; the outer-brace
+    trimming then assumes the last token is the closing brace.
+
+36. **GC rooting** (see items 1 and 25): the pristine buffer and both maps
+    are GC roots; `token_refl_build` holds a new token vector in a local
+    until `build_token_seq_reflection`, with no allocation of anything else
+    in between.
+    One pass over 8 of the positive tests (`function-body`, `templates`,
+    `misc`, `default-argument`, `member-initializers`, `lambdas-and-
+    headers`, `default-initializer`, `default-argument-redecl`) with
+    `--param ggc-min-expand=0 --param ggc-min-heapsize=0` gave no error and
+    no internal compiler error. That is not a review.
+
+37. **No test of `-ftoken-reflections` together with injection**, because
+    this tree has none. The two exit examples of the milestone (logging
+    wrapper, moving initializers to another class) build the token
+    sequence of the new declaration and check its text
+    (`exit-logging-wrapper.C`, `exit-move-initializers.C`); they do not
+    compile the result.

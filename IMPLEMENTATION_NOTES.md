@@ -9,6 +9,156 @@ not fixed are in `KNOWN_ISSUES.md`.
 Flag: `-ftoken-injection`. It implies `-freflection` (so it needs
 `-std=c++26`) and defines `__cpp_impl_token_injection=202410L`.
 
+Sections, newest first: X1 (token reflections, a project extension with its
+own flag `-ftoken-reflections`), M2, M1.
+
+## X1: token reflections (project extension)
+
+Not in P4380R1. Plan §3.3, with the changes listed under "Decisions".
+
+Flag: `-ftoken-reflections`. It implies `-ftoken-injection` (and so
+`-freflection`) and defines `__cpp_impl_token_reflections=202611L`. Without
+the flag the four names below do not exist in `<meta>`.
+
+### What exists
+
+| Function (`std::meta`, all `consteval`, all return `token_sequence`) | Argument | Result |
+|---|---|---|
+| `default_argument_of(info)` | function parameter | the tokens after the `=` |
+| `default_initializer_of(info)` | non-static data member | `= e` gives `e`; `{ ... }` gives the braces and their contents |
+| `member_initializers_of(info)` | constructor | the mem-initializer-list after the `:`, up to the `{` of the body; empty if the constructor has a body and no list |
+| `function_body_of(info)` | function, function template, constructor, destructor, lambda call operator | the tokens between the outer braces of the body |
+
+Example: for `int compute(int x, int y = 10) { int r = x * y; return r + 1; }`,
+`stringize(function_body_of(^^compute))` is `int r = x * y; return r + 1;`
+and `stringize(default_argument_of(parameters_of(^^compute)[1]))` is `10`.
+
+The tokens are those of translation phase 7 as GCC's C++ lexer produces
+them: macros expanded, comments gone, and with the properties of every
+other token sequence in this implementation (number spellings lost, adjacent
+string literals not concatenated; see "Equality" under M1). They are the
+tokens as written, not the ones the parser leaves behind: `std::pair<int,
+int>(1, 2)` is 13 tokens, not one `CPP_TEMPLATE_ID`.
+
+There is no injection in this tree yet, so the tests compare with literals,
+use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
+
+### Representation, and where tokens are saved
+
+- **One copy of the whole main token buffer.** With the flag,
+  `cp_lexer_new_main` copies the main lexer's buffer once lexing is done
+  (`token_refl_pristine`, a GC root in `parser.cc`). The parser never sees
+  the copy, so it is never rewritten (`CPP_TEMPLATE_ID`,
+  `CPP_NESTED_NAME_SPECIFIER`, `CPP_DECLTYPE`, `CPP_PREPARSED_EXPR`,
+  `purged_p`, the `$name` rewriting of M2) and it outlives
+  `cp_parser_translation_unit`, which frees the buffer the parser used.
+- **A part of a declaration is a pair of indices into that copy**, not a
+  copy of its own. Two GC hash maps keyed by the declaration hold
+  `TREE_LIST (first, last)`: `token_refl_ranges` (`PARM_DECL` -> default
+  argument, `FIELD_DECL` -> default member initializer, `FUNCTION_DECL` ->
+  body) and `token_refl_minit_ranges` (constructor -> mem-initializer-list).
+  A `TOKEN_SEQ` is only built when a metafunction asks
+  (`token_reflection_of`), by copying the range out of the pristine buffer.
+- Why not a copy per declaration before it is parsed, as the plan suggests:
+  it needs a scan for the end of each construct before parsing it
+  (out-of-class bodies, namespace-scope default arguments), in the
+  tentative-parsing paths too, and it copies every function body of every
+  header whether or not anyone asks. With the whole-buffer copy the parser
+  only notes `lexer->next_token` before and after parsing a construct, and
+  the late-parsed constructs (`cp_token_cache` of in-class bodies, default
+  arguments and NSDMIs) need nothing special, because a cache holds
+  pointers into the main buffer and a pointer converts to an index.
+- Where the ranges are recorded (all in `parser.cc`, all a few lines):
+  - default argument: `cp_parser_parameter_declaration` stores the range in
+    two new fields of `cp_parameter_declarator` (`defarg_tok_first`,
+    `defarg_tok_last`); `cp_parser_parameter_declaration_list` records it
+    for the `PARM_DECL`. This one path covers both the directly parsed and
+    the cached (`cp_parser_cache_defarg`) case.
+  - default member initializer: `cp_parser_member_declaration`, after
+    `grokfield` / `grokbitfield`, from the `DEFPARSE_TOKENS` of the
+    `DEFERRED_PARSE`.
+  - mem-initializer-list: `cp_parser_ctor_initializer_opt`.
+  - function body: `cp_parser_function_definition_after_declarator` (direct
+    and late-parsed definitions both come through here) and
+    `cp_parser_lambda_body`. The recorded range is everything that function
+    parsed: `{ ... }`, `: inits { ... }` or `try ... handlers`; the query
+    trims it.
+- Redeclarations: `duplicate_decls` keeps the `PARM_DECL`s of one of the
+  two declarations, so `merge_token_reflections` (called from both the
+  template and the non-template path of `duplicate_decls`) copies the
+  entries between corresponding parameters, in both directions.
+  `maybe_update_function_parm` (existing reflection code) handles a
+  reflection of a parameter that was taken before the definition.
+- Templates: a query on a specialization walks to the pattern
+  (`token_refl_more_general`: `DECL_TI_TEMPLATE` -> `DECL_TEMPLATE_RESULT`,
+  once more for a member template of a class template instantiation, and
+  the pattern `FIELD_DECL` an instantiated field with an NSDMI points at).
+  A parameter is found by its position in the pattern's parameter list. The
+  call operator of a lambda in a template has no such link, so
+  `tsubst_lambda_expr` copies the entry (`copy_token_reflections`).
+- Library and metafunction chain: four internal metafunctions
+  `std::meta::__default_argument_tokens`, `__default_initializer_tokens`,
+  `__member_initializer_tokens`, `__function_body_tokens` (`info` -> `info`
+  of kind `REFLECT_TOKENS`) in `metafns.gperf`, evaluated by
+  `eval_token_reflection` in `reflect.cc`, which throws like every other
+  metafunction. `<meta>` wraps each result in `token_sequence`. They are
+  metafunctions and not `__builtin_token_*` builtins because only the
+  metafunction path can throw `std::meta::exception`.
+
+### Decisions
+
+1. **`function_body_of` returns the contents of the compound-statement,
+   without the outer braces.** Plan §3.3 and the draft tests had the braces
+   included. Without them the result is a statement sequence:
+   `{ log(); \(function_body_of(f)) }` wraps a body with no `subseq`.
+   `void f() {}` gives the empty sequence.
+2. **Function-try-block: `try { ... } catch ... { ... }` in full, with the
+   ctor-initializer cut out.** Plan §3.3 kept the mem-initializer-list
+   inside the result. Cut out, `{ \(body) }` is a valid function body in
+   every case and the list is still available from
+   `member_initializers_of`. The result starts with the keyword `try`, which
+   is how a caller can tell.
+3. **`= default`, `= delete`, pure virtual, declared-only and implicitly
+   declared functions throw**; so does anything that is not a function.
+   `function_body_of(^^tmpl)` on a function template gives the tokens of the
+   template's definition (same as for any of its specializations).
+4. **`member_initializers_of`**: a constructor with a body and no list
+   gives the empty sequence; a constructor without a written body, and a
+   non-constructor, throw. A constructor template is accepted. The
+   function-try-block form gives just the list.
+5. **`default_initializer_of`**: only non-static data members (bit-fields
+   included); static data members and variables throw. `= {4}` and `{4}`
+   both give `{4}`.
+6. **`default_argument_of`** returns the default argument written in any
+   declaration seen so far (redeclarations add them). It throws for a
+   parameter without one, also when `has_default_argument` is true but the
+   tokens are not available (see known issues).
+7. **Availability follows the point of the query**: tokens exist once the
+   parser has gone over them. A default member initializer and a default
+   argument are available right after their declarator; a function body
+   after its closing brace, which for a member function defined in the
+   class is at the end of the outermost class. Inside its own body a
+   function has no body yet.
+8. **Templates: the tokens of the pattern, unsubstituted**, as plain
+   identifiers (`T`, not an entity token), for members of class template
+   instantiations, specializations of function and member templates,
+   members of partial specializations and lambdas in templates. Nothing has
+   to be instantiated. An explicit specialization has its own tokens; one
+   that is only declared throws.
+9. **Lambdas**: the call operator of a closure type is a function like any
+   other (`^^decltype(lam)::operator()`).
+10. **"Written in this translation unit"** means in the main token buffer:
+    the source file and everything it includes. Tokens that come from
+    another buffer are not recorded and the query throws.
+11. **`what()` texts**: "reflection does not represent a function parameter
+    / non-static data member / function / constructor", "parameter has no
+    default argument written in this translation unit", "member has no
+    default member initializer written in this translation unit", "function
+    has no body written in this translation unit".
+12. **The tests have `dg-options "-std=c++26 -ftoken-reflections"`** and a
+    plain `dg-do compile`; a `target c++26` selector together with `-std=`
+    in `dg-options` makes the g++ harness report the test unsupported.
+
 ## M2: `token_sequence`, `token` and the library
 
 M2 replaces the M1 type model. Where this section and the M1 section below
