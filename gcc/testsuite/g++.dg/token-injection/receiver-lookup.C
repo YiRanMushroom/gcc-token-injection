@@ -72,7 +72,7 @@ constexpr int out5 = Own::half!(ignored);       // qualified M4 invocation: empt
 // The name after the dot must be a simple identifier.
 constexpr int q1 = n.lib::triple!();
 constexpr int q2 = n.::twice!();
-constexpr int q3 = n.template twice!();
+constexpr int q3 = n.template twice!();         // M8: the keyword is skipped; this is n.twice!()
 
 // A type mismatch is an error in the expanded code.
 constexpr int mm = n.get_v!();                  // int has no member v
@@ -94,7 +94,6 @@ constexpr int hidden() {
 // { dg-message "in expansion of macro 'half'" "" { target *-*-* } 70 }
 // { dg-error "'lib::triple' is not a class member" "" { target *-*-* } 73 }
 // { dg-error "'::::twice' is not a class member" "" { target *-*-* } 74 }
-// { dg-error "request for member 'twice' in 'n', which is of non-class type 'const i" "" { target *-*-* } 75 }
 // { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 78 }
 // { dg-error "request for member 'v' in 'n', which is of non-class type 'const int'" "" { target *-*-* } 15 }
 // { dg-error "'twice' is not a macro" "" { target *-*-* } 84 }
