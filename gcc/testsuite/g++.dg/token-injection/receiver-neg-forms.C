@@ -63,7 +63,7 @@ constexpr bool r = s.get_v!=(1);                // `s.get_v != (1)`: no member g
 
 // { dg-error "macro 'undeclared' has not been declared" "" { target *-*-* } 23 }
 // { dg-error "macro 'hidden' has not been declared" "" { target *-*-* } 24 }
-// { dg-error "no matching function for call to 'S::own.. const'" "" { target *-*-* } 25 }
+// { dg-error "member 'static consteval seq S::own.seq, seq.' is a raw-token macro: i" "" { target *-*-* } 25 }
 // { dg-error "'member_fn!' selects 'int S::member_fn.. const', which is not an expre" "" { target *-*-* } 26 }
 // { dg-error "member 'S::v' is not a macro" "" { target *-*-* } 27 }
 // { dg-error "cannot convert 'std::meta::token_sequence' to 'int'" "" { target *-*-* } 30 }

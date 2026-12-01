@@ -1,7 +1,8 @@
 // P4380R1 §3.4, project form (macro_expr) — an annotated operator used in a template: with dependent operands the selection and the expansion happen at instantiation
 // PROJECT DESIGN (milestones-r1.md M8): "dependent calls are deferred to
 // instantiation"; the same for the operator form.
-// DECISION NEEDED: operand passing for the operator form — receiver empty, args = the operands' tokens joined by commas.
+// Operand passing (user decision 2026-12-01): like a.f!(b), the left (or only)
+// operand's tokens are the receiver and the right operand's tokens are args.
 // { dg-do run { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 
@@ -12,9 +13,8 @@ using seq = std::meta::token_sequence;
 struct Lazy { bool b; };
 struct Eager { bool b; };
 
-consteval auto or_impl(seq, seq args) -> seq {
-  auto p = std::meta::split_commas(args);
-  return ^^{ ((\(p[0])).b ? ::Lazy{true} : ::Lazy{(\(p[1])).b}) };
+consteval auto or_impl(seq receiver, seq args) -> seq {
+  return ^^{ ((\(receiver)).b ? ::Lazy{true} : ::Lazy{(\(args)).b}) };
 }
 [[=std::meta::macro_expr(^^or_impl)]] decltype(auto) operator or(Lazy, Lazy);
 constexpr Eager operator or(Eager a, Eager b) { return {a.b or b.b}; }
@@ -47,10 +47,9 @@ bool with_local(T a) {
 
 // Other operator forms with dependent operands; the template parameter
 // names in the operand tokens mean the instantiation's arguments.
-consteval auto count_impl(seq, seq args) -> seq { return ^^{ \(args.size()) }; }
-consteval auto get_impl(seq, seq args) -> seq {
-  auto p = std::meta::split_commas(args);
-  return ^^{ ((\(p[0])).b ? (\(p[1])) : -1) };
+consteval auto count_impl(seq receiver, seq args) -> seq { return ^^{ \(receiver.size() + args.size()) }; }
+consteval auto get_impl(seq receiver, seq args) -> seq {
+  return ^^{ ((\(receiver)).b ? (\(args)) : -1) };
 }
 struct Ops {
   bool b;
@@ -65,13 +64,13 @@ struct User {
   constexpr int neg() const { return -t; }                // t
   constexpr int post() const { return t++; }              // t
   constexpr int index() const { return t[N + sizeof(T)]; }
-  constexpr int assign() const { return t += N; }         // t , N
+  constexpr int assign() const { return t += N; }         // t | N
   template <class U> constexpr int inner(U u) const { return u[N]; }
 };
 static_assert(User<Ops, 4>{}.neg() == 1);
 static_assert(User<Ops, 4>{}.post() == 1);
 static_assert(User<Ops, 4>{}.index() == 5);
-static_assert(User<Ops, 4>{}.assign() == 3);
+static_assert(User<Ops, 4>{}.assign() == 2);
 static_assert(User<int, 4>{}.inner(Ops{true}) == 4);
 static_assert(User<int, 4>{}.neg() == -1);                // built-in for int
 

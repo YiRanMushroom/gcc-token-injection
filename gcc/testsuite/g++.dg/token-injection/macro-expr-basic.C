@@ -27,12 +27,13 @@ decltype(auto) id(int x);               // declaration only, never defined
 // into it (a raw-token macro gives 7: m4/precedence-pitfall.C).
 static_assert(id!(1 + 2) * 3 == 9);
 static_assert(2 * id!(3 + 4) == 14);
-// ... but inside the impl the arguments are still tokens:
+// ... and an argument pasted whole is that one parsed operand (parse cache):
+// it means what it meant at the call, also next to an operator.
 consteval auto twice_impl(seq, seq args) -> seq { return ^^{ \(args) * 2 }; }
 consteval auto twice_ok_impl(seq, seq args) -> seq { return ^^{ (\(args)) * 2 }; }
 [[=std::meta::macro_expr(^^twice_impl)]]    decltype(auto) twice_bad(int);
 [[=std::meta::macro_expr(^^twice_ok_impl)]] decltype(auto) twice(int);
-static_assert(twice_bad!(1 + 2) == 5);          // 1 + 2 * 2
+static_assert(twice_bad!(1 + 2) == 6);          // (1 + 2) * 2, not 1 + 2 * 2
 static_assert(twice!(1 + 2) == 6);
 
 // The type of the invocation is the type of the expansion.  No conversion to
@@ -121,9 +122,9 @@ static_assert(n2.scaled!(2) == 14 && (&n2)->scaled!(3) == 21);
 // All three brackets.
 static_assert(id![4] == 4 && id!{5} == 5 && n2.scaled![2] == 14);
 
-// { dg-message "in expansion of macro 'sub'" "" { target *-*-* } 68 }
-// { dg-error "wrong number of template arguments .1, should be 2." "" { target *-*-* } 68 }
-// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 68 }
-// { dg-error "expected '.' before 'int'" "" { target *-*-* } 68 }
-// { dg-message "in expansion of macro 'scaled'" "" { target *-*-* } 102 }
-// { dg-error "request for member 'v' in '. n', which is of pointer type 'const Num.'" "" { target *-*-* } 79 }
+// { dg-message "in expansion of macro 'sub'" "" { target *-*-* } 69 }
+// { dg-error "wrong number of template arguments .1, should be 2." "" { target *-*-* } 69 }
+// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 69 }
+// { dg-error "expected '.' before 'int'" "" { target *-*-* } 69 }
+// { dg-message "in expansion of macro 'scaled'" "" { target *-*-* } 103 }
+// { dg-error "request for member 'v' in '. n', which is of pointer type 'const Num.'" "" { target *-*-* } 80 }

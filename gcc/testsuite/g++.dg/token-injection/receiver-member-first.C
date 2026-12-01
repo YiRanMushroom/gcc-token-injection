@@ -107,4 +107,4 @@ static_assert(known_in_template(0) == 2);       // not dependent: (a)
 // { dg-error "expected '.' to end the arguments of expression macro 'debug'" "" { target *-*-* } 48 }
 // { dg-error "member 'Plain::debug' is not a macro" "" { target *-*-* } 57 }
 // { dg-error "'size!' selects 'int Plain::size.. const', which is not an expression" "" { target *-*-* } 58 }
-// { dg-error "no matching function for call to 'Plain::raw.. const'" "" { target *-*-* } 59 }
+// { dg-error "member 'static consteval seq Plain::raw.seq, seq.' is a raw-token macr" "" { target *-*-* } 59 }

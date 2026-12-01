@@ -93,10 +93,10 @@ constexpr int hidden() {
 // { dg-error "no matching function for call to 'triple.const lib::T..'" "" { target *-*-* } 45 }
 // { dg-error "'twice!' selects 'constexpr int HasMember::twice.. const', which is no" "" { target *-*-* } 58 }
 // { dg-error "member 'HasMember::get_v' is not a macro" "" { target *-*-* } 59 }
-// { dg-error "no matching function for call to 'Own::half.. const'" "" { target *-*-* } 67 }
+// { dg-error "member 'static consteval seq Own::half.seq, seq.' is a raw-token macro" "" { target *-*-* } 67 }
 // { dg-message "in expansion of macro 'half'" "" { target *-*-* } 70 }
 // { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 66 }
-// { dg-error "no matching function for call to 'Own::half..'" "" { target *-*-* } 72 }
+// { dg-error "member 'static consteval seq Own::half.seq, seq.' is a raw-token macro" "" { target *-*-* } 72 }
 // { dg-message "in expansion of macro 'half'" "" { target *-*-* } 73 }
 // { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 81 }
 // { dg-error "request for member 'v' in 'n', which is of non-class type 'const int'" "" { target *-*-* } 15 }
