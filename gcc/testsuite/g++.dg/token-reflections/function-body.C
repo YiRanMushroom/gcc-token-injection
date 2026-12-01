@@ -1,4 +1,4 @@
-// project extension X1 — function_body_of(f): the tokens between the outer braces of the function body
+// project extension X1 — function_body_of(f) is a reflection of the function body; body_tokens_of gives its compound-statement with the braces
 // { dg-do compile }
 // { dg-options "-std=c++26 -ftoken-reflections" }
 
@@ -20,26 +20,52 @@ int declared_first(int y) { return y; }
 // Tokens the parser rewrites in place: template-ids, nested-name-specifiers, decltype.
 int rewritten(int z) { std::vector<int> v; decltype(z) w = std::vector<int>::size_type(); return w + v.size(); }
 
-static_assert(function_body_of(^^add_one) == ^^{ return x + 1; });
-static_assert(function_body_of(^^add_one) != ^^{ { return x + 1; } });   // braces not included
-static_assert(function_body_of(^^empty) == ^^{ });
-static_assert(function_body_of(^^empty).empty());
-static_assert(std::is_same_v<decltype(function_body_of(^^empty)), std::meta::token_sequence>);
-static_assert(function_body_of(^^with_macro) == ^^{ return ((x) * 2); });
-static_assert(function_body_of(^^nested) == ^^{ if (x) { return 1; } return 0; });
-static_assert(function_body_of(^^immediate) == ^^{ return 7; });
-static_assert(function_body_of(^^trailing) == ^^{ return x; });
-static_assert(function_body_of(^^declared_first) == ^^{ return y; });
-static_assert(function_body_of(^^rewritten)
-	      == ^^{ std::vector<int> v; decltype(z) w = std::vector<int>::size_type(); return w + v.size(); });
-static_assert(std::string_view(stringize(function_body_of(^^add_one))) == "return x + 1;");
+// The reflection.
+static_assert(std::is_same_v<decltype(function_body_of(^^add_one)), std::meta::info>);
+static_assert(is_function_body(function_body_of(^^add_one)));
+static_assert(!is_function_body(^^add_one));
+static_assert(!is_function_body(^^int));
+static_assert(!is_function_body(std::meta::info{}));
+// Equal iff bodies of the same function; never equal to the function.
+static_assert(function_body_of(^^add_one) == function_body_of(^^add_one));
+static_assert(function_body_of(^^add_one) != function_body_of(^^empty));
+static_assert(function_body_of(^^add_one) != ^^add_one);
+static_assert(function_body_of(^^add_one) != std::meta::info{});
+constexpr std::meta::info held = function_body_of(^^add_one);
+static_assert(held == function_body_of(^^add_one));
+template <std::meta::info B> constexpr bool tmpl_arg = is_function_body(B);
+static_assert(tmpl_arg<function_body_of(^^add_one)>);
+// A body is not a function, a type, a value, ...
+static_assert(!is_function(held) && !is_type(held) && !is_variable(held) && !is_value(held)
+	      && !is_namespace(held) && !is_template(held) && !is_class_member(held)
+	      && !is_namespace_member(held) && !has_identifier(held)
+	      && !is_public(held) && !is_static_member(held) && !has_parent(held)
+	      && !is_function_parameter(held) && !is_special_member_function(held));
+static_assert(std::string_view(display_string_of(held)) == "<function-body of int add_one(int)>");
+
+// The tokens: the compound-statement, braces included.
+consteval std::meta::token_sequence body(std::meta::info f) { return body_tokens_of(function_body_of(f)); }
+
+static_assert(std::is_same_v<decltype(body_tokens_of(held)), std::meta::token_sequence>);
+static_assert(body_tokens_of(held) == ^^{ { return x + 1; } });
+static_assert(body(^^add_one) != ^^{ return x + 1; });   // braces included
+static_assert(body(^^empty) == ^^{ {} });
+static_assert(body(^^empty).size() == 2);
+static_assert(body(^^with_macro) == ^^{ { return ((x) * 2); } });
+static_assert(body(^^nested) == ^^{ { if (x) { return 1; } return 0; } });
+static_assert(body(^^immediate) == ^^{ { return 7; } });
+static_assert(body(^^trailing) == ^^{ { return x; } });
+static_assert(body(^^declared_first) == ^^{ { return y; } });
+static_assert(body(^^rewritten)
+	      == ^^{ { std::vector<int> v; decltype(z) w = std::vector<int>::size_type(); return w + v.size(); } });
+static_assert(std::string_view(stringize(body(^^add_one))) == "{ return x + 1; }");
 
 struct S {
   int v;
   int get() const { return v + later; }            // body parsed late; tokens still recorded
   static int stat() { return 1; }
   int out_of_class(int);
-  S(int a) : v(a) { v += 1; }           // body only, not the mem-initializer-list
+  S(int a) : v(a) { v += 1; }           // the compound-statement only
   ~S() { v = 0; }
   operator int() const { return v; }
   S& operator+=(int d) { v += d; return *this; }
@@ -57,16 +83,16 @@ consteval std::meta::info find(std::meta::info cls, Kind k) {
   throw "not found";
 }
 
-static_assert(function_body_of(^^S::get) == ^^{ return v + later; });
-static_assert(function_body_of(^^S::stat) == ^^{ return 1; });
-static_assert(function_body_of(^^S::out_of_class) == ^^{ return v * k; });
-static_assert(function_body_of(^^S::operator+=) == ^^{ v += d; return *this; });
-static_assert(function_body_of(find(^^S, Kind::ctor)) == ^^{ v += 1; });
-static_assert(function_body_of(find(^^S, Kind::dtor)) == ^^{ v = 0; });
-static_assert(function_body_of(find(^^S, Kind::conversion)) == ^^{ return v; });
+static_assert(body(^^S::get) == ^^{ { return v + later; } });
+static_assert(body(^^S::stat) == ^^{ { return 1; } });
+static_assert(body(^^S::out_of_class) == ^^{ { return v * k; } });
+static_assert(body(^^S::operator+=) == ^^{ { v += d; return *this; } });
+static_assert(body(find(^^S, Kind::ctor)) == ^^{ { v += 1; } });
+static_assert(body(find(^^S, Kind::dtor)) == ^^{ { v = 0; } });
+static_assert(body(find(^^S, Kind::conversion)) == ^^{ { return v; } });
 
-// Wrapping a body: { \(body) } is again a function body.
-static_assert(^^{ int g(int x) { log(); \(function_body_of(^^add_one)) } }
-	      == ^^{ int g(int x) { log(); return x + 1; } });
+// The body goes straight after a declarator.
+static_assert(^^{ int g(int x) \(body_tokens_of(function_body_of(^^add_one))) }
+	      == ^^{ int g(int x) { return x + 1; } });
 
-consteval { __report_tokens (function_body_of (^^S::operator+=)); }  // { dg-message "token sequence: v \\+= d; return \\*this;" }
+consteval { __report_tokens (body (^^S::operator+=)); }  // { dg-message "token sequence: . v \\+= d; return \\*this; ." }

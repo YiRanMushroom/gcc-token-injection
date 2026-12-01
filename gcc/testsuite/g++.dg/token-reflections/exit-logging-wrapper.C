@@ -19,10 +19,10 @@ consteval std::meta::token_sequence logged(std::meta::info fn, std::string_view 
     \(return_type_of(fn)) \(std::meta::id(name))(\(params)) {
       log_enter(\(identifier_of(fn)));
       struct guard { ~guard() { log_exit(); } } g;
-      \(function_body_of(fn))
+      \(body_tokens_of(function_body_of(fn)))
     }
   };
 }
 
 consteval { std::constexpr_print_str(stringize(logged(^^compute, "compute_logged"))); }
-// { dg-message "constexpr message: ..int compute_logged...int x ?, ..int y = 10. . log_enter..compute..; struct guard . ~guard.. . log_exit..; . . g; int r = x . y; return r . 1; ." "" { target *-*-* } .-1 }
+// { dg-message "constexpr message: ..int compute_logged...int x ?, ..int y = 10. . log_enter..compute..; struct guard . ~guard.. . log_exit..; . . g; . int r = x . y; return r . 1; . ." "" { target *-*-* } .-1 }

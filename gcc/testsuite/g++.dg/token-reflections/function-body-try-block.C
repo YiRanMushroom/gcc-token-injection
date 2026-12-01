@@ -1,12 +1,14 @@
-// project extension X1 — function-try-block: function_body_of returns `try' through the last handler, without the mem-initializer-list
+// project extension X1 — function-try-block: body_tokens_of returns `try' through the last handler, without the ctor-initializer
 // { dg-do compile }
 // { dg-options "-std=c++26 -ftoken-reflections" }
 
 #include <meta>
 
+consteval std::meta::token_sequence body(std::meta::info f) { return body_tokens_of(function_body_of(f)); }
+
 int f(int x) try { return x; } catch (int) { return 1; } catch (...) { return 2; }
 
-static_assert(function_body_of(^^f)
+static_assert(body(^^f)
 	      == ^^{ try { return x; } catch (int) { return 1; } catch (...) { return 2; } });
 
 struct S {
@@ -22,10 +24,14 @@ consteval std::meta::info ctor(std::meta::info cls, unsigned arity) {
   throw "no constructor";
 }
 
-// DECIDED: the ctor-initializer is cut out, so that { \(body) } is always a
-// valid function body; the list is available separately.
-static_assert(function_body_of(ctor(^^S, 1)) == ^^{ try { a += 1; } catch (...) { throw; } });
-static_assert(member_initializers_of(ctor(^^S, 1)) == ^^{ a(v), b{v} });
-static_assert(function_body_of(ctor(^^S, 0)) == ^^{ try { a = b = 0; } catch (...) { } });
-static_assert(member_initializers_of(ctor(^^S, 0)).empty());
-static_assert(function_body_of(^^S::m) == ^^{ try { a = 1; } catch (...) { } });
+// DECIDED: the ctor-initializer is cut out; the initializers are available
+// separately.
+static_assert(body(ctor(^^S, 1)) == ^^{ try { a += 1; } catch (...) { throw; } });
+static_assert(member_initializers_of(function_body_of(ctor(^^S, 1))).size() == 2);
+static_assert(member_initializers_of(function_body_of(ctor(^^S, 1)))[0].first == ^^S::a);
+static_assert(member_initializers_of(function_body_of(ctor(^^S, 1)))[0].second == ^^{ (v) });
+static_assert(member_initializers_of(function_body_of(ctor(^^S, 1)))[1].first == ^^S::b);
+static_assert(member_initializers_of(function_body_of(ctor(^^S, 1)))[1].second == ^^{ {v} });
+static_assert(body(ctor(^^S, 0)) == ^^{ try { a = b = 0; } catch (...) { } });
+static_assert(member_initializers_of(function_body_of(ctor(^^S, 0))).empty());
+static_assert(body(^^S::m) == ^^{ try { a = 1; } catch (...) { } });

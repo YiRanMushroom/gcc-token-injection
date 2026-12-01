@@ -32,10 +32,13 @@ consteval std::meta::token_sequence clone(std::meta::info cls, std::string_view 
     }
     body += ^^{ ; };
   }
-  auto c = ctor(cls);
-  body += ^^{ \(std::meta::id(name))(int x) : \(member_initializers_of(c)) { \(function_body_of(c)) } };
+  auto fb = function_body_of(ctor(cls));
+  std::meta::list_builder inits(^^{ , });
+  for (auto [what, init] : member_initializers_of(fb))
+    inits += ^^{ \(std::meta::id(identifier_of(what))) \(init) };
+  body += ^^{ \(std::meta::id(name))(int x) : \(inits) \(body_tokens_of(fb)) };
   return ^^{ struct \(std::meta::id(name)) { \(body) }; };
 }
 
 consteval { std::constexpr_print_str(stringize(clone(^^Src, "Dst"))); }
-// { dg-message "constexpr message: struct Dst . ..int a = 1 . 2 ?; ..double b.\[0-9.e-\]*. ?; ..int c ?; Dst.int x. : a.x., c.x . 2. . c .= a; . .;" "" { target *-*-* } .-1 }
+// { dg-message "constexpr message: struct Dst . ..int a = 1 . 2 ?; ..double b.\[0-9.e-\]*. ?; ..int c ?; Dst.int x. : a .x. , c .x . 2. . c .= a; . .;" "" { target *-*-* } .-1 }

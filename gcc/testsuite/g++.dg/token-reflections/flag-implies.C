@@ -15,4 +15,4 @@
 #endif
 
 int f() { return 1; }
-static_assert(function_body_of(^^f) == ^^{ return 1; });
+static_assert(body_tokens_of(function_body_of(^^f)) == ^^{ { return 1; } });

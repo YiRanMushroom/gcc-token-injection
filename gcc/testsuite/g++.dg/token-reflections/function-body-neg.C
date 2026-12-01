@@ -1,4 +1,4 @@
-// project extension X1 — function_body_of throws for functions without a written body (declared only, = default, = delete, implicit) and for non-functions
+// project extension X1 — function_body_of throws for functions without a written body (declared only, = default, = delete, implicit) and for non-functions; body_tokens_of throws for anything but a body
 // { dg-do compile }
 // { dg-options "-std=c++26 -ftoken-reflections" }
 
@@ -7,6 +7,7 @@
 int declared_only(int);
 int deleted(int) = delete;
 int defined_later(int);
+int defined(int x) { return x; }
 
 struct S {
   int v;
@@ -37,6 +38,7 @@ static_assert(throws(^^S));
 static_assert(throws(^^S::v));
 static_assert(throws(^^int));
 static_assert(throws(std::meta::info{}));
+static_assert(throws(function_body_of(^^defined)));   // the body of a body
 
 // Availability follows the point of the query.
 static_assert(throws(^^defined_later));
@@ -52,7 +54,28 @@ struct Late {
 static_assert(Late::inside);
 static_assert(!throws(^^Late::f));
 
+// body_tokens_of and member_initializers_of take a body reflection only.
+consteval bool tokens_throw(std::meta::info r) {
+  try { (void)body_tokens_of(r); return false; }
+  catch (const std::meta::exception&) { return true; }
+}
+consteval bool inits_throw(std::meta::info r) {
+  try { (void)member_initializers_of(r); return false; }
+  catch (const std::meta::exception&) { return true; }
+}
+static_assert(!tokens_throw(function_body_of(^^defined)));
+static_assert(tokens_throw(^^defined));
+static_assert(tokens_throw(^^int));
+static_assert(tokens_throw(std::meta::info{}));
+static_assert(!inits_throw(function_body_of(^^defined)));
+static_assert(inits_throw(^^defined));
+static_assert(inits_throw(^^S));
+
 constexpr auto t = function_body_of(^^declared_only);   // { dg-error "uncaught exception" }
+constexpr auto v = body_tokens_of(^^defined);           // { dg-error "uncaught exception" }
+
+// A body cannot be spliced.
+int w = [: function_body_of(^^defined) :];              // { dg-error "cannot splice" }
 
 // A token sequence is not a reflection: a type error, not an exception.
 constexpr auto u = function_body_of(^^{ { } });         // { dg-error "" }
