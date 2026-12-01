@@ -687,22 +687,406 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     }
 
 #ifdef __cpp_impl_token_injection
-  // P4380R1 token sequences (experimental, -ftoken-injection).  Until
-  // std::meta::token exists, a token is a one-token sequence of type info.
+  // P4380R1 token sequences (experimental, -ftoken-injection).
+  //
+  // The compiler knows a token sequence as a reflection of a kind of its
+  // own.  token_sequence and token are classes around one such info; a
+  // token is a sequence of exactly one token.
   namespace meta
   {
+    class token_sequence;
+
+    enum class token_kind
+    { identifier, keyword, literal, punctuator, annotation, unknown };
+
+    // The order is that of punctuator_tokens in gcc/cp/parser.cc.
+    enum class punctuator
+    {
+      left_brace, right_brace, left_square, right_square,
+      left_paren, right_paren, semicolon, colon, ellipsis,
+      question, colon_colon, period, period_star, arrow, arrow_star,
+      tilde, exclaim, plus, minus, star, slash, percent,
+      caret, caret_caret, amp, pipe, equal, plus_equal,
+      minus_equal, star_equal, slash_equal, percent_equal, caret_equal,
+      amp_equal, pipe_equal, equal_equal, exclaim_equal, less, greater,
+      less_equal, greater_equal, spaceship, amp_amp, pipe_pipe,
+      less_less, greater_greater, less_less_equal, greater_greater_equal,
+      plus_plus, minus_minus, comma, hash, hash_hash
+    };
+
+    struct __token_tag { };
+
+    [[noreturn]] consteval void
+    __token_error(string_view __what)
+    { throw exception(__what, ^^token_kind); }
+
+    /// One token.  P4380R1 has an unspecified scalar type here.
+    class token
+    {
+      info _M_r;
+
+    public:
+      consteval token(__token_tag, info __r) : _M_r(__r) { }
+
+      consteval info
+      _M_info() const
+      { return _M_r; }
+
+      friend consteval bool
+      operator==(token __a, token __b)
+      { return __a._M_r == __b._M_r; }
+    };
+
+    /// The type of ^^{ ... }.
+    class token_sequence
+    {
+      info _M_r;
+
+    public:
+      using value_type = token;
+      using size_type = size_t;
+      using difference_type = ptrdiff_t;
+      static constexpr size_t npos = size_t(-1);
+
+      // P4380R1 has token const* here.
+      class iterator
+      {
+	info _M_s = {};
+	ptrdiff_t _M_i = 0;
+
+      public:
+	using value_type = token;
+	using difference_type = ptrdiff_t;
+	using reference = token;
+	using iterator_category = input_iterator_tag;
+	using iterator_concept = random_access_iterator_tag;
+
+	consteval iterator() = default;
+	consteval iterator(info __s, ptrdiff_t __i) : _M_s(__s), _M_i(__i) { }
+
+	consteval token
+	operator*() const
+	{ return (*this)[0]; }
+
+	consteval token
+	operator[](ptrdiff_t __n) const
+	{
+	  ptrdiff_t __i = _M_i + __n;
+	  if (__i < 0 || __i >= __builtin_token_query(0, _M_s))
+	    __token_error("token_sequence iterator out of range");
+	  return token(__token_tag(), __builtin_token_seq(2, _M_s, __i, 1));
+	}
+
+	consteval iterator& operator++() { ++_M_i; return *this; }
+	consteval iterator operator++(int) { auto __t = *this; ++_M_i; return __t; }
+	consteval iterator& operator--() { --_M_i; return *this; }
+	consteval iterator operator--(int) { auto __t = *this; --_M_i; return __t; }
+	consteval iterator& operator+=(ptrdiff_t __n) { _M_i += __n; return *this; }
+	consteval iterator& operator-=(ptrdiff_t __n) { _M_i -= __n; return *this; }
+
+	friend consteval iterator
+	operator+(iterator __a, ptrdiff_t __n)
+	{ return iterator(__a._M_s, __a._M_i + __n); }
+
+	friend consteval iterator
+	operator+(ptrdiff_t __n, iterator __a)
+	{ return iterator(__a._M_s, __a._M_i + __n); }
+
+	friend consteval iterator
+	operator-(iterator __a, ptrdiff_t __n)
+	{ return iterator(__a._M_s, __a._M_i - __n); }
+
+	friend consteval ptrdiff_t
+	operator-(iterator __a, iterator __b)
+	{ return __a._M_i - __b._M_i; }
+
+	friend consteval bool
+	operator==(iterator __a, iterator __b)
+	{ return __a._M_i == __b._M_i; }
+
+	friend consteval auto
+	operator<=>(iterator __a, iterator __b)
+	{ return __a._M_i <=> __b._M_i; }
+      };
+      using const_iterator = iterator;
+
+      consteval token_sequence() : _M_r(__builtin_token_seq(3)) { }
+
+      consteval token_sequence(__token_tag, info __r) : _M_r(__r) { }
+
+      consteval token_sequence(initializer_list<token> __il)
+      : token_sequence()
+      {
+	for (token __t : __il)
+	  *this += __t;
+      }
+
+      template<typename _Rg>
+	requires (!same_as<remove_cvref_t<_Rg>, token_sequence>)
+	  && ranges::input_range<_Rg>
+	  && same_as<remove_cvref_t<ranges::range_reference_t<_Rg>>, token>
+	consteval explicit
+	token_sequence(_Rg&& __rg)
+	: token_sequence()
+	{
+	  for (token __t : __rg)
+	    *this += __t;
+	}
+
+      consteval info
+      _M_info() const
+      { return _M_r; }
+
+      consteval iterator
+      begin() const
+      { return iterator(_M_r, 0); }
+
+      consteval iterator
+      end() const
+      { return iterator(_M_r, size()); }
+
+      consteval size_t
+      size() const
+      { return __builtin_token_query(0, _M_r); }
+
+      consteval bool
+      empty() const
+      { return size() == 0; }
+
+      consteval token
+      operator[](size_t __i) const
+      {
+	if (__i >= size())
+	  __token_error("token_sequence index out of range");
+	return token(__token_tag(), __builtin_token_seq(2, _M_r, __i, 1));
+      }
+
+      consteval token
+      front() const
+      { return (*this)[0]; }
+
+      consteval token
+      back() const
+      { return (*this)[size() - 1]; }
+
+      consteval token_sequence
+      subseq(size_t __pos, size_t __n = npos) const
+      {
+	if (__pos > size())
+	  __token_error("token_sequence::subseq position out of range");
+	return token_sequence(__token_tag(),
+			      __builtin_token_seq(2, _M_r, __pos, __n));
+      }
+
+      consteval token_sequence&
+      operator+=(const token_sequence& __o)
+      {
+	_M_r = __builtin_token_concat(_M_r, __o._M_r);
+	return *this;
+      }
+
+      consteval token_sequence&
+      operator+=(token __t)
+      {
+	_M_r = __builtin_token_concat(_M_r, __t._M_info());
+	return *this;
+      }
+
+      consteval token_sequence
+      operator+(const token_sequence& __o) const
+      {
+	return token_sequence(__token_tag(),
+			      __builtin_token_concat(_M_r, __o._M_r));
+      }
+
+      consteval token_sequence
+      operator+(token __t) const
+      {
+	return token_sequence(__token_tag(),
+			      __builtin_token_concat(_M_r, __t._M_info()));
+      }
+
+      friend consteval token_sequence
+      operator+(token __t, token_sequence __s)
+      {
+	return token_sequence(__token_tag(),
+			      __builtin_token_concat(__t._M_info(), __s._M_r));
+      }
+
+      consteval bool
+      operator==(const token_sequence& __o) const
+      { return _M_r == __o._M_r; }
+
+      consteval bool
+      operator==(token __t) const
+      { return _M_r == __t._M_info(); }
+    };
+
+    // What the compiler calls for ^^{ ... }: __r is the sequence.
+    consteval token_sequence
+    __tokens_literal(info __r)
+    { return token_sequence(__token_tag(), __r); }
+
     /// One identifier token made by concatenating strings and integers.
     template<typename... _Ts>
-      consteval info
+      consteval token
       id(const _Ts&... __pieces)
-      { return __builtin_token_id(__pieces...); }
+      { return token(__token_tag(), __builtin_token_id(__pieces...)); }
 
     /// One string literal token made by concatenating strings and integers.
     template<typename... _Ts>
-      consteval info
+      consteval token
       str_lit(const _Ts&... __pieces)
-      { return __builtin_token_str_lit(__pieces...); }
+      { return token(__token_tag(), __builtin_token_str_lit(__pieces...)); }
+
+    /// The tokens of the text made by concatenating strings and integers.
+    template<typename... _Ts>
+      consteval token_sequence
+      tokenize(const _Ts&... __pieces)
+      {
+	return token_sequence(__token_tag(),
+			      __builtin_token_seq(3, __pieces...));
+      }
+
+    consteval const char*
+    stringize(token_sequence __s)
+    { return __builtin_token_stringize(__s._M_info()); }
+
+    consteval const char*
+    stringize(token __t)
+    { return __builtin_token_stringize(__t._M_info()); }
+
+    consteval token_kind
+    token_kind_of(token __t)
+    { return token_kind(__builtin_token_query(1, __t._M_info())); }
+
+    consteval operators
+    operator_of(token __t)
+    {
+      long __v = __builtin_token_query(2, __t._M_info());
+      if (__v == 0)
+	__token_error("token is not an operator");
+      return operators(__v);
+    }
+
+    consteval string_view
+    identifier_of(token __t)
+    {
+      if (token_kind_of(__t) != token_kind::identifier)
+	__token_error("token is not an identifier");
+      return string_view(stringize(__t));
+    }
+
+    consteval punctuator
+    punctuator_of(token __t)
+    {
+      long __v = __builtin_token_query(3, __t._M_info());
+      if (__v < 0)
+	__token_error("token is not a punctuator");
+      return punctuator(__v);
+    }
+
+    consteval string_view
+    symbol_of(punctuator __p)
+    { return string_view(__builtin_token_stringize(__builtin_token_seq(5, int(__p)))); }
+
+    // What the compiler calls for the interpolator \(v).
+    template<typename _Tp>
+      consteval token_sequence
+      __interp(const _Tp& __v)
+      {
+	if constexpr (is_convertible_v<const _Tp&, token_sequence>)
+	  return __v;
+	else if constexpr (is_convertible_v<const _Tp&, info>)
+	  {
+	    info __r = __v;
+	    return token_sequence(__token_tag(), __builtin_token_seq(1, __r));
+	  }
+	else if constexpr (same_as<_Tp, token>)
+	  return token_sequence(__token_tag(), __v._M_info());
+	else if constexpr (same_as<_Tp, operators>)
+	  return token_sequence(__token_tag(),
+				__builtin_token_seq(4, int(__v)));
+	else if constexpr (same_as<_Tp, punctuator>)
+	  return token_sequence(__token_tag(),
+				__builtin_token_seq(5, int(__v)));
+	else
+	  return token_sequence(__token_tag(), __builtin_token_seq(0, __v));
+      }
+
+    // \tokens(s), the P3294R2 spelling.
+    consteval token_sequence
+    __interp_tokens(token_sequence __s)
+    { return __s; }
+
+    // \(vs...; sep)
+    template<typename _Sep, typename... _Ts>
+      consteval token_sequence
+      __interp_list(const _Sep& __sep, const _Ts&... __vs)
+      {
+	token_sequence __r;
+	bool __first = true;
+	auto __add = [&](token_sequence __piece)
+	  {
+	    if (!__first)
+	      __r += __interp(__sep);
+	    __first = false;
+	    __r += __piece;
+	  };
+	(__add(__interp(__vs)), ...);
+	return __r;
+      }
+
+    // \(vs...)
+    template<typename... _Ts>
+      consteval token_sequence
+      __interp_comma(const _Ts&... __vs)
+      { return __interp_list(punctuator::comma, __vs...); }
+
+    /// Concatenation with a delimiter between the pieces.
+    class list_builder
+    {
+      token_sequence _M_delim;
+      token_sequence _M_seq;
+
+    public:
+      consteval explicit
+      list_builder(token_sequence __delim = token_sequence())
+      : _M_delim(__delim) { }
+
+      consteval void
+      operator+=(token_sequence __piece)
+      {
+	if (__piece.empty())
+	  return;
+	if (!_M_seq.empty())
+	  _M_seq += _M_delim;
+	_M_seq += __piece;
+      }
+
+      consteval void
+      operator+=(token __t)
+      { *this += token_sequence{__t}; }
+
+      consteval
+      operator token_sequence() const
+      { return _M_seq; }
+    };
   } // namespace meta
+
+  // P2758 is not in this library; this is what P4380R1 prints and reports
+  // errors with.
+  consteval void
+  constexpr_print_str(string_view __msg)
+  { __builtin_constexpr_diag(16, "", __msg); }
+
+  consteval void
+  constexpr_warning_str(string_view __tag, string_view __msg)
+  { __builtin_constexpr_diag(17, __tag, __msg); }
+
+  consteval void
+  constexpr_error_str(string_view __tag, string_view __msg)
+  { __builtin_constexpr_diag(18, __tag, __msg); }
 #endif
 
 _GLIBCXX_END_NAMESPACE_VERSION
