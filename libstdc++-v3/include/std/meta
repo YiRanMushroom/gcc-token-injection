@@ -1117,6 +1117,23 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 			 token_sequence(__token_tag(), __v[__i + 1]));
       return __r;
     }
+
+    consteval info __member_specification_tokens(info);
+
+    /// A reflection of the definition of a class.
+    consteval info class_definition_of(info);
+
+    /// Whether a reflection represents a class definition.
+    consteval bool is_class_definition(info);
+
+    /// The member-specification of a class definition: the tokens between
+    /// its braces.
+    consteval token_sequence
+    member_specification_tokens_of(info __def)
+    {
+      return token_sequence(__token_tag(),
+			    __member_specification_tokens(__def));
+    }
 #endif
   } // namespace meta
 
