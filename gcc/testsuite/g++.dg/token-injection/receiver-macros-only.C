@@ -88,6 +88,13 @@ static_assert(brk(Other{3}) == 3);
 template <class T> constexpr int q(T t) { return t.my::twice!(); }
 static_assert(q(Other{4}) == 8);
 
+// A `case` label from a deferred statement macro; a class qualifier.
+consteval seq kase(seq receiver, seq args) { return ^^{ case \(args): return (\(receiver)).v; }; }
+template <class T> constexpr int sw(T t, int k) { switch (k) { t.kase!(1); default: return 0; } }
+static_assert(sw(Other{7}, 1) == 7 and sw(Other{7}, 2) == 0);
+template <class T> constexpr int cq(T t) { return t.Raw::m!(1) + t.template m!(1); }
+static_assert(cq(Derived{}) == 2);
+
 int main() {
   std::vector<int> v{1, 2, 3};
   if (v.size!() != 300) __builtin_abort();

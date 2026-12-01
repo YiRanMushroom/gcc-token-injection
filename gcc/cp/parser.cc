@@ -6190,6 +6190,7 @@ static GTY(()) vec<late_macro_entry, va_gc> *late_macro_table;
 /* Whether the deferred statement macro being parsed is in a loop or
    switch (the in_statement of the parser at its call).  */
 static unsigned char late_in_statement;
+static bool late_in_switch_p;
 static tree cp_late_parse_expression (tree, location_t, tree, tree, tree,
 				      int = 0, const cp_token * = NULL,
 				      vec<tree, va_gc> ** = NULL,
@@ -6307,6 +6308,7 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 	    return cp_late_parse_expression (seq, loc, e.name, e.parms,
 					     targs);
 	  late_in_statement = e.in_statement;
+	  late_in_switch_p = e.in_switch_p;
 	  cp_late_parse_expression (seq, loc, e.name, e.parms, targs, 1,
 				    e.semi ? &(*e.semi)[0] : NULL);
 	  return void_node;
@@ -6396,6 +6398,7 @@ cp_late_parse_expression (tree seq, location_t loc, tree name, tree parms,
   else if (mode == 1)
     {
       p->in_statement = late_in_statement;
+      p->in_switch_statement_p = late_in_switch_p;
       cp_parser_statement_seq_opt (p, NULL_TREE);
     }
   else
@@ -6850,6 +6853,7 @@ cp_parser_macro_call_in_place (cp_parser *parser, int kind,
       late_macro_entry &e = late_macro_table->last ();
       e.stmt_p = true;
       e.in_statement = parser->in_statement;
+      e.in_switch_p = parser->in_switch_statement_p;
       if (cp_lexer_next_token_is (parser->lexer, CPP_SEMICOLON))
 	vec_safe_push (e.semi, *cp_lexer_consume_token (parser->lexer));
       finish_expr_stmt (dependent);

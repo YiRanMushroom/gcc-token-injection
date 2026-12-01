@@ -281,8 +281,10 @@ struct GTY(()) late_macro_entry {
   /* Such a call at the start of a statement, and the ';' after it.  */
   bool stmt_p;
   vec<cp_token, va_gc> *semi;
-  /* The in_statement of the parser at such a statement.  */
+  /* The in_statement and in_switch_statement_p of the parser at such a
+     statement.  */
   unsigned char in_statement;
+  bool in_switch_p;
 };
 
 struct GTY(()) injection_parser_frame {
