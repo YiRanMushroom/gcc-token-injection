@@ -5750,6 +5750,30 @@ cp_macro_name_kind (tree decl)
    annotated one in it, or if an unqualified name is not found at all
    (argument-dependent lookup may find it).  */
 
+/* F1: true if OBJECT (or what OBJECT-> gives if ARROW) is of a class
+   type that has a member named NAME.  False if that cannot be told yet
+   because OBJECT is type-dependent.  */
+
+static bool
+cp_macro_object_has_member (tree object, bool arrow, tree name)
+{
+  if (!object || error_operand_p (object)
+      || type_dependent_expression_p (object))
+    return false;
+  if (arrow)
+    {
+      object = build_x_arrow (input_location, object, tf_none);
+      if (error_operand_p (object))
+	return false;
+    }
+  tree type = non_reference (TREE_TYPE (object));
+  if (!CLASS_TYPE_P (type) || !COMPLETE_TYPE_P (complete_type (type)))
+    return false;
+  tree mem = lookup_member (type, name, /*protect=*/2, /*want_type=*/false,
+			    tf_none);
+  return mem && mem != error_mark_node;
+}
+
 static bool
 cp_parser_macro_call_expr_macro_p (cp_parser *parser)
 {
@@ -5829,24 +5853,56 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
 	return error_mark_node;
       tree type = non_reference (TREE_TYPE (instance));
       tree mem = NULL_TREE;
-      if (CLASS_TYPE_P (type) && complete_type_or_else (type, instance))
-	mem = lookup_member (type, name, /*protect=*/1, /*want_type=*/false,
-			     tf_warning_or_error);
-      if (mem == error_mark_node)
-	return error_mark_node;
-      if (mem && BASELINK_P (mem))
-	fns = mem;
-      else if (kind == MNK_OTHER)
+      if (qualified_p)
 	{
-	  error_at (loc, "%qE is not a macro", name);
-	  return error_mark_node;
+	  /* F2: obj.Base::name!(...) keeps member semantics; obj.ns::name!(...)
+	     is ns::name (obj, ...).  */
+	  if (kind == MNK_OTHER)
+	    {
+	      error_at (loc, "%qE is not a macro", name);
+	      return error_mark_node;
+	    }
+	  if (!(kind != MNK_NONE && BASELINK_P (fns)))
+	    {
+	      vec_safe_insert (*argv, 0, instance);
+	      instance = NULL_TREE;
+	    }
+	  else if (!(CLASS_TYPE_P (type)
+		     && DERIVED_FROM_P (BINFO_TYPE (BASELINK_BINFO (fns)),
+					type)))
+	    {
+	      error_at (loc, "%qT is not a base of %qT",
+			BINFO_TYPE (BASELINK_BINFO (fns)), type);
+	      return error_mark_node;
+	    }
 	}
       else
 	{
-	  /* No such member function: free functions NAME, called with the
-	     object as first argument.  */
-	  vec_safe_insert (*argv, 0, instance);
-	  instance = NULL_TREE;
+	  if (CLASS_TYPE_P (type) && complete_type_or_else (type, instance))
+	    mem = lookup_member (type, name, /*protect=*/1,
+				 /*want_type=*/false, tf_warning_or_error);
+	  if (mem == error_mark_node)
+	    return error_mark_node;
+	  if (mem && BASELINK_P (mem))
+	    fns = mem;
+	  else if (mem)
+	    {
+	      /* F1: a member that is not a function.  */
+	      error_at (loc, "member %qD is not a macro", mem);
+	      return error_mark_node;
+	    }
+	  else if (kind == MNK_OTHER)
+	    {
+	      error_at (loc, "%qE is not a macro", name);
+	      return error_mark_node;
+	    }
+	  else
+	    {
+	      /* No such member: free functions NAME, called with the
+		 object as first argument.  */
+	      vec_safe_insert (*argv, 0, instance);
+	      instance = NULL_TREE;
+	    }
 	}
     }
   else if (kind != MNK_NONE && BASELINK_P (fns))
@@ -6181,6 +6237,12 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	 found by name wins; anything else selects by the object.  */
       macro_name_kind k = cp_macro_name_kind (decl);
       qualified_p = parser->scope != NULL_TREE;
+      /* F1: with a receiver, a member of the object's class named NAME
+	 comes first; F2: so does a name qualified by a class.  */
+      bool member_p
+	= (object
+	   && (qualified_p ? TYPE_P (parser->scope)
+	       : cp_macro_object_has_member (object, arrow, *name)));
       /* M8: name<args>!(...) is always an expression macro call.  */
       if (!template_id_p
 	  && cp_lexer_nth_token_is (parser->lexer, 2, CPP_LESS))
@@ -6191,7 +6253,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	  template_id_p = true;
 	}
       if (template_id_p
-	  || (object ? k != MNK_RAW
+	  || (object ? member_p || k != MNK_RAW
 	      : (k == MNK_EXPR || (k == MNK_NONE && !qualified_p))))
 	expr_macro_p = true;
       else if (decl == error_mark_node)
@@ -6495,6 +6557,23 @@ cp_parser_macro_call_in_place (cp_parser *parser, int kind,
    postfix-expression that starts the statement reached that token.  */
 static cp_token *receiver_stmt_start, *receiver_stmt_dot;
 static bool receiver_stmt_hit;
+static tree receiver_stmt_object;
+
+/* F2: true if the '.' or '->' that is next is followed by
+   template[opt] nested-name-specifier[opt] name ! bracket (or a
+   template-id in place of the name).  */
+
+static bool
+cp_parser_receiver_macro_p (cp_parser *parser)
+{
+  cp_lexer_save_tokens (parser->lexer);
+  cp_lexer_consume_token (parser->lexer);
+  if (cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE))
+    cp_lexer_consume_token (parser->lexer);
+  bool r = cp_parser_macro_call_p (parser) != 0;
+  cp_lexer_rollback_tokens (parser->lexer);
+  return r;
+}
 
 /* M7: expr.name!(...) at the start of a statement (KIND 0) or of a
    declaration at namespace scope (KIND 1), where the call is not part of
@@ -6531,71 +6610,129 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
       return t == CPP_CLOSE_PAREN || t == CPP_CLOSE_SQUARE
 	     || t == CPP_CLOSE_BRACE;
     };
-  cp_token *dot = NULL;
-  unsigned depth = 0;
-  for (cp_token *t = start; ; t = next (t))
+  /* The next candidate at or after FROM, or NULL.  *RESUME is its closing
+     bracket, *UNAME the macro's name if it is not qualified.  */
+  auto find = [&] (cp_token *from, cp_token **resume, tree *uname)
+    -> cp_token *
     {
-      if (t->type == CPP_EOF
-	  || (depth == 0
-	      && (t->type == CPP_SEMICOLON || t->type == CPP_OPEN_BRACE
-		  || close_p (t->type))))
-	return false;
-      if (open_p (t->type))
-	++depth;
-      else if (close_p (t->type))
-	--depth;
-      else if (depth == 0 && (t->type == CPP_DOT || t->type == CPP_DEREF))
+      unsigned depth = 0;
+      for (cp_token *t = from; ; t = next (t))
 	{
-	  cp_token *t1 = next (t), *t2 = next (t1), *t3 = next (t2);
-	  if (t1->type != CPP_NAME || t2->type != CPP_NOT
-	      || !open_p (t3->type))
-	    continue;
-	  /* M8: only a raw-token macro expands to statements.  */
-	  bool raw_p = cp_macro_name_kind (lookup_name (t1->u.value)) == MNK_RAW;
-	  /* Find the closing bracket.  */
-	  unsigned d = 0;
-	  cp_token *c = t3;
-	  for (; c->type != CPP_EOF; c = next (c))
-	    if (open_p (c->type))
-	      ++d;
-	    else if (close_p (c->type) && --d == 0)
-	      break;
-	  if (raw_p && !cp_token_continues_expression_p (next (c)->type))
+	  if (t->type == CPP_EOF
+	      || (depth == 0
+		  && (t->type == CPP_SEMICOLON || t->type == CPP_OPEN_BRACE
+		      || close_p (t->type))))
+	    return NULL;
+	  if (open_p (t->type))
+	    ++depth;
+	  else if (close_p (t->type))
+	    --depth;
+	  else if (depth == 0 && (t->type == CPP_DOT || t->type == CPP_DEREF))
 	    {
-	      dot = t;
-	      break;
+	      /* F2: ::[opt] (namespace ::)* name ! bracket.  */
+	      cp_token *n = next (t);
+	      tree scope = NULL_TREE;
+	      bool qual = false;
+	      if (n->type == CPP_SCOPE)
+		{
+		  scope = global_namespace;
+		  qual = true;
+		  n = next (n);
+		}
+	      while (n->type == CPP_NAME && next (n)->type == CPP_SCOPE)
+		{
+		  tree d = (scope == error_mark_node ? error_mark_node
+			    : qual
+			    ? lookup_qualified_name (scope, n->u.value,
+						     LOOK_want::TYPE_NAMESPACE,
+						     /*complain=*/false)
+			    : lookup_name (n->u.value,
+					   LOOK_want::TYPE_NAMESPACE));
+		  scope = (d && TREE_CODE (d) == NAMESPACE_DECL
+			   ? ORIGINAL_NAMESPACE (d) : error_mark_node);
+		  qual = true;
+		  n = next (next (n));
+		}
+	      cp_token *t2 = next (n), *t3 = next (t2);
+	      if (n->type != CPP_NAME || t2->type != CPP_NOT
+		  || !open_p (t3->type))
+		continue;
+	      /* M8: only a raw-token macro expands to statements.  */
+	      tree d = (!qual ? lookup_name (n->u.value)
+			: scope == error_mark_node ? NULL_TREE
+			: lookup_qualified_name (scope, n->u.value,
+						 LOOK_want::NORMAL,
+						 /*complain=*/false));
+	      bool raw_p = cp_macro_name_kind (d) == MNK_RAW;
+	      /* Find the closing bracket.  */
+	      unsigned dd = 0;
+	      cp_token *c = t3;
+	      for (; c->type != CPP_EOF; c = next (c))
+		if (open_p (c->type))
+		  ++dd;
+		else if (close_p (c->type) && --dd == 0)
+		  break;
+	      if (raw_p && !cp_token_continues_expression_p (next (c)->type))
+		{
+		  *resume = c;
+		  *uname = qual ? NULL_TREE : n->u.value;
+		  return t;
+		}
+	      t = c;
 	    }
-	  t = c;
 	}
-    }
+    };
 
-  cp_token *saved_start = receiver_stmt_start;
-  cp_token *saved_dot = receiver_stmt_dot;
-  bool saved_hit = receiver_stmt_hit;
-  receiver_stmt_start = start;
-  receiver_stmt_dot = dot;
-  receiver_stmt_hit = false;
-  cp_parser_parse_tentatively (parser);
-  cp_parser_postfix_expression (parser, /*address_p=*/false,
-				/*cast_p=*/false,
-				/*member_access_only_p=*/false,
-				/*decltype_p=*/false, /*pidk_return=*/NULL);
-  bool hit = receiver_stmt_hit;
-  receiver_stmt_start = saved_start;
-  receiver_stmt_dot = saved_dot;
-  receiver_stmt_hit = saved_hit;
-  if (!hit)
+  for (cp_token *from = start; ; )
     {
-      cp_parser_abort_tentative_parse (parser);
-      return false;
+      cp_token *resume = NULL;
+      tree uname = NULL_TREE;
+      cp_token *dot = find (from, &resume, &uname);
+      if (!dot)
+	return false;
+      cp_token *saved_start = receiver_stmt_start;
+      cp_token *saved_dot = receiver_stmt_dot;
+      bool saved_hit = receiver_stmt_hit;
+      tree saved_object = receiver_stmt_object;
+      receiver_stmt_start = start;
+      receiver_stmt_dot = dot;
+      receiver_stmt_hit = false;
+      receiver_stmt_object = NULL_TREE;
+      cp_parser_parse_tentatively (parser);
+      cp_parser_postfix_expression (parser, /*address_p=*/false,
+				    /*cast_p=*/false,
+				    /*member_access_only_p=*/false,
+				    /*decltype_p=*/false,
+				    /*pidk_return=*/NULL);
+      bool hit = receiver_stmt_hit;
+      tree object = receiver_stmt_object;
+      receiver_stmt_start = saved_start;
+      receiver_stmt_dot = saved_dot;
+      receiver_stmt_hit = saved_hit;
+      receiver_stmt_object = saved_object;
+      if (!hit)
+	{
+	  cp_parser_abort_tentative_parse (parser);
+	  return false;
+	}
+      /* F1: a member of the receiver's class of that name comes first,
+	 and that is an expression macro: try the next candidate.  */
+      if (uname
+	  && cp_macro_object_has_member (object, dot->type == CPP_DEREF,
+					 uname))
+	{
+	  cp_parser_abort_tentative_parse (parser);
+	  from = next (resume);
+	  continue;
+	}
+      if (!cp_parser_parse_definitely (parser))
+	return false;
+      cp_lexer_consume_token (parser->lexer);
+      cp_parser_macro_call_in_place (parser, kind,
+				     cp_pristine_tokens (start, dot),
+				     dot->type == CPP_DEREF);
+      return true;
     }
-  if (!cp_parser_parse_definitely (parser))
-    return false;
-  cp_lexer_consume_token (parser->lexer);
-  cp_parser_macro_call_in_place (parser, kind,
-				 cp_pristine_tokens (start, dot),
-				 dot->type == CPP_DEREF);
-  return true;
 }
 
 /* Parse a macro call where an expression is expected: the expansion is
@@ -11074,16 +11211,12 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	  /* M7: postfix-expression . name ! ( ... ): a macro call with the
 	     tokens of the postfix-expression so far as receiver; its
 	     expansion replaces the whole.  */
-	  if (flag_proc_macro
-	      && cp_macro_name_bang
-		   (cp_lexer_peek_nth_token
-		      (parser->lexer,
-		       cp_lexer_nth_token_is_keyword (parser->lexer, 2,
-						      RID_TEMPLATE) ? 3 : 2)))
+	  if (flag_proc_macro && cp_parser_receiver_macro_p (parser))
 	    {
 	      if (token == receiver_stmt_dot
 		  && recv_start == receiver_stmt_start)
 		{
+		  receiver_stmt_object = postfix_expression;
 		  receiver_stmt_hit = true;
 		  return error_mark_node;
 		}
