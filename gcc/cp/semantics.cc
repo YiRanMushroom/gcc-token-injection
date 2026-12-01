@@ -734,7 +734,10 @@ begin_maybe_infinite_loop (tree cond)
 void
 break_maybe_infinite_loop (void)
 {
-  if (!cfun)
+  if (!cfun
+      /* M6: loops are not tracked during instantiation, where injected
+	 tokens can have a break.  */
+      || vec_safe_is_empty (cp_function_chain->infinite_loops))
     return;
   cp_function_chain->infinite_loops->last() = NULL_TREE;
 }
@@ -13778,6 +13781,9 @@ finish_static_assert (tree condition, tree message, location_t location,
       STATIC_ASSERT_MESSAGE (assertion) = cstr.message;
       STATIC_ASSERT_SOURCE_LOCATION (assertion) = location;
       CONSTEVAL_BLOCK_P (assertion) = consteval_block_p;
+      if (consteval_block_p)
+	STATIC_ASSERT_IN_STATEMENT (assertion)
+	  = cp_consteval_block_in_statement;
 
       if (member_p)
 	{

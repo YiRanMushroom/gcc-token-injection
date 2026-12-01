@@ -1480,6 +1480,16 @@ struct GTY (()) tree_deferred_noexcept {
 #define STATIC_ASSERT_MESSAGE(NODE) \
   (((struct tree_static_assert *)STATIC_ASSERT_CHECK (NODE))->message)
 
+/* M6: the loop and switch context of a consteval block in a template,
+   for the parser of the tokens it injects at instantiation.  */
+#define STATIC_ASSERT_IN_STATEMENT(NODE) \
+  (((struct tree_static_assert *)STATIC_ASSERT_CHECK (NODE))->in_statement)
+
+/* M6: a STATIC_ASSERT without condition in CLASSTYPE_DECL_LIST marks an
+   access-specifier written in a class template.  */
+#define STATIC_ASSERT_ACCESS_MARKER_P(NODE) \
+  (STATIC_ASSERT_CONDITION (NODE) == NULL_TREE)
+
 /* Source location information for a static assertion.  */
 #define STATIC_ASSERT_SOURCE_LOCATION(NODE) \
   (((struct tree_static_assert *)STATIC_ASSERT_CHECK (NODE))->location)
@@ -1493,6 +1503,9 @@ struct GTY (()) tree_static_assert {
   tree condition;
   tree message;
   location_t location;
+  /* M6: for a consteval block, cp_parser::in_statement where it was
+     written, plus 256 if in_switch_statement_p.  */
+  int in_statement;
 };
 
 struct GTY (()) tree_argument_pack_select {
@@ -9636,6 +9649,7 @@ extern void cp_begin_class_instantiation_injection (tree, tree);
 extern void cp_end_class_instantiation_injection (void);
 extern void cp_inject_at_instantiation (tree, bool, tree);
 extern int cp_inst_block_kind;
+extern int cp_consteval_block_in_statement;
 extern tree cp_inst_block_closure;
 extern tree cp_inst_block_args;
 extern tree cp_macro_expansion_context (location_t);

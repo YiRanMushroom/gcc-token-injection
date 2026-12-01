@@ -27,9 +27,9 @@ template <class... Ts> int fp(Ts... ts) {
 }
 int fpv = fp(1, 2);
 
-// An injected statement does not know that the block is in a loop.
+// A break outside a loop stays an error (inside one: template-loop-context.C).
 template <class T> int lp(T n) {
-  for (;;) { consteval { queue_injection(^^{ break; }); } }	// { dg-error "break statement not within loop or switch" }
+  if (n) { consteval { queue_injection(^^{ break; }); } }	// { dg-error "break statement not within loop or switch" }
   // { dg-message "in token sequence injected here" "" { target *-*-* } .-1 }
   return 0;
 }
