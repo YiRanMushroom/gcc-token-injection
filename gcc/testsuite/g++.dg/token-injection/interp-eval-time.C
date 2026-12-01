@@ -1,0 +1,25 @@
+// P3294R2 §4.2 — interpolated expressions are evaluated each time the token sequence
+// expression is evaluated, and may use non-constant locals of the enclosing constant evaluation
+// { dg-do compile { target c++26 } }
+// { dg-additional-options "-freflection -ftoken-injection" }
+
+#include <meta>
+#include <string_view>
+using namespace std::literals;
+
+consteval std::meta::info numbered() {
+  std::meta::info r = ^^{ };
+  for (int i = 0; i < 3; ++i)          // `i` is not a constant expression here
+    r = ^^{ \tokens(r) \id("v"sv, i) };
+  return r;
+}
+static_assert(numbered() == ^^{ v0 v1 v2 });
+
+consteval std::meta::info twice_evaluated() {
+  int n = 0;
+  auto a = ^^{ \id("n"sv, n) };
+  ++n;
+  auto b = ^^{ \id("n"sv, n) };
+  return ^^{ \tokens(a) \tokens(b) };
+}
+static_assert(twice_evaluated() == ^^{ n0 n1 });

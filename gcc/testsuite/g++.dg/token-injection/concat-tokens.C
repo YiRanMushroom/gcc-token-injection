@@ -1,0 +1,25 @@
+// P3294R2 §4.3 — \tokens splices one sequence into another, yielding all tokens of both
+// { dg-do compile { target c++26 } }
+// { dg-additional-options "-freflection -ftoken-injection" }
+
+#include <meta>
+
+constexpr auto t1 = ^^{ c =  };
+constexpr auto t2 = ^^{ a + b; };
+constexpr auto t3 = ^^{ \tokens(t1) \tokens(t2) };
+static_assert(t3 == ^^{ c = a + b; });
+
+// Concatenation inside a constant evaluation.
+consteval std::meta::info cat(std::meta::info x, std::meta::info y) {
+  return ^^{ \tokens(x) \tokens(y) };
+}
+static_assert(cat(t1, t2) == t3);
+static_assert(cat(cat(^^{ a }, ^^{ b }), ^^{ c }) == cat(^^{ a }, cat(^^{ b }, ^^{ c })));
+
+consteval std::meta::info repeat(std::meta::info x, int n) {
+  std::meta::info r = ^^{ };
+  for (int i = 0; i < n; ++i)
+    r = ^^{ \tokens(r) \tokens(x) };
+  return r;
+}
+static_assert(repeat(^^{ x , }, 3) == ^^{ x , x , x , });
