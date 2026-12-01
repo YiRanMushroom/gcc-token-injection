@@ -1233,6 +1233,85 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 			    __builtin_token_seq(9, __d, 4, int(__o.forward),
 						__receiver._M_info()));
     }
+
+#ifdef __cpp_impl_token_reflections
+    // Token reflections (project extension, -ftoken-reflections): parts of
+    // a declaration as the tokens that were written.
+    consteval info __default_argument_tokens(info);
+    consteval info __default_initializer_tokens(info);
+    consteval info __body_tokens(info);
+    consteval vector<info> __member_initializers(info);
+
+    /// The default argument of a function parameter, without the =.
+    consteval token_sequence
+    default_argument_of(info __r)
+    { return token_sequence(__token_tag(), __default_argument_tokens(__r)); }
+
+    /// The default member initializer of a non-static data member: what
+    /// follows the =, or the braced-init-list with its braces.
+    consteval token_sequence
+    default_initializer_of(info __r)
+    { return token_sequence(__token_tag(), __default_initializer_tokens(__r)); }
+
+    /// A reflection of the function-body of a function.
+    consteval info function_body_of(info);
+
+    /// Whether a reflection represents a function-body.
+    consteval bool is_function_body(info);
+
+    /// The compound-statement of a function-body with its braces; for a
+    /// function-try-block, from try to the end of the last handler without
+    /// the ctor-initializer.
+    consteval token_sequence
+    body_tokens_of(info __body)
+    { return token_sequence(__token_tag(), __body_tokens(__body)); }
+
+    /// The mem-initializers of a function-body: what is initialized and
+    /// the initializer with its parentheses or braces.
+    consteval vector<pair<info, token_sequence>>
+    member_initializers_of(info __body)
+    {
+      vector<info> __v = __member_initializers(__body);
+      vector<pair<info, token_sequence>> __r;
+      for (size_t __i = 0; __i + 1 < __v.size(); __i += 2)
+	__r.emplace_back(__v[__i],
+			 token_sequence(__token_tag(), __v[__i + 1]));
+      return __r;
+    }
+
+    consteval info __member_specification_tokens(info);
+    consteval info __base_clause_tokens(info);
+    consteval size_t __class_key(info);
+
+    /// The class-key of a class definition.
+    enum class class_key { class_, struct_, union_ };
+
+    /// The class-key that a class definition was written with.
+    consteval class_key
+    class_key_of(info __def)
+    { return static_cast<class_key>(__class_key(__def)); }
+
+    /// The base-clause of a class definition without its colon; empty if
+    /// there is none.
+    consteval token_sequence
+    base_clause_tokens_of(info __def)
+    { return token_sequence(__token_tag(), __base_clause_tokens(__def)); }
+
+    /// A reflection of the definition of a class.
+    consteval info class_definition_of(info);
+
+    /// Whether a reflection represents a class definition.
+    consteval bool is_class_definition(info);
+
+    /// The member-specification of a class definition: the tokens between
+    /// its braces.
+    consteval token_sequence
+    member_specification_tokens_of(info __def)
+    {
+      return token_sequence(__token_tag(),
+			    __member_specification_tokens(__def));
+    }
+#endif
   } // namespace meta
 
   // P2758 is not in this library; this is what P4380R1 prints and reports

@@ -1285,6 +1285,11 @@ c_common_post_options (const char **pfilename)
   if (flag_proc_macro)
     flag_token_injection = 1;
 
+  /* -ftoken-reflections (project extension X1) is built on token
+     sequences.  */
+  if (flag_token_reflections)
+    flag_token_injection = 1;
+
   /* -ftoken-injection (P3294) is built on reflection.  */
   if (flag_token_injection)
     flag_reflection = 1;

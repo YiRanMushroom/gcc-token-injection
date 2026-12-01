@@ -9,6 +9,316 @@ not fixed are in `KNOWN_ISSUES.md`.
 Flag: `-ftoken-injection`. It implies `-freflection` (so it needs
 `-std=c++26`) and defines `__cpp_impl_token_injection=202410L`.
 
+Sections: X1 (token reflections, a project extension with its own flag
+`-ftoken-reflections`) first, then M2, M1, M3, M4, M5, M7, M8 and the
+follow-up of the mainline, then the branches merged into the integration
+tree after it in merge order (M6, X5, M10, X4). The X1 section was written
+on a tree without injection; see "After the integration merge" at its end.
+
+## X1: token reflections (project extension)
+
+Not in P4380R1. Plan §3.3, with the changes listed under "Decisions".
+
+Flag: `-ftoken-reflections`. It implies `-ftoken-injection` (and so
+`-freflection`) and defines `__cpp_impl_token_reflections=202611L`. Without
+the flag the names below do not exist in `<meta>`.
+
+### What exists
+
+| Function (`std::meta`, all `consteval`) | Argument | Result |
+|---|---|---|
+| `default_argument_of(info)` -> `token_sequence` | function parameter | the tokens after the `=` |
+| `default_initializer_of(info)` -> `token_sequence` | non-static data member | `= e` gives `e`; `{ ... }` gives the braces and their contents |
+| `function_body_of(info)` -> `info` | function, function template, constructor, destructor, lambda call operator | a reflection of the function-body (a new kind of reflection, see below) |
+| `is_function_body(info)` -> `bool` | anything | whether it is such a reflection |
+| `body_tokens_of(info)` -> `token_sequence` | function-body reflection | the compound-statement with its outer braces; for a function-try-block `try { ... } catch ... { ... }` whole, without the ctor-initializer |
+| `class_definition_of(info)` -> `info` | class type, class template, specialization, union | a reflection of the class definition (a second new kind of reflection) |
+| `is_class_definition(info)` -> `bool` | anything | whether it is such a reflection |
+| `member_specification_tokens_of(info)` -> `token_sequence` | class-definition reflection | the tokens between the braces of the class definition, without the braces; empty for `struct E {};` |
+| `base_clause_tokens_of(info)` -> `token_sequence` | class-definition reflection | the base-clause as written, without the leading `:` (`public Base, private Mixin<T>`); empty when there is none |
+| `class_key_of(info)` -> `class_key` (`enum class class_key { class_, struct_, union_ }`) | class-definition reflection | the class-key the definition was written with |
+| `member_initializers_of(info)` -> `vector<pair<info, token_sequence>>` | function-body reflection | one entry per mem-initializer in source order: what is initialized, and the initializer tokens with their `( )` or `{ }`; empty when there is no ctor-initializer |
+
+Example: for `int compute(int x, int y = 10) { int r = x * y; return r + 1; }`,
+`stringize(body_tokens_of(function_body_of(^^compute)))` is
+`{ int r = x * y; return r + 1; }`,
+`display_string_of(function_body_of(^^compute))` is
+`<function-body of int compute(int, int)>`
+and `stringize(default_argument_of(parameters_of(^^compute)[1]))` is `10`.
+For `S(int x) : Base(x), a{x + 1} { }` the entries are `(^^Base, ^^{ (x) })`
+and `(^^S::a, ^^{ {x + 1} })`.
+
+The tokens are those of translation phase 7 as GCC's C++ lexer produces
+them: macros expanded, comments gone, and with the properties of every
+other token sequence in this implementation (number spellings lost, adjacent
+string literals not concatenated; see "Equality" under M1). They are the
+tokens as written, not the ones the parser leaves behind: `std::pair<int,
+int>(1, 2)` is 13 tokens, not one `CPP_TEMPLATE_ID`.
+
+There is no injection in this tree yet, so the tests compare with literals,
+use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
+
+### Representation, and where tokens are saved
+
+- **One copy of the whole main token buffer.** With the flag,
+  `cp_lexer_new_main` copies the main lexer's buffer once lexing is done
+  (`token_refl_pristine`, a GC root in `parser.cc`). The parser never sees
+  the copy, so it is never rewritten (`CPP_TEMPLATE_ID`,
+  `CPP_NESTED_NAME_SPECIFIER`, `CPP_DECLTYPE`, `CPP_PREPARSED_EXPR`,
+  `purged_p`, the `$name` rewriting of M2) and it outlives
+  `cp_parser_translation_unit`, which frees the buffer the parser used.
+- **A part of a declaration is a pair of indices into that copy**, not a
+  copy of its own. Two GC hash maps keyed by the declaration hold
+  `TREE_LIST (first, last)`: `token_refl_ranges` (`PARM_DECL` -> default
+  argument, `FIELD_DECL` -> default member initializer, `FUNCTION_DECL` ->
+  body) and `token_refl_minit_ranges` (constructor -> mem-initializer-list).
+  A third map, `token_refl_minit_entries`, has for a constructor one
+  `TREE_LIST` node per mem-initializer: purpose = the `FIELD_DECL`, the
+  base class type, the constructor itself as a marker for a delegation, or
+  a dependent base type or `TYPE_PACK_EXPANSION` (resolved at the query),
+  or null; value = the range of the initializer, where the whole
+  mem-initializer starts and whether `...` follows.
+  A `TOKEN_SEQ` is only built when a metafunction asks
+  (`token_reflection_of`, `token_reflection_mem_initializers`), by copying
+  the range out of the pristine buffer.
+- **A function-body reflection** is a `REFLECT_EXPR` of the new kind
+  `REFLECT_FUNCTION_BODY` whose handle is the `FUNCTION_DECL` (or the
+  `TEMPLATE_DECL` when the function template itself was asked). Nothing
+  new is allocated for it, and equality is the existing comparison of kind
+  and handle.
+- Why not a copy per declaration before it is parsed, as the plan suggests:
+  it needs a scan for the end of each construct before parsing it
+  (out-of-class bodies, namespace-scope default arguments), in the
+  tentative-parsing paths too, and it copies every function body of every
+  header whether or not anyone asks. With the whole-buffer copy the parser
+  only notes `lexer->next_token` before and after parsing a construct, and
+  the late-parsed constructs (`cp_token_cache` of in-class bodies, default
+  arguments and NSDMIs) need nothing special, because a cache holds
+  pointers into the main buffer and a pointer converts to an index.
+- Where the ranges are recorded (all in `parser.cc`, all a few lines):
+  - default argument: `cp_parser_parameter_declaration` stores the range in
+    two new fields of `cp_parameter_declarator` (`defarg_tok_first`,
+    `defarg_tok_last`); `cp_parser_parameter_declaration_list` records it
+    for the `PARM_DECL`. This one path covers both the directly parsed and
+    the cached (`cp_parser_cache_defarg`) case.
+  - default member initializer: `cp_parser_member_declaration`, after
+    `grokfield` / `grokbitfield`, from the `DEFPARSE_TOKENS` of the
+    `DEFERRED_PARSE`.
+  - mem-initializer-list: `cp_parser_ctor_initializer_opt` (the range of
+    the list) and the loop in `cp_parser_mem_initializer_list` (one entry
+    per mem-initializer, from what `cp_parser_mem_initializer` /
+    `expand_member_init` returned for it).
+- Redeclarations: `duplicate_decls` keeps the `PARM_DECL`s of one of the
+  two declarations, so `merge_token_reflections` (called from both the
+  template and the non-template path of `duplicate_decls`) copies the
+  entries between corresponding parameters, in both directions.
+  `maybe_update_function_parm` (existing reflection code) handles a
+  reflection of a parameter that was taken before the definition.
+- Templates: a query on a specialization walks to the pattern
+  (`token_refl_more_general`: `DECL_TI_TEMPLATE` -> `DECL_TEMPLATE_RESULT`,
+  once more for a member template of a class template instantiation, and
+  the pattern `FIELD_DECL` an instantiated field with an NSDMI points at).
+  A parameter is found by its position in the pattern's parameter list. The
+  call operator of a lambda in a template has no such link, so
+  `tsubst_lambda_expr` copies the entry (`copy_token_reflections`).
+- Library and metafunction chain: `function_body_of` and
+  `is_function_body` are metafunctions directly; the others go through the
+  internal `std::meta::__default_argument_tokens`,
+  `__default_initializer_tokens`, `__body_tokens` (`info` -> `info` of kind
+  `REFLECT_TOKENS`) and `__member_initializers` (`info` -> `vector<info>`,
+  alternating entity and tokens) in `metafns.gperf`, evaluated by
+  `eval_token_reflection` in `reflect.cc`, which throws like every other
+  metafunction. `<meta>` wraps the results in `token_sequence` and builds
+  the vector of pairs. They are metafunctions and not `__builtin_token_*`
+  builtins because only the metafunction path can throw
+  `std::meta::exception`.
+- **Every other metafunction sees a body reflection as something that is
+  nothing**: `process_metafunction` replaces the handle of a body
+  reflection argument by an empty `TOKEN_SEQ` node unless the metafunction
+  is `body_tokens_of`, `member_initializers_of`, `is_function_body` or
+  `(u8)display_string_of`. So `is_function(body)`, `is_type(body)`,
+  `has_identifier(body)` ... are false and the ones that require an entity
+  throw, instead of treating the body as its function. `splice` rejects it
+  ("cannot splice a reflection of a function body"). It can be a template
+  argument; it mangles as `fb` + the encoding of the function (project
+  invention, like everything here).
+
+### Class definitions
+
+Same design as function bodies.
+
+- **Recording**: `cp_parser_class_specifier` notes `lexer->next_token`
+  before and after `cp_parser_member_specification_opt` and records the
+  pair in `token_refl_ranges` under the class type (main variant). Member
+  function bodies, default arguments and NSDMIs inside are late-parsed
+  from caches that point into the same buffer, so the range is simply
+  everything between the braces. Nested, local, out-of-line
+  (`struct A::B { }`) classes, unions, partial and explicit
+  specializations all come through this one place.
+- **Reflection**: kind `REFLECT_CLASS_DEFINITION`, handle = the class
+  type that was asked (for a class template, the type of its pattern).
+  Equality is per class: `Box<int>`, `Box<long>` and `Box` have three
+  different definition reflections with equal tokens, as for bodies.
+  An alias of a class gives the definition of the class.
+- **From a specialization to the definition** (`class_definition_pattern`
+  in `pt.cc`, used by `token_reflection_of` kind 5): a type with its own
+  recorded range (explicit specialization, the partial specialization
+  type) is used directly; otherwise the selected partial specialization
+  (`most_specialized_partial_spec`, the function `instantiate_class_template`
+  uses) or else the template's pattern; for a member class or member class
+  template of a specialization one step further to the general template.
+  `class_definition_of` calls `complete_type` on a non-dependent argument
+  first, so the class is instantiated (as most type queries of `<meta>`
+  do) and the choice of partial specialization is the one the
+  instantiation made.
+- **Throws** ("reflection does not represent a class" / "class has no
+  definition written in this translation unit"): non-classes, enums,
+  alias templates, closure types, declared-only classes and templates,
+  a declared-only explicit specialization, a class inside its own
+  definition (the range is recorded at the closing brace), a class made
+  by `define_aggregate` (and, after the merge, by injection: KNOWN_ISSUES
+  item 123 applies). `member_specification_tokens_of` throws "reflection
+  does not represent a class definition" for anything else.
+- **Other metafunctions** see it like a body reflection (handle replaced,
+  so predicates are false and `identifier_of` throws); splice is an error
+  ("cannot splice a reflection of a class definition");
+  `display_string_of` is `<class-definition of Plain>`; as a template
+  argument it mangles as `cd` + the type.
+- **Unions work** (same parser path, nothing extra). Enums are out of
+  scope.
+- **Base-clause** (`base_clause_tokens_of`, user decision 2026-12-01):
+  `cp_parser_class_head` records the tokens from after the `:` to the end
+  of `cp_parser_base_clause` under the class type, in
+  `token_refl_minit_ranges` (the map that has the mem-initializer-lists of
+  constructors; the keys cannot collide). The query finds the definition
+  exactly as for the member-specification (own / selected partial
+  specialization / primary) and returns that definition's base-clause, or
+  the empty sequence when it has none. Same argument kind and same
+  exception as `member_specification_tokens_of`. The tokens are as
+  written: access specifiers, `virtual`, attributes, nested-name-
+  specifiers, and for a template the dependent names and pack expansions
+  of the pattern (`Tmpl<int, A, B>` gives `Mixin<T>, Bs...`, not
+  `Mixin<int>, A, B`; the resolved bases are `bases_of`).
+- **Class-key** (`class_key_of`, user decision 2026-12-01): nothing new is
+  recorded. `token_reflection_class_key` finds the definition as for the
+  member-specification and reads it off that type: `UNION_TYPE` gives
+  `union_`, else `CLASSTYPE_DECLARED_CLASS`, which `cp_parser_class_head`
+  sets from the key of the definition (not of an earlier `struct X;` /
+  `class X;`). Because the walk ends at the type whose definition was
+  written, a partial or explicit specialization with another key than the
+  primary gives its own key (tested: `struct Tmpl`, `class Tmpl<T*>`,
+  `class Tmpl<long>`). The metafunction is `__class_key(info) -> size_t`
+  and `<meta>` casts to the enum. Same argument kind and exception as
+  `member_specification_tokens_of`.
+- The rest of the class-head (attributes, name, `final`) is not part of
+  any result and not available as tokens.
+
+### Decisions
+
+1. **The body is a reflection, its tokens a separate query** (user
+   decision, replaces the first design where `function_body_of` returned
+   the tokens between the braces). `body_tokens_of` includes the outer
+   braces, so the result goes straight after a declarator:
+   `^^{ int g(int x) \(body_tokens_of(function_body_of(^^f))) }`.
+   `void f() {}` gives the two tokens `{ }`.
+2. **Function-try-block: `try { ... } catch ... { ... }` in full, with the
+   ctor-initializer cut out.** The list is available from
+   `member_initializers_of`. The result starts with the keyword `try`, which
+   is how a caller can tell.
+3. **`function_body_of` throws for `= default`, `= delete`, pure virtual,
+   declared-only and implicitly declared functions**, for anything that is
+   not a function, and for a body reflection. On a function template it
+   gives the body of the template's definition.
+3a. **Equality: same function.** `function_body_of(^^f) ==
+   function_body_of(^^f)`; the body of `twice<int>`, of `twice<double>` and
+   of the template `twice` are three different reflections with equal
+   `body_tokens_of`. A body is never equal to its function.
+4. **`member_initializers_of`** throws for anything that is not a body
+   reflection. Bodies of non-constructors and of constructors without a
+   ctor-initializer give the empty vector. Entries are in source order, not
+   initialization order. `first` is
+   - the reflection of the non-static data member; for a constructor of a
+     class template specialization the member of that specialization (found
+     by name in the constructor's class), while the tokens are the
+     pattern's;
+   - the reflection of the base class type, when that type is not
+     dependent where the mem-initializer was parsed (`TBase(2)` naming the
+     base by its injected-class-name gives `^^TBase<int>`);
+   - **for a delegating constructor the reflection of the class that is
+     constructed** (user decision 2026-12-01, replacing "the target
+     constructor": the target is not known before the delegating
+     constructor's definition has been processed or instantiated). For a
+     constructor of `Box<long>` it is `^^Box<long>`. The parser marks the
+     entry (purpose = the delegating constructor) and the query replaces
+     the mark by the constructor's class. Nothing is recorded about the
+     target;
+   - **a dependent base and a pack expansion are resolved when the body
+     is that of a constructor of a class template specialization** (user
+     decision). The parser keeps the dependent type (`TBase<T>`, or the
+     `TYPE_PACK_EXPANSION` of `Bases`) in the entry; the query substitutes
+     the template arguments of the constructor (`DECL_TI_ARGS`, or the
+     class's when the constructor is itself still a template) into it with
+     `tsubst` / `tsubst_pack_expansion`. `TBase<T>(T())` in `Wrapper<int>`
+     gives `(^^TBase<int>, ^^{ (T()) })`; `Bases(args)...` in
+     `Mixed<A, B>` gives `(^^A, ^^{ (args) })`, `(^^B, ^^{ (args) })`, one
+     entry per base in order and none for `Mixed<>`. `second` is the
+     pattern's bracketed tokens, unsubstituted and without the `...`.
+     **The constructor's definition is not instantiated for this**; only
+     the class's template arguments are used.
+   - the null reflection, with the whole mem-initializer as written
+     (`Bs()...`, `TBase<T>(T())`) as `second`, only when there are no
+     arguments to substitute, i.e. the constructor's class is itself
+     dependent (the template pattern). No way to obtain a reflection of
+     such a constructor was found (`members_of` needs a complete class
+     type, and inside the template `^^Self` is dependent until
+     instantiation), so this path has no test.
+   An anonymous-union member named directly gives whatever
+   `expand_member_init` returned for it (not tested).
+5. **`default_initializer_of`**: only non-static data members (bit-fields
+   included); static data members and variables throw. `= {4}` and `{4}`
+   both give `{4}`.
+6. **`default_argument_of`** returns the default argument written in any
+   declaration seen so far (redeclarations add them). It throws for a
+   parameter without one, also when `has_default_argument` is true but the
+   tokens are not available (see known issues).
+7. **Availability follows the point of the query**: tokens exist once the
+   parser has gone over them. A default member initializer and a default
+   argument are available right after their declarator; a function body
+   after its closing brace, which for a member function defined in the
+   class is at the end of the outermost class. Inside its own body a
+   function has no body yet.
+8. **Templates: the tokens of the pattern, unsubstituted**, as plain
+   identifiers (`T`, not an entity token), for members of class template
+   instantiations, specializations of function and member templates,
+   members of partial specializations and lambdas in templates. Nothing has
+   to be instantiated. An explicit specialization has its own tokens; one
+   that is only declared throws.
+9. **Lambdas**: the call operator of a closure type is a function like any
+   other (`^^decltype(lam)::operator()`).
+10. **"Written in this translation unit"** means in the main token buffer:
+    the source file and everything it includes. Tokens that come from
+    another buffer are not recorded and the query throws.
+11. **`what()` texts**: "reflection does not represent a function parameter
+    / non-static data member / function / function body", "parameter has no
+    default argument written in this translation unit", "member has no
+    default member initializer written in this translation unit", "function
+    has no body written in this translation unit".
+12. **The tests have `dg-options "-std=c++26 -ftoken-reflections"`** and a
+    plain `dg-do compile`; a `target c++26` selector together with `-std=`
+    in `dg-options` makes the g++ harness report the test unsupported.
+
+### After the integration merge
+
+- With `-fproc-macro` as well, M7 already takes a snapshot of the main
+  buffer (`main_pristine_tokens`); `token_refl_pristine` then points at
+  the same vector instead of copying again. Neither is ever written.
+- Tokens are still recorded only for the main buffer (`token_refl_first` /
+  `token_refl_last` bounds): declarations parsed from injected tokens,
+  from macro expansions and from M6 instantiation-time parsers have no
+  token reflections and the queries throw (KNOWN_ISSUES 123).
+- `REFLECT_FUNCTION_BODY` and `REFLECT_CLASS_DEFINITION` follow M10's
+  `REFLECT_DECL_SPEC` in `reflect_kind` (8 bits, 12 kinds).
+
 ## M2: `token_sequence`, `token` and the library
 
 M2 replaces the M1 type model. Where this section and the M1 section below

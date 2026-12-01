@@ -2842,6 +2842,9 @@ duplicate_decls (tree newdecl, tree olddecl, bool hiding, bool was_hidden)
 	    }
 	}
 
+      if (DECL_FUNCTION_TEMPLATE_P (newdecl))
+	merge_token_reflections (new_result, old_result);
+
       /* If the new declaration is a definition, update the file and
 	 line information on the declaration, and also make
 	 the old declaration the same definition.  */
@@ -3298,6 +3301,7 @@ duplicate_decls (tree newdecl, tree olddecl, bool hiding, bool was_hidden)
       for (tree parm = DECL_ARGUMENTS (newdecl); parm;
 	   parm = DECL_CHAIN (parm))
 	DECL_CONTEXT (parm) = olddecl;
+      merge_token_reflections (newdecl, olddecl);
 
       if (! types_match)
 	{

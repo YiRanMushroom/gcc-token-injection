@@ -2001,7 +2001,13 @@ enum reflect_kind : addr_space_t {
   REFLECT_TOKENS,
   /* M10: the reflection is a P4380R1 declaration description; the handle
      is a TREE_VEC, see DECL_SPEC_DECL.  */
-  REFLECT_DECL_SPEC
+  REFLECT_DECL_SPEC,
+  /* The reflection represents the function-body of a function (token
+     reflections); the handle is the FUNCTION_DECL.  */
+  REFLECT_FUNCTION_BODY,
+  /* The reflection represents the definition of a class (token
+     reflections); the handle is the class type.  */
+  REFLECT_CLASS_DEFINITION
 };
 
 /* True if NODE is a REFLECT_EXPR holding a token sequence.  */
@@ -7137,6 +7143,9 @@ struct cp_parameter_declarator {
   cp_declarator *declarator;
   /* The default-argument expression, or NULL_TREE, if none.  */
   tree default_argument;
+  /* With -ftoken-reflections, the tokens of the default argument: a range
+     for note_token_reflection_range.  Both zero if there is none.  */
+  unsigned defarg_tok_first, defarg_tok_last;
   /* True iff this is a template parameter pack.  */
   bool template_parameter_pack_p;
   /* Location within source.  */
@@ -9675,6 +9684,14 @@ extern bool token_seqs_equal_p (tree, tree);
 extern bool decl_specs_equal_p (tree, tree);
 extern tree token_seq_of_value (tree);
 extern location_t token_seq_location (tree);
+extern void note_token_reflection_range (tree, unsigned, unsigned,
+					 bool = false);
+extern tree token_reflection_of (location_t, tree, int);
+extern tree token_reflection_mem_initializers (location_t, tree);
+extern tree class_definition_pattern (tree);
+extern int token_reflection_class_key (tree);
+extern void merge_token_reflections (tree, tree);
+extern void copy_token_reflections (tree, tree);
 /* In reflect.cc.  */
 extern int meta_operator_from_symbol (location_t, const char *);
 extern const char *meta_operator_symbol (location_t, unsigned HOST_WIDE_INT);

@@ -4264,7 +4264,7 @@ write_reflection (tree refl)
     write_expression (arg);
   else if (strcmp (prefix, "vr") == 0 || strcmp (prefix, "sb") == 0)
     write_name (arg);
-  else if (strcmp (prefix, "fn") == 0)
+  else if (strcmp (prefix, "fn") == 0 || strcmp (prefix, "fb") == 0)
     write_encoding (arg);
   else if (strcmp (prefix, "pa") == 0)
     {
@@ -4298,7 +4298,7 @@ write_reflection (tree refl)
       write_char ('_');
       write_type (DECL_ORIGINAL_TYPE (arg));
     }
-  else if (strcmp (prefix, "ty") == 0)
+  else if (strcmp (prefix, "ty") == 0 || strcmp (prefix, "cd") == 0)
     write_type (arg);
   else if (strcmp (prefix, "dm") == 0)
     {
