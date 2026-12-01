@@ -12539,7 +12539,10 @@ struct decl_cloner
     return e;
   }
 
-  /* The same for the constraint-expression C of a template.  */
+  /* The same for the constraint-expression C of a template.  The result
+     shares no expression with C: atomic constraints are identified by
+     the address of their expression, and those of the clone are not
+     those of the source.  */
   tree subst_reqs (tree c)
   {
     if (tree outer = outer_template_args (tmpl))
@@ -12548,7 +12551,7 @@ struct decl_cloner
 	c = tsubst_constraint (c, outer, tf_warning_or_error, NULL_TREE);
 	--processing_template_decl;
       }
-    return c;
+    return unshare_expr (c);
   }
 
   /* requires (C)  */
