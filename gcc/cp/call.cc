@@ -5273,6 +5273,55 @@ perform_dguide_overload_resolution (tree dguides, const vec<tree, va_gc> *args,
   return result;
 }
 
+/* M8: the function that overload resolution selects for the call
+   FN (ARGS), where FN is as for build_new_function_call.  No call is
+   built and no argument is converted.  Returns NULL_TREE, after an error
+   if COMPLAIN says so, if there is no best viable function.  */
+
+tree
+select_function_for_call (tree fn, vec<tree, va_gc> **args,
+			  tsubst_flags_t complain)
+{
+  struct z_candidate *candidates, *cand;
+  bool any_viable_p;
+
+  if (*args != NULL)
+    {
+      *args = resolve_args (*args, complain);
+      if (*args == NULL)
+	return NULL_TREE;
+    }
+
+  conversion_obstack_sentinel cos;
+
+  cand = perform_overload_resolution (fn, *args, &candidates, &any_viable_p,
+				      complain);
+  if (!cand || cand->viable != 1)
+    {
+      if (complain & tf_error)
+	print_error_for_call_failure (fn, *args, candidates);
+      return NULL_TREE;
+    }
+  return cand->fn;
+}
+
+/* M8: set while build_new_method_call only selects a function.  */
+static bool macro_expr_selecting;
+
+/* M8: likewise for the member function call INSTANCE.FNS (ARGS), FNS a
+   BASELINK.  */
+
+tree
+select_method_for_call (tree instance, tree fns, vec<tree, va_gc> **args,
+			tsubst_flags_t complain)
+{
+  tree fn = NULL_TREE;
+  auto ov = make_temp_override (macro_expr_selecting, true);
+  build_new_method_call (instance, fns, args, NULL_TREE, LOOKUP_NORMAL, &fn,
+			 complain);
+  return fn == error_mark_node ? NULL_TREE : fn;
+}
+
 /* Return an expression for a call to FN (a namespace-scope function,
    or a static member function) with the ARGS.  This may change
    ARGS.  */
@@ -12300,7 +12349,7 @@ build_new_method_call (tree instance, tree fns, vec<tree, va_gc> **args,
   else
     {
       cand = tourney (candidates, complain);
-      if (cand == 0)
+      if (cand == 0 || (macro_expr_selecting && cand->viable != 1))
 	{
 	  char *pretty_name;
 	  bool free_p;
@@ -12381,7 +12430,8 @@ build_new_method_call (tree instance, tree fns, vec<tree, va_gc> **args,
 	      if (fn_p)
 		*fn_p = fn;
 	      /* Build the actual CALL_EXPR.  */
-	      call = build_over_call (cand, flags, complain);
+	      call = (macro_expr_selecting ? error_mark_node
+		      : build_over_call (cand, flags, complain));
 
 	      /* Suppress warnings for if (my_struct.operator= (x)) where
 		 my_struct is implicitly converted to bool. */

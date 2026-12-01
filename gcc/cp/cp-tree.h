@@ -7380,6 +7380,10 @@ extern tristate ref_conv_binds_to_temporary	(tree, tree, bool = false);
 extern unsigned HOST_WIDE_INT count_ctor_elements (tree);
 extern tree build_user_type_conversion		(tree, tree, int,
 						 tsubst_flags_t);
+extern tree select_function_for_call		(tree, vec<tree, va_gc> **,
+						 tsubst_flags_t);
+extern tree select_method_for_call		(tree, tree, vec<tree, va_gc> **,
+						 tsubst_flags_t);
 extern tree build_new_function_call		(tree, vec<tree, va_gc> **,
 						 tsubst_flags_t);
 extern tree build_operator_new_call		(tree, vec<tree, va_gc> **,
@@ -8954,6 +8958,8 @@ extern void cxx_print_statistics		(void);
 extern bool maybe_warn_zero_as_null_pointer_constant (tree, location_t);
 extern bool annotation_p			(tree) ATTRIBUTE_PURE;
 extern tree lookup_annotation			(tree);
+extern tree macro_expr_annotation		(tree);
+extern tree macro_expr_impl			(tree);
 
 /* in ptree.cc */
 extern void cxx_print_xnode			(FILE *, tree, int);

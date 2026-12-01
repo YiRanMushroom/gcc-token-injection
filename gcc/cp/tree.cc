@@ -6085,6 +6085,27 @@ handle_annotation_attribute (tree *node, tree ARG_UNUSED (name),
 	= make_temp_override (suppress_location_wrappers, 0);
       TREE_VALUE (args) = maybe_wrap_with_location (TREE_VALUE (args), loc);
     }
+  /* M8: an expression macro is declared decltype(auto).  */
+  if (flag_proc_macro && TREE_CODE (*node) == FUNCTION_DECL)
+    {
+      tree v = TREE_VALUE (args);
+      STRIP_ANY_LOCATION_WRAPPER (v);
+      tree t = TREE_TYPE (v);
+      if (t
+	  && CLASS_TYPE_P (t)
+	  && TYPE_IDENTIFIER (t)
+	  && id_equal (TYPE_IDENTIFIER (t), "macro_expr")
+	  && CP_TYPE_CONTEXT (t) == std_meta_node)
+	{
+	  tree ret = TREE_TYPE (TREE_TYPE (*node));
+	  if (!(is_auto (ret)
+		&& AUTO_IS_DECLTYPE (ret)
+		&& !PLACEHOLDER_TYPE_CONSTRAINTS_INFO (ret)))
+	    error_at (DECL_SOURCE_LOCATION (*node),
+		      "expression macro %qD must be declared with return "
+		      "type %<decltype(auto)%>", *node);
+	}
+    }
   ATTR_UNIQUE_VALUE_P (args) = 1;
   return NULL_TREE;
 }
@@ -7283,6 +7304,60 @@ lookup_annotation (tree attr)
 }
 
 
+/* M8: if FN, a function or function template, carries the annotation
+   [[=std::meta::macro_expr (^^impl)]], return the annotation's operand
+   (a constant, or the expression as written if FN is a template pattern),
+   otherwise NULL_TREE.  */
+
+tree
+macro_expr_annotation (tree fn)
+{
+  if (!flag_proc_macro)
+    return NULL_TREE;
+  fn = STRIP_TEMPLATE (fn);
+  if (TREE_CODE (fn) != FUNCTION_DECL)
+    return NULL_TREE;
+  for (tree a = lookup_annotation (DECL_ATTRIBUTES (fn)); a;
+       a = lookup_annotation (TREE_CHAIN (a)))
+    {
+      tree v = TREE_VALUE (a);
+      if (!v || TREE_CODE (v) != TREE_LIST)
+	continue;
+      v = TREE_VALUE (v);
+      STRIP_ANY_LOCATION_WRAPPER (v);
+      tree t = TREE_TYPE (v);
+      if (t
+	  && CLASS_TYPE_P (t)
+	  && TYPE_IDENTIFIER (t)
+	  && id_equal (TYPE_IDENTIFIER (t), "macro_expr")
+	  && CP_TYPE_CONTEXT (t) == std_meta_node)
+	return v;
+    }
+  return NULL_TREE;
+}
+
+/* M8: the function that implements the expression macro FN (the operand
+   of ^^ in its macro_expr annotation), or NULL_TREE.  */
+
+tree
+macro_expr_impl (tree fn)
+{
+  tree v = macro_expr_annotation (fn);
+  if (!v)
+    return NULL_TREE;
+  if (TREE_CODE (v) != CONSTRUCTOR)
+    v = cxx_constant_value (v);
+  if (TREE_CODE (v) == TARGET_EXPR)
+    v = TARGET_EXPR_INITIAL (v);
+  if (TREE_CODE (v) != CONSTRUCTOR || CONSTRUCTOR_NELTS (v) != 1)
+    return error_mark_node;
+  tree r = CONSTRUCTOR_ELT (v, 0)->value;
+  STRIP_ANY_LOCATION_WRAPPER (r);
+  if (!REFLECT_EXPR_P (r))
+    return error_mark_node;
+  return REFLECT_EXPR_HANDLE (r);
+}
+
 /* Release memory we no longer need after parsing.  */
 void
 cp_tree_c_finish_parsing ()

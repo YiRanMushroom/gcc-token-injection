@@ -1090,6 +1090,18 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     immediate_injection(token_sequence __seq)
     { __builtin_immediate_injection(__seq._M_info()); }
 
+    /// Annotation for an expression macro (project extension, M8):
+    ///   [[=std::meta::macro_expr(^^impl)]] decltype(auto) f(int);
+    /// f!(args) and obj.f!(args) select a declaration like a call would and
+    /// are replaced by the expression impl(receiver, args) returns.
+    struct macro_expr
+    {
+      info _M_impl;
+
+      consteval
+      macro_expr(info __impl) : _M_impl(__impl) { }
+    };
+
     struct split_options
     {
       /// Also treat < and > as brackets.

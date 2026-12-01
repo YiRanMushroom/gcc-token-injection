@@ -20111,6 +20111,11 @@ start_preparsed_function (tree decl1, tree attrs, int flags)
   gcc_assert (VOID_TYPE_P (TREE_VALUE (void_list_node)));
   gcc_assert (TREE_CHAIN (void_list_node) == NULL_TREE);
 
+  /* M8.  */
+  if (macro_expr_annotation (decl1))
+    error_at (DECL_SOURCE_LOCATION (decl1),
+	      "expression macro %qD cannot have a body", decl1);
+
   tree fntype = TREE_TYPE (decl1);
   if (DECL_CLASS_SCOPE_P (decl1))
     ctype = DECL_CONTEXT (decl1);
@@ -21717,6 +21722,10 @@ require_deduced_type (tree decl, tsubst_flags_t complain)
 
       if (warning_suppressed_p (decl) && seen_error ())
 	/* We probably already complained about deduction failure.  */;
+      else if ((complain & tf_error) && macro_expr_annotation (decl))
+	/* M8.  */
+	error ("%qD is an expression macro: write %<%E!(...)%> to call it",
+	       decl, DECL_NAME (decl));
       else if (complain & tf_error)
 	error ("use of %qD before deduction of %<auto%>", decl);
       note_failed_type_completion (decl, complain);
