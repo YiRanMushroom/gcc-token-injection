@@ -66,6 +66,14 @@ struct Audit {
   [[=std::meta::macro_expr(^^audit_number_impl)]] decltype(auto) debug(long);
 };
 
+// In a template the object and the argument are type-dependent: selection
+// and expansion wait for the instantiation.
+template <class L, class T>
+void report(L& l, const T& value) {
+  l.debug!(value);
+  debug!(l, value);
+}
+
 int evaluations = 0;
 long counted() { ++evaluations; return 5; }
 
@@ -102,6 +110,12 @@ int main() {
 
   // The expansion is one expression (here of type void).
   static_assert(__is_same(decltype(log.debug!("t")), void));
+
+  // Template: two argument types, one template.
+  log.lines.clear();
+  report(log, std::string_view("a"));
+  report(log, 0.5);
+  if (log.lines != std::vector<std::string>{"text:a", "text:a", "ratio:small", "ratio:small"}) __builtin_abort();
 
   // Members.
   Audit a;
