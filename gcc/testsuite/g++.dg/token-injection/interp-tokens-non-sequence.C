@@ -1,4 +1,4 @@
-// P3294R2 §4.2 — the operand of \tokens must be a reflection of a token sequence
+// P3294R2 §4.2 — the operand of \tokens must be (convertible to) a token sequence
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 

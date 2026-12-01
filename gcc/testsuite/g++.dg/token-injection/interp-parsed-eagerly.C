@@ -5,18 +5,18 @@
 
 #include <meta>
 
-consteval std::meta::info ok() {
+consteval std::meta::token_sequence ok() {
   return ^^{ undeclared_a + undeclared_b };          // fine: plain tokens
 }
 
-consteval std::meta::info bad1() {
+consteval std::meta::token_sequence bad1() {
   return ^^{ int x = \(undeclared_name); };          // { dg-error "" }
 }
 
-consteval std::meta::info bad2() {
+consteval std::meta::token_sequence bad2() {
   return ^^{ \tokens(also_undeclared) };             // { dg-error "" }
 }
 
-consteval std::meta::info bad3() {
+consteval std::meta::token_sequence bad3() {
   return ^^{ \(1 +) };                               // { dg-error "" }
 }

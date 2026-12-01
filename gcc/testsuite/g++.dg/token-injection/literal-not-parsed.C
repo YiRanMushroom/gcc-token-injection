@@ -11,7 +11,7 @@ constexpr auto t3 = ^^{ template <typename> struct ; else };
 
 // Inside a template the tokens are not subject to two-phase lookup either.
 template <class T>
-consteval std::meta::info in_template() {
+consteval std::meta::token_sequence in_template() {
   return ^^{ T::nonexistent<<<>>> typename typename };
 }
 static_assert(in_template<int>() == in_template<int>());

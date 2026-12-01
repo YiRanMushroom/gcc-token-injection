@@ -23,4 +23,7 @@ static_assert(^^{ 12_km } != ^^{ 12_m });
 static_assert(^^{ 12_km } != ^^{ 13_km });
 static_assert(^^{ "a" } != ^^{ 'a' });
 static_assert(^^{ >> } != ^^{ > > });      // one token versus two
-static_assert(^^{ int } != ^^int);         // a token sequence is not a type reflection
+// Alternative tokens and digraphs compare by spelling.
+static_assert(^^{ and } != ^^{ && });
+static_assert(^^{ and } == ^^{ and });
+static_assert(^^{ <: } != ^^{ [ });

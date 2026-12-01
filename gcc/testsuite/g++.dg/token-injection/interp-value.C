@@ -1,16 +1,16 @@
 // P3294R2 §4.2 — \(e) evaluates e and yields a pseudo-literal token holding the value
-// (plan §3.1: integers, std::string_view and std::meta::info are supported)
+// (plan §3.1: integers, std::string_view and std::meta::token_sequence are supported)
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
 #include <meta>
 #include <string_view>
 
-consteval std::meta::info lit_int(int v) { return ^^{ int x = \(v); }; }
-consteval std::meta::info lit_str(std::string_view s) { return ^^{ auto s = \(s); }; }
-consteval std::meta::info lit_info(std::meta::info r) { return ^^{ [:\(r):] v; }; }
+consteval std::meta::token_sequence lit_int(int v) { return ^^{ int x = \(v); }; }
+consteval std::meta::token_sequence lit_str(std::string_view s) { return ^^{ auto s = \(s); }; }
+consteval std::meta::token_sequence lit_info(std::meta::info r) { return ^^{ [:\(r):] v; }; }
 
-// DECISION NEEDED: the paper does not define equality for pseudo-literal
+// DECIDED (see IMPLEMENTATION_NOTES.md): the paper does not define equality for pseudo-literal
 // tokens.  These asserts assume "same type and same value => equal".
 static_assert(lit_int(1) == lit_int(1));
 static_assert(lit_int(1) != lit_int(2));

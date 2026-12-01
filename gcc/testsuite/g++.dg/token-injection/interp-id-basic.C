@@ -12,7 +12,7 @@ static_assert(^^{ \id("_"sv, 0) } == ^^{ _0 });
 static_assert(^^{ \id("a"sv, 1, "b"sv, 22, "_c"sv) } == ^^{ a1b22_c });
 static_assert(^^{ \id("x"sv, 007) } == ^^{ x7 });     // the value, not the spelling
 
-consteval std::meta::info getter_name(std::string_view name) {
+consteval std::meta::token_sequence getter_name(std::string_view name) {
   return ^^{ \id("get_"sv, name) };
 }
 static_assert(getter_name("x") == ^^{ get_x });

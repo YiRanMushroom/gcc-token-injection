@@ -6,4 +6,5 @@
 #include <meta>
 
 int n = 3;
-constexpr auto t = ^^{ int x = \(n); };  // { dg-error "" }
+constexpr auto t = ^^{ int x = \(n); };  // { dg-message "in 'constexpr' expansion" }
+// { dg-error "'n' is not usable in a constant expression" "" { target *-*-* } 0 }

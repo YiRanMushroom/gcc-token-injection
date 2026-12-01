@@ -11,6 +11,6 @@
 #error "__cpp_impl_reflection not defined"
 #endif
 
-constexpr std::meta::info t = ^^{ a };
+constexpr std::meta::token_sequence t = ^^{ a };
 static_assert (t == ^^{ a });
 static_assert (^^int == ^^int);

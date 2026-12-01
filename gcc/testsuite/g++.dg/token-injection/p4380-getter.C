@@ -7,7 +7,7 @@
 #include <string_view>
 using namespace std::meta;
 
-consteval info make_getter (std::string_view name, info type)
+consteval token_sequence make_getter (std::string_view name, info type)
 {
   return ^^{
     auto \(id("get_", name))() const -> \(type) const& {
@@ -24,16 +24,16 @@ static_assert (make_getter ("x", ^^int)
 static_assert (make_getter ("x", ^^int) != make_getter ("y", ^^int));
 static_assert (make_getter ("x", ^^int) != make_getter ("x", ^^long));
 
-consteval info both (info a, info b, int n)
+consteval token_sequence both (token_sequence a, token_sequence b, int n)
 {
   // A token sequence is inserted in place; an integer is one token.
   return ^^{ \(a) \(b) int \(id("n", n)) = \(n * 2); };
 }
 static_assert (both (make_getter ("x", ^^int), ^^{ ; }, 3)
 	       == ^^{ auto get_x() const -> \(^^int) const& { return m_x; } ;
-		      int n3 = 6; });
+		      int n3 = \(6); });
 
 consteval {
-  __report_tokens (make_getter ("x", ^^int)); // { dg-message "token sequence: auto get_x \\( \\) const -> \\^\\^int const & \\{ return m_x ; \\}" }
-  __report_tokens (both (^^{ a }, ^^{ b }, 4)); // { dg-message "token sequence: a b int n4 = 8 ;" }
+  __report_tokens (make_getter ("x", ^^int)); // { dg-message "token sequence: auto get_x\\(\\) const -> \\^\\^int const& \\{ return m_x; \\}" }
+  __report_tokens (both (^^{ a }, ^^{ b }, 4)); // { dg-message "token sequence: a b int n4 = 8;" }
 }

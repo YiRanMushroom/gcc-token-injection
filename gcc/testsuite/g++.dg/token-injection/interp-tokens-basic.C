@@ -10,8 +10,8 @@ static_assert(^^{ T{\tokens(args)} } == ^^{ T{a, b, c} });
 constexpr auto none = ^^{ };
 static_assert(^^{ T{\tokens(none)} } == ^^{ T{} });
 
-// e is an arbitrary constant expression of type info, including a call.
-consteval std::meta::info wrap(std::meta::info inner) { return ^^{ ( \tokens(inner) ) }; }
+// e is an arbitrary constant expression of type token_sequence, including a call.
+consteval std::meta::token_sequence wrap(std::meta::token_sequence inner) { return ^^{ ( \tokens(inner) ) }; }
 static_assert(^^{ f \tokens(wrap(wrap(args))) } == ^^{ f ( ( a, b, c ) ) });
 
 // The spliced sequence may itself be unbalanced in ( ) and [ ].

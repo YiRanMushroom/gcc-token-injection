@@ -13,13 +13,14 @@ static_assert(^^{ \id(std::string_view("hello"), 1) } == ^^{ hello1 });
 static_assert(^^{ \id("hello", 1) } == ^^{ hello1 });
 static_assert(^^{ \id("he", "llo", 1, "x") } == ^^{ hello1x });
 
-consteval std::meta::info f() {
+consteval std::meta::token_sequence f() {
   std::string s = "hello";
   return ^^{ \id(s, s.size()) };
 }
 static_assert(f() == ^^{ hello5 });
 
 constexpr const char* p = "hello";
-constexpr auto t2 = ^^{ \id(p) };                   // { dg-error "must be a string" }
+// A pointer to the start of a string literal is a string too.
+static_assert(^^{ \id(p) } == ^^{ hello });
 constexpr auto t3 = ^^{ \id(L"hello") };            // { dg-error "ordinary and UTF-8" }
-constexpr auto t4 = ^^{ \id("a", p) };              // { dg-error "must be a string or an integer" }
+static_assert(^^{ \id("a", p) } == ^^{ ahello });

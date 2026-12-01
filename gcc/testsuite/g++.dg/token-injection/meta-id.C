@@ -1,5 +1,5 @@
 // P4380R1: std::meta::id and std::meta::str_lit make one token from
-// strings and integers.  A token is a one-token sequence for now.
+// strings and integers.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
@@ -23,9 +23,9 @@ static_assert (str_lit () == ^^{ "" });
 static_assert (str_lit ("a\"b") == ^^{ "a\"b" });
 static_assert (str_lit ("ab") != id ("ab"));
 
-consteval info params (int n)
+consteval token_sequence params (int n)
 {
-  info r = ^^{ };
+  token_sequence r = ^^{ };
   for (int i = 0; i < n; ++i)
     {
       auto p = id ("_", i);

@@ -4,10 +4,9 @@
 
 #include <meta>
 
-// Wrapper so that `+` can be used as in the paper (operator+ cannot be
-// declared on std::meta::info itself).
+// A wrapper from when a token sequence was an info and had no operator+.
 struct TS {
-  std::meta::info v;
+  std::meta::token_sequence v;
   consteval TS operator+(TS o) const { return TS{^^{ \tokens(v) \tokens(o.v) }}; }
 };
 

@@ -1,7 +1,7 @@
-// P3294R2 §4.1/§4.2 — a token sequence literal written inside another one
-// DECISION NEEDED: the paper is silent.  Assumed here: the inner `^^{ ... }`
-// is plain tokens of the outer literal (it is balanced, so that is always
-// possible), and an interpolator inside it belongs to the OUTER literal.
+// P4380R1 §3.10 — a token sequence literal written inside another one: an
+// interpolator belongs to the innermost literal around it.  The inner
+// literal is plain tokens of the outer one, its interpolators included;
+// they are parsed and evaluated when the inner literal is.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
@@ -17,8 +17,25 @@ static_assert(outer != ^^{ a b });
 static_assert(^^{ x \tokens(^^{ y z }) } == ^^{ x y z });
 static_assert(^^{ \tokens(^^{ \tokens(^^{ deep }) }) } == ^^{ deep });
 
-// Interpolator inside the inner literal: evaluated by the outer one.
-consteval std::meta::info gen(int n) {
+// Interpolator inside the inner literal: not evaluated, not even parsed,
+// by the outer one.
+consteval std::meta::token_sequence gen(int n) {
   return ^^{ auto t = ^^{ \id("v"sv, n) }; };
 }
-static_assert(gen(1) == ^^{ auto t = ^^{ v1 }; });
+static_assert(gen(1) == gen(2));
+static_assert(gen(1) != ^^{ auto t = ^^{ v1 }; });
+static_assert(gen(1).size() == 14);
+static_assert(^^{ ^^{ \(not_declared_anywhere) } }.size() == 7);
+static_assert(^^{ ^^{ \(a) } } == ^^{ ^^{ \(a) } });
+static_assert(^^{ ^^{ \(a) } } != ^^{ ^^{ \(b) } });
+
+// The interpolators of the outer literal are still its own.
+consteval std::meta::token_sequence both(int n) {
+  return ^^{ \(n) ^^{ \(n) ^^{ \(n) } } \(n) };
+}
+static_assert(both(1) != both(2));
+static_assert(both(1).size() == 16);
+
+consteval {
+  __report_tokens(both(7));   // { dg-message "token sequence: 7 \\^\\^\\{ \\\\\\(n\\) \\^\\^\\{ \\\\\\(n\\) \\} \\} 7" }
+}

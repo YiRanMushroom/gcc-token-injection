@@ -5,9 +5,7 @@
 
 #include <meta>
 
-// The paper spells this operator+; that cannot be declared for std::meta::info
-// (a non-class, non-enum type), so a named function is used.
-consteval auto cat(std::meta::info t1, std::meta::info t2) -> std::meta::info {
+consteval auto cat(std::meta::token_sequence t1, std::meta::token_sequence t2) -> std::meta::token_sequence {
   return ^^{ \tokens(t1) \tokens(t2) };
 }
 

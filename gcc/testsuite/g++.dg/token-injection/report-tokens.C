@@ -12,7 +12,7 @@ constexpr auto t2 = ^^{ a + b; };
 // TODO(diag): output format and stream are not specified by the paper; the
 // patterns assume a note at the call site containing the token spellings.
 consteval {
-  __report_tokens(^^{ \tokens(t1) \tokens(t2) });   // { dg-message "c = a \\+ b ;" }
+  __report_tokens(^^{ \tokens(t1) \tokens(t2) });   // { dg-message "c = a \\+ b;" }
 }
 
 consteval {

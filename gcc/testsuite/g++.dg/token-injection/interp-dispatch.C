@@ -4,10 +4,11 @@
 
 #include <meta>
 #include <string_view>
+using std::meta::token_sequence;
 using std::meta::info;
 
-constexpr info seq = ^^{ a , b };
-constexpr info none = ^^{ };
+constexpr token_sequence seq = ^^{ a , b };
+constexpr token_sequence none = ^^{ };
 
 // A token sequence: its tokens, in place.
 static_assert (^^{ f ( \(seq) ) } == ^^{ f ( a , b ) });
@@ -20,24 +21,23 @@ static_assert (^^{ \(^^int) } != ^^{ int });
 static_assert (^^{ \(^^int) } == ^^{ \(^^int) });
 static_assert (^^{ \(^^int) } != ^^{ \(^^long) });
 static_assert (^^{ \(^^::) } != none);
+static_assert (^^{ \(^^::) }.size () == 1);
 static_assert (^^{ \(info{}) } != none);
 
-// Anything else: one token that is the value.
-static_assert (^^{ \(42) } == ^^{ 42 });
-static_assert (^^{ \(40 + 2) } == ^^{ 42 });
-static_assert (^^{ \(42) } != ^^{ 42u });
-static_assert (^^{ \(42u) } == ^^{ 42u });
-static_assert (^^{ \('c') } == ^^{ 'c' });
-static_assert (^^{ \(1.5) } == ^^{ 1.5 });
-static_assert (^^{ \("a\"b\n") } == ^^{ "a\"b\012" });
-static_assert (^^{ \(std::string_view ("hi")) } == ^^{ "hi" });
+// Anything else: one token that is the value.  It is not a literal token.
+static_assert (^^{ \(42) } != ^^{ 42 });
+static_assert (^^{ \(42) } == ^^{ \(40 + 2) });
+static_assert (^^{ \(42) } != ^^{ \(42u) });
+static_assert (^^{ \('c') } != ^^{ 'c' });
+static_assert (^^{ \('c') } != ^^{ \(99) });
+static_assert (^^{ \(1.5) } == ^^{ \(1.5) });
+static_assert (^^{ \(1.5) } != ^^{ 1.5 });
 enum E { e0, e1 };
 static_assert (^^{ \(e1) } == ^^{ \(e1) });
-static_assert (^^{ \(e1) } != ^^{ 1 });
+static_assert (^^{ \(e1) } != ^^{ \(1) });
 static_assert (^^{ \(true) } != ^^{ true });	// a value, not the keyword
+static_assert (^^{ \(true) } != ^^{ \(1) });
 
-// The same expression, decided when it is evaluated.
-consteval info pick (bool b) { return b ? seq : ^^int; }
-consteval info wrap (bool b) { return ^^{ < \(pick (b)) > }; }
-static_assert (wrap (true) == ^^{ < a , b > });
-static_assert (wrap (false) == ^^{ < \(^^int) > });
+// Except a string, which becomes an ordinary string literal token.
+static_assert (^^{ \("a\"b\n") } == ^^{ "a\"b\n" });
+static_assert (^^{ \(std::string_view ("hi")) } == ^^{ "hi" });

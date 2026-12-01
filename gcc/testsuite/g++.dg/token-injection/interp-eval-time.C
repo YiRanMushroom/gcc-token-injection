@@ -7,15 +7,15 @@
 #include <string_view>
 using namespace std::literals;
 
-consteval std::meta::info numbered() {
-  std::meta::info r = ^^{ };
+consteval std::meta::token_sequence numbered() {
+  std::meta::token_sequence r = ^^{ };
   for (int i = 0; i < 3; ++i)          // `i` is not a constant expression here
     r = ^^{ \tokens(r) \id("v"sv, i) };
   return r;
 }
 static_assert(numbered() == ^^{ v0 v1 v2 });
 
-consteval std::meta::info twice_evaluated() {
+consteval std::meta::token_sequence twice_evaluated() {
   int n = 0;
   auto a = ^^{ \id("n"sv, n) };
   ++n;

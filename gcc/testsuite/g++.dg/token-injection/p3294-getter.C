@@ -7,7 +7,7 @@
 #include <string_view>
 using namespace std::literals;
 
-consteval std::meta::info make_getter (std::string_view name, std::meta::info type)
+consteval std::meta::token_sequence make_getter (std::string_view name, std::meta::info type)
 {
   return ^^{
     auto \id("get_"sv, name)() const -> [:\(type):] const& {
@@ -16,7 +16,7 @@ consteval std::meta::info make_getter (std::string_view name, std::meta::info ty
   };
 }
 
-consteval std::meta::info twice (std::meta::info a)
+consteval std::meta::token_sequence twice (std::meta::token_sequence a)
 {
   return ^^{ \tokens(a) \tokens(a) };
 }
@@ -28,5 +28,5 @@ static_assert (twice (^^{ a , }) == ^^{ a , a , });
 static_assert (^^{ \id("get_"sv, 1) } == ^^{ \(std::meta::id ("get_", 1)) });
 
 consteval {
-  __report_tokens (twice (make_getter ("x", ^^int))); // { dg-message "auto get_x \\( \\) const -> \\\[: \\^\\^int :\\\] const & \\{ return m_x ; \\} auto get_x" }
+  __report_tokens (twice (make_getter ("x", ^^int))); // { dg-message "auto get_x\\(\\) const -> \\\[:\\^\\^int:\\\] const& \\{ return m_x; \\} auto get_x" }
 }

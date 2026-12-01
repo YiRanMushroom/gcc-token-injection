@@ -1,5 +1,5 @@
 // P3294R2 §4.1 — the introducer is the two tokens `^^` and `{`; whitespace between them is allowed
-// DECISION NEEDED: the paper only ever writes them adjacent.
+// DECIDED (see IMPLEMENTATION_NOTES.md): the paper only ever writes them adjacent.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
