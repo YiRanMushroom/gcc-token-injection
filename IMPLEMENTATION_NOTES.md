@@ -973,3 +973,175 @@ are blessed as in M4.
   tokens. M8's operator form uses it for operands; X2 can use it to keep
   the written class body; M6 can take a template body's tokens the same
   way without a second lexing.
+
+## M8: expression macros (`macro_expr`), call form, operator form, template-ids
+
+An expression macro is an ordinary function DECLARATION (no body, return
+type `decltype(auto)`) annotated `[[=std::meta::macro_expr(^^impl)]]`.
+`f!(a, b)` and `obj.f!(a, b)` parse the arguments as expressions, run
+ordinary lookup and overload resolution only to pick a declaration (no
+argument is converted, no call is built), then evaluate
+`impl(receiver, args)` exactly like an M4/M7 macro, with the tokens as
+written, and parse the result as ONE expression in place of the call.
+Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
+
+### Where the code is
+
+- `<meta>`: `struct macro_expr { info _M_impl; consteval macro_expr(info); }`.
+- `tree.cc`: `macro_expr_annotation (fn)` (the annotation's operand, also
+  on a template pattern), `macro_expr_impl (fn)` (the reflected function);
+  the return-type check sits in `handle_annotation_attribute`.
+- `decl.cc`: "cannot have a body" (`start_preparsed_function`), "is an
+  expression macro: write 'f!(...)'" for every other use
+  (`require_deduced_type`: such a function is never deduced, so every
+  odr-use, call or address-of lands there).
+- `call.cc`: `select_function_for_call` (free functions),
+  `select_method_for_call` (members; `build_new_method_call` with a flag
+  that skips `build_over_call`), `macro_expr_op_slot` (operator form).
+- `parser.cc`: `cp_macro_name_kind`, `cp_macro_expr_select`,
+  `cp_macro_evaluate` (split out of `cp_parser_macro_call`),
+  `cp_parser_operator_macro`, `cp_macro_name_bang` (finds the `!` after a
+  name or a template-id), late parse: `cp_macro_expr_instantiate`,
+  `cp_operator_macro_instantiate`, `cp_late_parse_expression`,
+  `late_bind_template_parms`.
+- `cp-tree.def`: `MACRO_EXPR_CALL` (table index, object, arguments);
+  `pt.cc` `tsubst_expr` handles it and arms the operator slot.
+
+### Decisions (all open; the user has not confirmed any)
+
+1. **Which kind of macro is `name!(...)`: decided by name lookup alone.**
+   - `name!(...)`: lookup finds functions and at least one is annotated:
+     expression macro. Finds anything else: raw-token macro (M4). Finds
+     nothing (unqualified name): expression macro, ADL may find it.
+   - `obj.name!(...)`: unqualified lookup of `name` finds functions none
+     of which is annotated: raw-token macro with a receiver (M7).
+     Otherwise expression macro.
+   - `name<args>!(...)`, `obj.name<args>!(...)`,
+     `obj.template name<args>!(...)`: always expression macro.
+   The drafts' rule "expression macro if the arguments parse as
+   expressions" was not taken: it needs a tentative parse and makes a typo
+   in an argument silently change the meaning. Consequence: there is NO
+   fallback. If an annotated declaration is visible, arguments that are
+   not expressions, or no viable declaration, are errors even when a
+   raw-token function of the same name exists. A raw-token macro in an
+   inner scope hides an annotated declaration (ordinary hiding).
+2. **`obj.f!(...)` can resolve to a non-member annotated function that
+   takes the object as its first parameter.** Order: (a) a raw-token macro
+   `f` found by unqualified lookup wins (rule 1); (b) member functions `f`
+   of the object's class, selected as `obj.f(args)`; (c) only if the class
+   has no member functions named `f`: the free functions `f` from
+   unqualified lookup plus ADL, selected as `f(obj, args...)`. Members
+   hide free functions completely: if a member `f` exists and is not
+   viable, the free ones are not tried (like C++ member access, unlike
+   uniform call syntax proposals). For `p->f!(...)` the first argument is
+   `*p` (built with `operator->` if overloaded) while the receiver tokens
+   stay `p`; the impl asks `macro_receiver_is_arrow()`.
+3. **The selected function decides, not the name**: if overload
+   resolution picks an unannotated function, the call is an error
+   ("selects X, which is not an expression macro"). Mixed overload sets
+   are allowed.
+4. **The impl is not checked at the declaration**; a wrong impl
+   (not a function, wrong signature) is diagnosed at the first call.
+5. **Arguments are parsed once to select and their tokens are parsed
+   again inside the expansion.** Outside templates the selection parse is
+   an unevaluated operand. Inside templates it is evaluated, so that a
+   lambda captures what a type-dependent call's arguments name. Side
+   effects of the first parse on the compiler (lambda closure types,
+   instantiations) remain.
+6. **Annotation of the selected specialization.** For a function
+   template, the annotation is read from the specialization overload
+   resolution selected, i.e. with deduced and explicit template arguments
+   substituted: `[[=macro_expr(^^cast_impl<T>)]]` evaluates
+   `cast_impl<long>` for `cast_to<long>!(x)`. Nothing was needed for
+   this beyond reading `DECL_ATTRIBUTES` of the specialization: the
+   reflection branch already substitutes annotations.
+7. **Template-ids.** `cp_macro_name_bang` recognises
+   `name < ... > ! bracket` by counting brackets (`<`/`>` only outside
+   `()[]{}`; `>>` closes two). The template arguments are parsed with
+   `cp_parser_enclosed_template_argument_list`; if an earlier tentative
+   parse already made a `CPP_TEMPLATE_ID` token, its arguments are used.
+   Raw-token macros keep the simple-identifier rule.
+8. **`[: r :]` as a template argument for a template template
+   parameter** (P2996 splice-template-argument) was missing in the base
+   for function templates (`std::ranges::to<[:^^std::list:]>(v)` failed);
+   added at the top of `cp_parser_template_argument` for non-dependent
+   splices of class templates, alias templates and template template
+   parameters. This is what `\(^^C)` in `std::ranges::to<\(^^C)>(...)`
+   becomes.
+9. **Type-dependent calls** (object, an argument, an explicit template
+   argument or the name is dependent): a `MACRO_EXPR_CALL` node keeps the
+   object and the arguments (for substitution and selection) and an index
+   into `late_macro_table` (name, lookup result, receiver and argument
+   tokens, `current_template_parms`, explicit template arguments). At
+   instantiation the arguments are substituted (unevaluated), the
+   declaration is selected, the impl evaluated and the expansion parsed by
+   a fresh parser (spike branch `spike-late-parse`): the template
+   parameter names of the enclosing templates are bound to the
+   instantiation's arguments in a block scope
+   (`late_bind_template_parms`), local variables are found because the
+   instantiated function body is the current scope, and capture proxies
+   are accepted by lookup while `late_parse_depth` is set. A non-dependent
+   call inside a template is expanded when the template is parsed.
+10. **Operator form.** The annotation on an `operator` declaration; the
+    call site writes the operator, no `!`. When `build_new_op` or
+    `build_op_subscript` selects an annotated function while the parser
+    (or `tsubst_expr`) has armed `macro_expr_op_slot`, the function is
+    handed back instead of a call and the operator expression is replaced
+    by the expansion of `impl(receiver, args)` with
+    **receiver EMPTY and args = the operands' tokens joined by commas**
+    (main session's default, open): `a @ b`, `a @= b`, `a = b`: `a , b`;
+    `@a`, `a++`, `a--`: `a`; `a[i]`: `a , i`; `a[i, j]`: `a , i , j`. The
+    object of a member operator is the first operand, never the receiver.
+    Postfix `++`/`--` do not show the dummy `int`. Operand tokens are as
+    written, parentheses included, taken with `cp_pristine_tokens`; an
+    operand that itself contains an annotated operator or a macro call is
+    passed unexpanded. A **rewritten candidate** (`a != b` from an
+    annotated `operator==`, reversed operands, `<=>`) is an error, not an
+    expansion.
+11. **Operator form in templates.** For a type-dependent operator
+    expression the parser records where the operands' tokens are (four
+    token pointers per expression, in a side table keyed by the
+    expression node; no token copy) and `tsubst_expr` arms the slot for
+    such nodes; selection and expansion happen at instantiation with the
+    same late parse as 9. Partially instantiated copies of the node
+    inherit the entry.
+12. **Errors are reported by the macro throwing**
+    (`throw std::meta::exception("text", ^^fn)`): "uncaught exception of
+    type 'std::meta::exception'; 'what()': 'text'" at the throw, with
+    "in expansion of macro 'name'" notes. Nothing new was added for this.
+
+### Cost of receiver chains
+
+Each receiver-form stage gets the token text of everything left of its
+dot, and that text is parsed (and its macros expanded) again inside the
+stage's expansion; the parser has also parsed it once before reaching the
+dot. The work grows exponentially with the number of stages. Measured:
+`xs.stream!{}` + n times `.map!{ v => v + 1 }` + `.collect<std::vector>!{}`
+from macro-expr-template-id-stream.C, `-fsyntax-only`, the -O0 compiler,
+user time / peak memory:
+
+    n=0   6.9 s  154 MB   (headers and macros only)
+    n=2   9.3 s  164 MB
+    n=4  17.0 s  197 MB
+    n=6  36.0 s  336 MB
+    n=8  81.7 s  892 MB
+
+i.e. the time above the baseline is 2.4, 10, 29, 75 s: about x1.6 to x2
+per added stage.
+
+### What M6 and X2 can reuse
+
+- Late parse: `cp_late_parse_expression (seq, loc, name, parms, targs)`
+  shows the whole recipe (materialize, fresh `cp_parser` on
+  `injection_parser_frames`, `late_bind_template_parms`,
+  `late_parse_depth` for capture proxies). M6 (literals in templates,
+  consteval-block injection at class-template instantiation) needs the
+  same three pieces with a statement or member parse instead of
+  `cp_parser_expression`.
+- `late_macro_table` + a tree node carrying an index is the pattern for
+  "tokens that wait for instantiation"; `tsubst_expr`'s `MACRO_EXPR_CALL`
+  case shows the partial-instantiation rebuild.
+- X2 (`class(metafn) Name { }`): `cp_pristine_tokens` for the written
+  body, `cp_macro_evaluate` to call a function with token sequences and
+  get a sequence back, `cp_materialize_injection` + push lexer to parse
+  the result.

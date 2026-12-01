@@ -439,3 +439,93 @@ above.
 67. **`macro_receiver_is_arrow()` is not confirmed by the user.** A macro
     function called directly (`m(^^{p}, ^^{})`) from another macro's body
     sees the answer of the enclosing macro call.
+
+## M8: expression macros
+
+68. **No fallback between macro kinds.** Once lookup finds an annotated
+    declaration, `name!(...)` is an expression macro call: arguments that
+    are not expressions and "no viable declaration" are errors even if a
+    raw-token function of that name exists (IMPLEMENTATION_NOTES.md M8,
+    decision 1, open).
+69. **Expression macros only where an expression is parsed.** At the start
+    of a statement the call is parsed as an expression-statement (fine);
+    in declaration or member-declaration position (`f!(x);` at namespace
+    or class scope) a type-dependent call is a `sorry`, a non-dependent
+    one is expanded as declarations like an M4 macro.
+70. **The selection parse is real.** Arguments (and operator operands) are
+    parsed once to select and again inside the expansion: a lambda in an
+    argument creates two closure types, templates are instantiated by the
+    discarded parse, "unused" warnings can differ. Inside templates the
+    first parse is an evaluated context.
+71. **Type-dependent calls: names are looked up at instantiation only.**
+    The tokens are not parsed at definition time, so there is no
+    two-phase lookup: non-dependent names in the expansion (and in the
+    argument tokens the impl pastes) are looked up at the point of
+    instantiation, in the instantiation's scope plus the bound template
+    parameter names. Declarations that appeared after the template are
+    found.
+72. **Function parameter packs in the pasted tokens do not work** in a
+    type-dependent call: `count!(ts...)` selects correctly, but the tokens
+    `ts ...` parsed at instantiation say "'ts' was not declared" (the pack
+    has been expanded into `ts#0`, `ts#1`). Template parameter packs named
+    in the tokens are bound and work.
+73. **Not SFINAE-friendly.** An expression macro call in a
+    requires-expression, a trailing return type or a default template
+    argument is expanded with hard errors; a failing selection or
+    expansion at instantiation is an error, not a substitution failure.
+74. **A `MACRO_EXPR_CALL` copied by the compiler** (default arguments or
+    NSDMIs of templates re-parsed per instantiation are fine; trees that
+    are `copy_node`d before substitution keep working because the table
+    index is in the node). The operator form's side table is keyed by the
+    node instead: a type-dependent operator expression whose node was
+    copied before `tsubst_expr` sees it is not found, and an annotated
+    operator selected there gives the "selected by a call, by a rewritten
+    candidate, or by an operator expression for which the operator form
+    is not implemented" error. Not observed in the tests.
+75. **Operator form: what expands.** Binary operators, compound
+    assignment and `=`, prefix unary operators including `*`, `&`, `++`,
+    `--`, postfix `++`/`--`, subscript. NOT: `operator()`, `operator->`,
+    `->*` via the member-pointer path, the comma operator, operators
+    reached through fold-expressions or range-for desugaring, `new` /
+    `delete`, conversion functions, literal operators, rewritten
+    candidates (`!=` from `==`, reversed, `<=>`), and the call spelling
+    `operator+(a, b)` (also no `operator+!(a, b)`). All of these give the
+    error quoted in 74 when an annotated operator is selected.
+76. **Operator form under tentative parsing.** The expansion runs every
+    time the operator expression is parsed; a tentative parse that is
+    later abandoned has already evaluated the impl once (impls have no
+    side effects to speak of, but its diagnostics follow the tentative
+    rules of the surrounding parse). The call form uses the tentative
+    firewall and is not affected.
+77. **`macro_expr_op_slot` is a global.** It is saved and restored around
+    every armed build, but an instantiation triggered from inside an
+    armed `build_new_op` that reaches an operator expression through a
+    path that does not arm or clear the slot (comma operator, fold
+    expression) would hand its annotated operator to the outer
+    expression. Not observed.
+78. **`a < b > !(c)` is taken for a macro call with a template-id** when
+    it follows the shape `name < ... > ! bracket` (bracket counting, no
+    lookup): an error "not a macro" or a failed template argument parse
+    instead of the comparison. Write `(a < b) > !(c)`.
+79. **Template arguments on a raw-token macro** (`xs.map<int>!{...}`) are
+    sent down the expression macro path and fail there with whatever
+    that path says ("expected '(' after template-argument-list", "not an
+    expression macro"); there is no dedicated diagnostic.
+80. **Splice template arguments** (`to<[:r:]>` with r a class template):
+    added only for non-dependent splices; a dependent `[:r:]` naming a
+    template in a template argument list is still parsed as an
+    expression.
+81. **Receiver chains cost exponential compile time.** `x.a!{}.b!{}.c!{}`: the receiver
+    of each stage is the token text of the whole prefix; the parser parses
+    the prefix (expanding its stages), then the stage's expansion contains
+    that text again and it is parsed again. 8 stages of `.map!{...}` take
+    82 s and 0.9 GB against 6.9 s for none (table in
+    IMPLEMENTATION_NOTES.md M8). A fix would pass the
+    already-parsed receiver into the expansion as one pre-parsed token
+    (`CPP_PREPARSED_EXPR`) whenever the impl pastes the receiver whole;
+    not done because the impl is free to take the receiver apart.
+82. **Comment drift in `parser.cc`**: the block comment in front of
+    `cp_parser_macro_call` now stands in front of the M8 helpers inserted
+    before the function.
+83. **`obj.template name!(...)` on a raw-token macro** is accepted (the
+    keyword is skipped) since the template-id work; M7 rejected it.
