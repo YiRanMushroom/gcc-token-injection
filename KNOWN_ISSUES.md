@@ -14,7 +14,9 @@ was found and a way to reproduce it. All commands assume
    as rooted as any other constexpr result. No collection point is known
    inside those functions.
    Check: run the tests in `g++.dg/token-injection` with
-   `--param ggc-min-expand=0 --param ggc-min-heapsize=0`.
+   `--param ggc-min-expand=0 --param ggc-min-heapsize=0`. One such pass at
+   the end of M1 over all 44 tests gave no internal compiler error (it only
+   looked for ICEs, not at the other diagnostics). That is not a review.
 
 2. **`#pragma` inside a literal** is copied as pragma tokens and is neither
    rejected nor printable.
