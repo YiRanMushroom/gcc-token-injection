@@ -4524,11 +4524,15 @@ maybe_print_injection_context (diagnostics::text_sink &text_output)
 {
   int it = -2;
   location_t loc;
-  while (next_token_injection_site (&it, &loc))
+  tree macro;
+  while (next_token_injection_site (&it, &loc, &macro))
     {
       pretty_printer *const pp = text_output.get_printer ();
       auto_context_line sentinel (text_output, loc);
-      pp_verbatim (pp, G_("in token sequence injected here"));
+      if (macro)
+	pp_verbatim (pp, G_("in expansion of macro %qE"), macro);
+      else
+	pp_verbatim (pp, G_("in token sequence injected here"));
       pp_newline (pp);
     }
 }

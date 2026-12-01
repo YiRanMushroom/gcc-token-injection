@@ -3040,6 +3040,58 @@ cxx_eval_queue_injection (const constexpr_ctx *ctx, tree t, bool ns_p,
   return void_node;
 }
 
+/* Evaluate the call T to __builtin_immediate_injection (seq): parse the
+   token sequence now, where the consteval block being evaluated is.  */
+
+static tree
+cxx_eval_immediate_injection (const constexpr_ctx *ctx, tree t,
+			      bool *non_constant_p, bool *overflow_p,
+			      tree *jump_target)
+{
+  location_t loc = EXPR_LOCATION (t);
+  if (!call_stack.is_empty ())
+    if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
+      if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), "immediate_injection"))
+	loc = EXPR_LOCATION (call_stack.last ());
+  tree arg = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, 0),
+					   vc_prvalue, non_constant_p,
+					   overflow_p, jump_target);
+  if (*jump_target)
+    return NULL_TREE;
+  if (*non_constant_p)
+    return t;
+  if (ctx->manifestly_const_eval == mce_unknown)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  tree seq = token_seq_of_value (arg);
+  if (!seq)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "argument of %<immediate_injection%> is not a token "
+		  "sequence");
+      *non_constant_p = true;
+      return t;
+    }
+  if (!ctx->global->consteval_block)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "%<immediate_injection%> not evaluated from "
+		  "%<consteval%> block");
+      *non_constant_p = true;
+      return t;
+    }
+  ctx->global->state_dependent = true;
+  if (!cp_immediate_injection (ctx->global->consteval_block, seq, loc))
+    {
+      sorry_at (loc, "%<immediate_injection%> during template instantiation");
+      *non_constant_p = true;
+      return t;
+    }
+  return void_node;
+}
+
 /* Attempt to evaluate T which represents a call to a builtin function.
    We assume here that all builtin functions evaluate to scalar types
    represented by _CST nodes.  */
@@ -3125,11 +3177,38 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
 					 non_constant_p, overflow_p,
 					 jump_target);
 
+      case CP_BUILT_IN_IMMEDIATE_INJECTION:
+	return cxx_eval_immediate_injection (ctx, t, non_constant_p,
+					     overflow_p, jump_target);
+
+      case CP_BUILT_IN_MACRO_CONTEXT:
+	{
+	  if (ctx->manifestly_const_eval == mce_unknown)
+	    {
+	      *non_constant_p = true;
+	      return t;
+	    }
+	  /* The answer depends on where the macro call is.  */
+	  ctx->global->state_dependent = true;
+	  location_t loc = cx_user_call_location (EXPR_LOCATION (t));
+	  tree r = cp_macro_expansion_context (loc);
+	  if (!r)
+	    {
+	      if (!ctx->quiet)
+		error_at (loc, "%<macro_expansion_context%> called outside "
+			  "of a macro expansion");
+	      *non_constant_p = true;
+	      return t;
+	    }
+	  return r;
+	}
+
       case CP_BUILT_IN_TOKEN_ID:
       case CP_BUILT_IN_TOKEN_STR_LIT:
       case CP_BUILT_IN_TOKEN_CONCAT:
       case CP_BUILT_IN_TOKEN_SEQ:
       case CP_BUILT_IN_TOKEN_QUERY:
+      case CP_BUILT_IN_TOKEN_SOURCE_TEXT:
       case CP_BUILT_IN_TOKEN_STRINGIZE:
 	return cxx_eval_token_builtin (ctx, t, DECL_FE_FUNCTION_CODE (fun),
 				       non_constant_p, overflow_p,

@@ -5960,6 +5960,30 @@ cxx_init_decl_processing (void)
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+
+      /* M4, M5: consteval void __builtin_immediate_injection (info seq);
+	 consteval info __builtin_macro_expansion_context ();
+	 consteval const char *__builtin_token_source_text (info seq);  */
+      ftype = build_function_type_list (void_type_node, meta_info_type_node,
+					NULL_TREE);
+      fn = add_builtin_function ("__builtin_immediate_injection", ftype,
+				 CP_BUILT_IN_IMMEDIATE_INJECTION,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      ftype = build_function_type_list (meta_info_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_macro_expansion_context", ftype,
+				 CP_BUILT_IN_MACRO_CONTEXT,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      ftype = build_function_type_list (const_string_type_node,
+					meta_info_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_token_source_text", ftype,
+				 CP_BUILT_IN_TOKEN_SOURCE_TEXT,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
     }
 
   make_fname_decl = cp_make_fname_decl;

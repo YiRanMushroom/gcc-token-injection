@@ -1083,6 +1083,51 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     consteval void
     queue_injection(info __ns, token_sequence __seq)
     { __builtin_queue_injection_ns(__ns, __seq._M_info()); }
+
+    /// Parse a token sequence now, in the context of the consteval block
+    /// being evaluated (project extension).
+    consteval void
+    immediate_injection(token_sequence __seq)
+    { __builtin_immediate_injection(__seq._M_info()); }
+
+    struct split_options
+    {
+      /// Also treat < and > as brackets.
+      bool angle_brackets = false;
+    };
+
+    /// The pieces of a sequence between its top-level commas.
+    consteval vector<token_sequence>
+    split_commas(token_sequence __s, split_options __o = {})
+    {
+      vector<token_sequence> __r;
+      size_t __n = __s.size();
+      if (__n == 0)
+	return __r;
+      for (size_t __pos = 0;; ++__pos)
+	{
+	  token_sequence __p(__token_tag(),
+			     __builtin_token_seq(6, __s._M_info(), __pos,
+						 int(__o.angle_brackets)));
+	  __pos += __p.size();
+	  __r.push_back(__p);
+	  if (__pos >= __n)
+	    break;
+	}
+      return __r;
+    }
+
+    /// The source text of a sequence if it is one piece of source text,
+    /// otherwise stringize(__s).
+    consteval string_view
+    source_text_of(token_sequence __s)
+    { return string_view(__builtin_token_source_text(__s._M_info())); }
+
+    /// The function, class or namespace that the macro call being
+    /// evaluated is written in.
+    consteval info
+    macro_expansion_context()
+    { return __builtin_macro_expansion_context(); }
   } // namespace meta
 
   // P2758 is not in this library; this is what P4380R1 prints and reports

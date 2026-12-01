@@ -153,6 +153,8 @@ struct GTY(()) injected_buffer {
   /* The index of the buffer that was being parsed when this one was
      made, or -1.  */
   int parent;
+  /* For the expansion of a macro call name!(...), the name.  */
+  tree macro;
 };
 
 struct cp_token_ident

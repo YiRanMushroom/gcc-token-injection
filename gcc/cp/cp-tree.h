@@ -7298,6 +7298,9 @@ enum cp_built_in_function {
   CP_BUILT_IN_TOKEN_STRINGIZE,
   CP_BUILT_IN_QUEUE_INJECTION,
   CP_BUILT_IN_QUEUE_INJECTION_NS,
+  CP_BUILT_IN_IMMEDIATE_INJECTION,
+  CP_BUILT_IN_MACRO_CONTEXT,
+  CP_BUILT_IN_TOKEN_SOURCE_TEXT,
   CP_BUILT_IN_CURRENT_EXCEPTION,
   CP_BUILT_IN_UNCAUGHT_EXCEPTIONS,
   CP_BUILT_IN_IS_WITHIN_LIFETIME,
@@ -9625,7 +9628,9 @@ class cxx_pretty_printer;
 extern void print_token_seq (cxx_pretty_printer *, tree);
 /* M3: queued injection.  In constexpr.cc and parser.cc.  */
 extern tree cxx_take_pending_injections (void);
-extern bool next_token_injection_site (int *, location_t *);
+extern bool next_token_injection_site (int *, location_t *, tree *);
+extern bool cp_immediate_injection (tree, tree, location_t);
+extern tree cp_macro_expansion_context (location_t);
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);
 extern const char *token_seq_to_string (tree);

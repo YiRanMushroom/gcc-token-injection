@@ -1281,6 +1281,10 @@ c_common_post_options (const char **pfilename)
   if (flag_immediate_escalation && cxx_dialect < cxx20)
     flag_immediate_escalation = 0;
 
+  /* -fproc-macro (name!(...)) is built on token injection.  */
+  if (flag_proc_macro)
+    flag_token_injection = 1;
+
   /* -ftoken-injection (P3294) is built on reflection.  */
   if (flag_token_injection)
     flag_reflection = 1;
