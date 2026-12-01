@@ -1072,6 +1072,17 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       operator token_sequence() const
       { return _M_seq; }
     };
+
+    /// Queue a token sequence for injection after the enclosing consteval
+    /// block, in the context of that block.
+    consteval void
+    queue_injection(token_sequence __seq)
+    { __builtin_queue_injection(__seq._M_info()); }
+
+    /// Likewise, at namespace scope of the namespace __ns.
+    consteval void
+    queue_injection(info __ns, token_sequence __seq)
+    { __builtin_queue_injection_ns(__ns, __seq._M_info()); }
   } // namespace meta
 
   // P2758 is not in this library; this is what P4380R1 prints and reports

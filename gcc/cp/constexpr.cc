@@ -1233,6 +1233,10 @@ public:
      be also dependent on some state (pending uncaught or caught exceptions)
      not tracked in the constexpr call caching.  */
   bool state_dependent;
+  /* Token sequences queued by queue_injection during this evaluation, most
+     recent first: a TREE_LIST whose values are COMPOUND_EXPRs (target
+     namespace or NULL_TREE, TOKEN_SEQ) located at the call.  */
+  tree injection_queue = NULL_TREE;
 
   /* Constructor.  */
   constexpr_global_ctx ()
@@ -2948,6 +2952,94 @@ cxx_eval_report_tokens (const constexpr_ctx *ctx, tree t,
   return void_node;
 }
 
+/* The queue of the consteval block whose evaluation has just ended
+   successfully, in the order of the calls, until the parser takes it.  */
+
+static GTY(()) tree pending_injections;
+
+/* Return the token sequences queued by the consteval block evaluated
+   last and forget them.  */
+
+tree
+cxx_take_pending_injections (void)
+{
+  tree q = pending_injections;
+  pending_injections = NULL_TREE;
+  return q;
+}
+
+/* Evaluate the call T to __builtin_queue_injection (seq) or, if NS_P,
+   __builtin_queue_injection_ns (ns, seq): remember the token sequence
+   until the evaluation of the enclosing consteval block ends.  */
+
+static tree
+cxx_eval_queue_injection (const constexpr_ctx *ctx, tree t, bool ns_p,
+			  bool *non_constant_p, bool *overflow_p,
+			  tree *jump_target)
+{
+  location_t loc = EXPR_LOCATION (t);
+  /* Called through a wrapper named queue_injection, as the ones in
+     <meta>: the site is the call of the wrapper.  */
+  if (!call_stack.is_empty ())
+    if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
+      if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), "queue_injection"))
+	loc = EXPR_LOCATION (call_stack.last ());
+  tree args[2] = { NULL_TREE, NULL_TREE };
+  for (int i = 0; i < call_expr_nargs (t); ++i)
+    {
+      args[i] = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, i),
+					      vc_prvalue, non_constant_p,
+					      overflow_p, jump_target);
+      if (*jump_target)
+	return NULL_TREE;
+      if (*non_constant_p)
+	return t;
+    }
+  if (ctx->manifestly_const_eval == mce_unknown)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  tree ns = ns_p ? args[0] : NULL_TREE;
+  tree seq = token_seq_of_value (args[ns_p]);
+  bool ok = false;
+  if (!seq)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "argument of %<queue_injection%> is not a token "
+		  "sequence");
+    }
+  else if (ns_p
+	   && (!REFLECT_EXPR_P (ns)
+	       || TREE_CODE (REFLECT_EXPR_HANDLE (ns)) != NAMESPACE_DECL))
+    {
+      if (!ctx->quiet)
+	error_at (loc, "first argument of %<queue_injection%> does not "
+		  "represent a namespace");
+    }
+  else if (!ctx->global->consteval_block)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "%<queue_injection%> not evaluated from "
+		  "%<consteval%> block");
+    }
+  else
+    ok = true;
+  if (!ok)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  /* The call has an effect each time, do not cache the caller.  */
+  ctx->global->state_dependent = true;
+  if (ns)
+    ns = ORIGINAL_NAMESPACE (REFLECT_EXPR_HANDLE (ns));
+  tree e = build_min_nt_loc (loc, COMPOUND_EXPR, ns, seq);
+  ctx->global->injection_queue
+    = tree_cons (NULL_TREE, e, ctx->global->injection_queue);
+  return void_node;
+}
+
 /* Attempt to evaluate T which represents a call to a builtin function.
    We assume here that all builtin functions evaluate to scalar types
    represented by _CST nodes.  */
@@ -3024,6 +3116,14 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
       case CP_BUILT_IN_REPORT_TOKENS:
 	return cxx_eval_report_tokens (ctx, t, non_constant_p, overflow_p,
 				       jump_target);
+
+      case CP_BUILT_IN_QUEUE_INJECTION:
+      case CP_BUILT_IN_QUEUE_INJECTION_NS:
+	return cxx_eval_queue_injection (ctx, t,
+					 DECL_FE_FUNCTION_CODE (fun)
+					 == CP_BUILT_IN_QUEUE_INJECTION_NS,
+					 non_constant_p, overflow_p,
+					 jump_target);
 
       case CP_BUILT_IN_TOKEN_ID:
       case CP_BUILT_IN_TOKEN_STR_LIT:
@@ -12036,6 +12136,11 @@ cxx_eval_outermost_constant_expr (tree t, bool allow_non_constant,
       else
 	return r;
     }
+
+  /* Hand the token sequences queued by a consteval block over to the
+     parser; they are dropped if the evaluation failed.  */
+  if (global_ctx.injection_queue && !non_constant_p)
+    pending_injections = nreverse (global_ctx.injection_queue);
 
   /* Unshare the result.  */
   bool should_unshare = true;

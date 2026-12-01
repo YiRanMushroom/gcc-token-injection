@@ -144,6 +144,17 @@ struct GTY(()) cp_token_cache {
 
 typedef cp_token_cache *cp_token_cache_ptr;
 
+/* M3: a buffer of tokens made for one injection of a token sequence.  */
+struct GTY(()) injected_buffer {
+  /* The tokens, ending with a CPP_EOF.  */
+  vec<cp_token, va_gc> *tokens;
+  /* Where the injection was queued.  */
+  location_t site;
+  /* The index of the buffer that was being parsed when this one was
+     made, or -1.  */
+  int parent;
+};
+
 struct cp_token_ident
 {
   unsigned int ident_len;
@@ -241,6 +252,13 @@ struct GTY(()) omp_begin_declare_variant_map_entry {
 };
 
 /* The cp_parser structure represents the C++ parser.  */
+
+struct cp_parser;
+/* M3: GC root chain for the parsers made for namespace injections.  */
+struct GTY(()) injection_parser_frame {
+  struct cp_parser *parser;
+  struct injection_parser_frame *prev;
+};
 
 struct GTY(()) cp_parser {
   /* The lexer from which we are obtaining tokens.  */

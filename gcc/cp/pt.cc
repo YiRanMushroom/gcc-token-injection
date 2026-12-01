@@ -20502,6 +20502,11 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
                               STATIC_ASSERT_SOURCE_LOCATION (t),
 			      /*member_p=*/false, /*show_expr_p=*/true,
 			      CONSTEVAL_BLOCK_P (t));
+	/* M3: injection from a consteval block in a template is M6.  */
+	if (CONSTEVAL_BLOCK_P (t) && cxx_take_pending_injections ())
+	  sorry_at (STATIC_ASSERT_SOURCE_LOCATION (t),
+		    "token injection from a %<consteval%> block in a "
+		    "template");
       }
       break;
 

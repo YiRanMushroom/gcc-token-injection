@@ -4903,6 +4903,361 @@ cp_parser_new (cp_lexer *lexer)
   return parser;
 }
 
+/* M3: queued injection of token sequences (P4380R1 queue_injection).
+
+   When the evaluation of a consteval block ends, each token sequence it
+   queued is copied into a buffer of its own and parsed by a nested run of
+   the loop for the block's context (member-specification, declaration-seq
+   or statement-seq) over a pushed lexer.  */
+
+/* Every buffer of injected tokens.  They are never freed: member function
+   bodies, default arguments and so on keep pointers into them until the
+   outermost class is complete.  */
+static GTY(()) vec<injected_buffer, va_gc> *injected_buffers;
+
+/* The injections being parsed: a lexer reading from an injected buffer
+   and the index of that buffer in INJECTED_BUFFERS.  */
+struct injection_frame
+{
+  cp_lexer *lexer;
+  int buffer;
+};
+static vec<injection_frame> injection_frames;
+
+/* The parsers made for injections into a namespace.  */
+static GTY(()) injection_parser_frame *injection_parser_frames;
+
+/* The queues being drained, innermost first; only a GC root.  */
+static GTY(()) tree draining_injections;
+
+/* For diagnostics: iterate over the sites of the injections being parsed,
+   innermost first.  Start with *IT == -2.  */
+
+bool
+next_token_injection_site (int *it, location_t *loc)
+{
+  int i = *it;
+  if (i == -2)
+    i = injection_frames.is_empty () ? -1 : injection_frames.last ().buffer;
+  if (i < 0)
+    return false;
+  *loc = (*injected_buffers)[i].site;
+  *it = (*injected_buffers)[i].parent;
+  return true;
+}
+
+/* If LEXER reads from a buffer of injected tokens, make that injection
+   the innermost one for diagnostics.  This also covers the late parsing
+   of injected member function bodies.  */
+
+static void
+cp_lexer_note_injection (cp_lexer *lexer)
+{
+  for (unsigned i = vec_safe_length (injected_buffers); i-- > 0;)
+    {
+      vec<cp_token, va_gc> *buf = (*injected_buffers)[i].tokens;
+      if (lexer->next_token >= buf->address ()
+	  && lexer->next_token < buf->address () + buf->length ())
+	{
+	  injection_frames.safe_push ({ lexer, (int) i });
+	  return;
+	}
+    }
+}
+
+/* Undo cp_lexer_note_injection before LEXER goes away.  */
+
+static void
+cp_lexer_forget_injection (cp_lexer *lexer)
+{
+  if (!injection_frames.is_empty ()
+      && injection_frames.last ().lexer == lexer)
+    injection_frames.pop ();
+}
+
+/* Return true if the tokens of SRC from index I on, the first of which
+   is a '<', are a balanced < ... > followed by '::'.  */
+
+static bool
+injection_template_args_then_scope_p (vec<cp_token, va_gc> *src, unsigned i)
+{
+  int angle = 0, other = 0;
+  for (; i < src->length (); ++i)
+    switch ((*src)[i].type)
+      {
+      case CPP_OPEN_PAREN:
+      case CPP_OPEN_SQUARE:
+      case CPP_OPEN_BRACE:
+      case CPP_OPEN_SPLICE:
+	++other;
+	break;
+      case CPP_CLOSE_PAREN:
+      case CPP_CLOSE_SQUARE:
+      case CPP_CLOSE_BRACE:
+      case CPP_CLOSE_SPLICE:
+	if (--other < 0)
+	  return false;
+	break;
+      case CPP_LESS:
+	if (!other)
+	  ++angle;
+	break;
+      case CPP_GREATER:
+      case CPP_RSHIFT:
+	if (!other)
+	  {
+	    angle -= (*src)[i].type == CPP_RSHIFT ? 2 : 1;
+	    if (angle <= 0)
+	      return (angle == 0
+		      && i + 1 < src->length ()
+		      && (*src)[i + 1].type == CPP_SCOPE);
+	  }
+	break;
+      case CPP_SEMICOLON:
+	if (!other)
+	  return false;
+	break;
+      default:
+	break;
+      }
+  return false;
+}
+
+/* Return a fresh copy of the tokens of the TOKEN_SEQ SEQ for an injection
+   queued at SITE, as a range that a lexer can be made from.  CLASS_SCOPE_P
+   is true if the tokens will be parsed as members of current_class_type.
+
+   This is where an artificial token carrying a reflection gets its
+   meaning "the entity itself", by being rewritten into tokens the parser
+   knows:
+     the class being defined, in it	its name (so that it can also name
+					a constructor or destructor)
+     another type			one CPP_DECLTYPE token; a class-key,
+					enum or typename before it is dropped
+     a function template		template [: r :]
+     a template before < ... > ::	template [: r :]
+     a class or alias template before <	typename [: r :]
+     another template before <		template [: r :]
+     anything else			[: r :]
+   No keyword is added after a typename written in the sequence.
+   In [: \(r) :] and ^^ \(r) the token stays the reflection.  */
+
+static cp_token_cache *
+cp_materialize_injection (tree seq, location_t site, bool class_scope_p)
+{
+  vec<cp_token, va_gc> *src = TOKEN_SEQ_TOKENS (seq);
+  unsigned n = vec_safe_length (src);
+  vec<cp_token, va_gc> *buf = NULL;
+  vec_alloc (buf, n + 9);
+  for (unsigned i = 0; i < n; ++i)
+    {
+      const cp_token &tok = (*src)[i];
+      /* A placeholder for an interpolator does not survive the evaluation
+	 of its literal.  (The backslash of a nested literal's interpolator
+	 has no value and is parsed with that literal.)  */
+      gcc_assert (!(tok.type == CPP_OTHER && tok.u.value == void_node));
+      if (tok.type != CPP_PREPARSED_EXPR || !REFLECT_EXPR_P (tok.u.value))
+	{
+	  vec_safe_push (buf, tok);
+	  continue;
+	}
+
+      tree r = tok.u.value;
+      tree h = REFLECT_EXPR_HANDLE (r);
+      cpp_ttype prev = i > 0 ? (*src)[i - 1].type : CPP_EOF;
+      cpp_ttype next = i + 1 < n ? (*src)[i + 1].type : CPP_EOF;
+      if (prev == CPP_OPEN_SPLICE && next == CPP_CLOSE_SPLICE)
+	{
+	  /* [: \(r) :]  */
+	  vec_safe_push (buf, tok);
+	  continue;
+	}
+      if (prev == CPP_REFLECT_OP)
+	{
+	  /* ^^ \(r) is r.  */
+	  buf->pop ();
+	  vec_safe_push (buf, tok);
+	  continue;
+	}
+      if (REFLECT_EXPR_KIND (r) == REFLECT_UNDEF
+	  && TYPE_P (h)
+	  && h != unknown_type_node)
+	{
+	  cp_token nt = tok;
+	  if (class_scope_p
+	      && h == current_class_type
+	      && !TYPE_UNNAMED_P (h))
+	    {
+	      nt.type = CPP_NAME;
+	      nt.u.value = TYPE_IDENTIFIER (h);
+	      vec_safe_push (buf, nt);
+	      continue;
+	    }
+	  /* struct \(T), enum \(T), typename \(T): the type is known.  */
+	  if (prev == CPP_KEYWORD)
+	    {
+	      enum rid k = (*src)[i - 1].keyword;
+	      if (((k == RID_CLASS || k == RID_STRUCT || k == RID_UNION
+		    || k == RID_ENUM)
+		   && !(i > 1
+			&& (*src)[i - 2].type == CPP_KEYWORD
+			&& (*src)[i - 2].keyword == RID_USING))
+		  || (k == RID_TYPENAME && next != CPP_SCOPE))
+		buf->pop ();
+	    }
+	  nt.type = CPP_DECLTYPE;
+	  nt.tree_check_p = true;
+	  nt.u.tree_check_value = ggc_cleared_alloc<struct tree_check> ();
+	  nt.u.tree_check_value->value = h;
+	  vec_safe_push (buf, nt);
+	  continue;
+	}
+
+      cp_token kw = tok;
+      kw.type = CPP_KEYWORD;
+      kw.keyword = RID_MAX;
+      if (i > 0
+	  && (*src)[i - 1].type == CPP_KEYWORD
+	  && (*src)[i - 1].keyword == RID_TYPENAME)
+	/* The sequence says typename already.  */;
+      else if ((TREE_CODE (h) == OVERLOAD || TREE_CODE (h) == TEMPLATE_DECL)
+	       && DECL_FUNCTION_TEMPLATE_P (OVL_FIRST (h)))
+	/* A function template needs template with or without template
+	   arguments.  */
+	kw.keyword = RID_TEMPLATE;
+      else if (next == CPP_LESS && TREE_CODE (h) == TEMPLATE_DECL)
+	{
+	  if (injection_template_args_then_scope_p (src, i + 1))
+	    kw.keyword = RID_TEMPLATE;
+	  else if (DECL_CLASS_TEMPLATE_P (h)
+		   || DECL_ALIAS_TEMPLATE_P (h)
+		   || DECL_TEMPLATE_TEMPLATE_PARM_P (h))
+	    kw.keyword = RID_TYPENAME;
+	  else
+	    kw.keyword = RID_TEMPLATE;
+	}
+      if (kw.keyword != RID_MAX)
+	{
+	  kw.u.value = ridpointers[kw.keyword];
+	  vec_safe_push (buf, kw);
+	}
+      cp_token punct = tok;
+      punct.u.value = NULL_TREE;
+      punct.type = CPP_OPEN_SPLICE;
+      vec_safe_push (buf, punct);
+      vec_safe_push (buf, tok);
+      punct.type = CPP_CLOSE_SPLICE;
+      vec_safe_push (buf, punct);
+    }
+
+  cp_token eof;
+  memset (&eof, 0, sizeof eof);
+  eof.type = CPP_EOF;
+  eof.keyword = RID_MAX;
+  eof.location = buf->last ().location;
+  vec_safe_push (buf, eof);
+
+  injected_buffer b
+    = { buf, site,
+	injection_frames.is_empty () ? -1 : injection_frames.last ().buffer };
+  vec_safe_push (injected_buffers, b);
+  return cp_token_cache_new (buf->address (),
+			     buf->address () + buf->length () - 1);
+}
+
+/* The injected tokens must have been used up.  */
+
+static void
+cp_parser_require_end_of_injection (cp_parser *parser)
+{
+  if (!cp_lexer_next_token_is (parser->lexer, CPP_EOF))
+    error_at (cp_lexer_peek_token (parser->lexer)->location,
+	      "unexpected token in injected token sequence");
+}
+
+static void cp_parser_push_lexer_for_tokens (cp_parser *, cp_token_cache *);
+static void cp_parser_pop_lexer (cp_parser *);
+
+/* Parse the injected tokens in CACHE as declarations at namespace scope
+   of NS, whatever the current scope is, with a parser of their own.  */
+
+static void
+cp_inject_into_namespace (tree ns, cp_token_cache *cache)
+{
+  location_t saved_loc = input_location;
+  /* No garbage collection under the parser that is waiting for us.  */
+  ++function_depth;
+  push_nested_namespace (ns);
+
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
+  cp_lexer_note_injection (lexer);
+  cp_parser *p = cp_parser_new (lexer);
+  injection_parser_frame *f = ggc_alloc<injection_parser_frame> ();
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+
+  cp_lexer_set_source_position_from_token (lexer->next_token);
+  cp_parser_declaration_seq_opt (p);
+  cp_parser_require_end_of_injection (p);
+
+  pop_unparsed_function_queues (p);
+  cp_lexer_forget_injection (lexer);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+
+  pop_nested_namespace (ns);
+  --function_depth;
+  input_location = saved_loc;
+}
+
+/* Parse the token sequences in QUEUE, which the consteval block that has
+   just been evaluated queued, as if they followed the block.  MEMBER_P is
+   true if the block is a member-declaration.  */
+
+static void
+cp_parser_drain_injections (cp_parser *parser, tree queue, bool member_p)
+{
+  draining_injections = tree_cons (NULL_TREE, queue, draining_injections);
+  for (tree q = queue; q; q = TREE_CHAIN (q))
+    {
+      tree e = TREE_VALUE (q);
+      tree ns = TREE_OPERAND (e, 0);
+      tree seq = TREE_OPERAND (e, 1);
+      if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
+	continue;
+      cp_token_cache *cache
+	= cp_materialize_injection (seq, EXPR_LOCATION (e), !ns && member_p);
+      if (ns)
+	{
+	  cp_inject_into_namespace (ns, cache);
+	  continue;
+	}
+
+      /* A block-scope consteval block is reached inside the tentative
+	 parse of a declaration-statement.  */
+      if (cp_parser_parsing_tentatively (parser))
+	cp_parser_commit_to_tentative_parse (parser);
+      cp_parser_push_lexer_for_tokens (parser, cache);
+      if (member_p)
+	cp_parser_member_specification_opt (parser);
+      else if (at_function_scope_p ())
+	cp_parser_statement_seq_opt (parser, NULL_TREE);
+      else
+	{
+	  /* No garbage collection under the consteval block: the callers
+	     of cp_parser_consteval_block still hold trees.  */
+	  ++function_depth;
+	  cp_parser_declaration_seq_opt (parser);
+	  --function_depth;
+	}
+      cp_parser_require_end_of_injection (parser);
+      cp_parser_pop_lexer (parser);
+    }
+  draining_injections = TREE_CHAIN (draining_injections);
+}
+
 /* Create a cp_lexer structure which will emit the tokens in CACHE
    and push it onto the parser's lexer stack.  This is used for delayed
    parsing of in-class method bodies and default arguments, and should
@@ -4913,6 +5268,8 @@ cp_parser_push_lexer_for_tokens (cp_parser *parser, cp_token_cache *cache)
   cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
   lexer->next = parser->lexer;
   parser->lexer = lexer;
+  if (injected_buffers)
+    cp_lexer_note_injection (lexer);
 
   /* Move the current source position to that of the first token in the
      new lexer.  */
@@ -4926,6 +5283,7 @@ cp_parser_pop_lexer (cp_parser *parser)
 {
   cp_lexer *lexer = parser->lexer;
   parser->lexer = lexer->next;
+  cp_lexer_forget_injection (lexer);
   cp_lexer_destroy (lexer);
 
   /* Put the current source position back where it was before this
@@ -19144,6 +19502,9 @@ cp_parser_consteval_block (cp_parser *parser, bool member_p)
 				    tf_warning_or_error);
       finish_static_assert (call, build_empty_string (), loc, member_p,
 			    /*show_expr_p=*/false, /*consteval_block_p=*/true);
+      /* M3: parse what the block queued with queue_injection.  */
+      if (tree queue = cxx_take_pending_injections ())
+	cp_parser_drain_injections (parser, queue, member_p);
     }
 }
 

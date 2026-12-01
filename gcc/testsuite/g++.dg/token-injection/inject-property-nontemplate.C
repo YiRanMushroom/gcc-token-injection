@@ -1,0 +1,50 @@
+// P4380R1 §2 — the property example: member, getter and setter queued separately (example from P3294R2 §4.7)
+// M3 interim: token sequences have type std::meta::info and are joined with
+// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
+// tokenize, stringize) is merged.
+// { dg-do run { target c++26 } }
+// { dg-additional-options "-freflection -ftoken-injection" }
+
+#include <meta>
+#include <string>
+#include <string_view>
+#include <type_traits>
+
+consteval auto property(std::meta::info type, std::string_view name) -> void {
+  auto member = std::meta::id("m_", name);
+
+  queue_injection(^^{ \(type) \(member); });
+
+  queue_injection(^^{
+    auto \(std::meta::id("get_", name))() -> \(type) const& {
+      return \(member);
+    }
+  });
+
+  queue_injection(^^{
+    auto \(std::meta::id("set_", name))(\(type) const& x) -> void {
+      \(member) = x;
+    }
+  });
+}
+
+struct Book {
+  consteval {
+    property(^^std::string, "title");
+    property(^^std::string, "author");
+  }
+};
+
+static_assert(std::is_same_v<decltype(Book::m_title), std::string>);
+static_assert(std::is_same_v<decltype(&Book::get_author), std::string const& (Book::*)()>);
+static_assert(std::is_same_v<decltype(&Book::set_title), void (Book::*)(std::string const&)>);
+static_assert(nonstatic_data_members_of(^^Book, std::meta::access_context::unchecked()).size() == 2);
+
+int main() {
+  Book b;
+  b.set_title("Elements");
+  b.set_author("Euclid");
+  if (b.get_title() != "Elements") __builtin_abort();
+  if (b.get_author() != "Euclid") __builtin_abort();
+  if (b.m_author != "Euclid") __builtin_abort();
+}

@@ -5943,6 +5943,23 @@ cxx_init_decl_processing (void)
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+
+      /* M3: consteval void __builtin_queue_injection (info seq);
+	 consteval void __builtin_queue_injection_ns (info ns, info seq);  */
+      ftype = build_function_type_list (void_type_node, meta_info_type_node,
+					NULL_TREE);
+      fn = add_builtin_function ("__builtin_queue_injection", ftype,
+				 CP_BUILT_IN_QUEUE_INJECTION,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      ftype = build_function_type_list (void_type_node, meta_info_type_node,
+					meta_info_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_queue_injection_ns", ftype,
+				 CP_BUILT_IN_QUEUE_INJECTION_NS,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
     }
 
   make_fname_decl = cp_make_fname_decl;
