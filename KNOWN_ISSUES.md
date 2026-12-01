@@ -76,3 +76,83 @@ was found and a way to reproduce it. All commands assume
     attempt**, interpolator operands included. Harmless today (nothing in
     the lexer buffer is modified by the capture), but each attempt
     allocates a token vector.
+
+Status of the M1 entries after M2: 5, 7 and 8 are fixed (a literal with a
+non-constant interpolator is now a call to a consteval function and is
+diagnosed; diagnostics are at the user's call; the wording is "a value of
+type 'P' cannot become a token"). 3 still holds with a different message
+("expected '(' after '\\' in a token sequence"). 12 is no longer harmless
+by construction, see 19.
+
+## M2
+
+13. **`tokenize` expands macros and its lexing errors are hard errors.**
+    The text is pushed as a libcpp buffer after the end of the main file
+    and lexed like source. `#define TWICE(x) x x` then
+    `tokenize("TWICE(a)") == ^^{ a a }`. An unterminated string or a stray
+    `@` in the text is an ordinary error (or pedwarn) from the lexer at the
+    user's call, not a `std::meta::exception`, so it cannot be caught or
+    tested with `requires`. `#` directives in the text were not tried.
+    `tokenize` relies on the preprocessor being at end of file, which holds
+    because the C++ front end lexes the whole translation unit before
+    parsing; it would not work under `-fdirectives-only`-style streaming
+    or from a PCH-reading state that was not tested.
+
+14. **A `const char*` piece must point to the start of a string literal.**
+    `id`, `str_lit`, `tokenize` take string literals, classes with
+    `size()`/`data()`, characters and integers; a pointer into the middle
+    of an array or to a constexpr `char` array variable is rejected.
+
+15. **`\(nullptr)` is reported as "a value of type 'void*'"**: the operand
+    reaches the builtin through an ellipsis. Promoted arithmetic types are
+    recovered (`\('c')` is a `char` token), `nullptr_t` is not.
+
+16. **`stringize` puts a space in a few places the source did not have
+    one** when the neighbours could lex differently:
+    `^^{ x<\(k)>::\(k) }` prints `x<1> ::1`, and two adjacent made tokens
+    are separated. It never removes a space the source had. Floating tokens print in
+    GCC's internal form (`1.5e+0`), which lexes back to an equal token;
+    wide character tokens print as numbers and do not (M1 item 11).
+
+17. **`stringize` of a sequence with compiler-made tokens does not round
+    trip.** `\(^^int)` prints `^^int` (re-lexes as two tokens), `\(7)`
+    prints `7` (re-lexes as a literal), a raw nested backslash prints `\`.
+
+18. **Nested literals are not checked until parsed.** The interpolators of
+    an inner literal are raw tokens; nothing looks at them before injection
+    exists (M3). `^^{ ^^{ \(no_such_name) } }` compiles.
+
+19. **`$name` handling rewrites lexer tokens in place.** To parse the
+    identifier after `$`, the parser overwrites the value of the `$name`
+    token with `name` (once per `$`-separated part) and temporarily turns
+    the following token into `;`, then restores the following token. The
+    `$name` token itself is left holding the last part. Tokens copied into
+    the sequence are taken before that, and a literal is not re-read after
+    a successful parse, but a literal reached in a tentative parse that is
+    later abandoned and re-parsed sees `name` instead of `$name` for an
+    identifier that had several parts (`$a$b`). No reproducer was built.
+
+20. **`$M` where `M` is a macro, and macros named `$...`**, are expanded by
+    the preprocessor before the literal exists, so `$M` interpolates the
+    expansion's first identifier or fails. Same class as M1 item 3.
+
+21. **`token_sequence` is slow by design.** Every `+=` copies the whole
+    token vector, `operator[]` and each iterator dereference build a new
+    one-token sequence, and each goes through a consteval call into a
+    builtin. Building a sequence of n tokens one at a time is O(n²).
+
+22. **`enum class punctuator` and the table `punctuator_tokens[]` in
+    `parser.cc` must stay in the same order**; nothing checks it.
+
+23. **`std::constexpr_print_str` and friends live in `<meta>`**, only with
+    `-ftoken-injection`. P2758 puts them elsewhere. In `-fsyntax-only`
+    output each message is preceded by "in 'constexpr' expansion of" lines.
+
+24. **A non-constant interpolator operand is reported inside `<meta>`**
+    ("the value of 'n' is not usable in a constant expression" at the
+    builtin call in `__interp`), after a first error at the literal saying
+    that the call to `std::meta::__tokens_literal` is not constant.
+
+25. **GC rooting is still unreviewed** (M1 item 1). New in M2:
+    `lex_text_into_tokens` and `cxx_eval_token_builtin` hold token vectors
+    in local variables across calls into libcpp and the constant evaluator.
