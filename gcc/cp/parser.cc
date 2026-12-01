@@ -6510,6 +6510,9 @@ cp_parser_operator_macro (cp_parser *parser, tree fn, location_t loc,
   return e;
 }
 
+static void cp_parser_expand_in_place (cp_parser *, tree, location_t, tree,
+				       int);
+
 /* Parse a macro call at the start of a statement (KIND 0), of a
    declaration at namespace scope (1) or of a member-declaration (2): the
    expansion is parsed as statements, declarations or member-declarations
@@ -6523,6 +6526,18 @@ cp_parser_macro_call_in_place (cp_parser *parser, int kind,
   location_t site;
   tree name;
   tree seq = cp_parser_macro_call (parser, receiver, arrow, &site, &name);
+  cp_parser_expand_in_place (parser, seq, site, name, kind);
+}
+
+/* Parse SEQ, the expansion at SITE of the macro or token sequence
+   variable NAME, as statements (KIND 0), declarations (1) or
+   member-declarations (2).  A ';' that is next is part of the
+   expansion.  SEQ is null after an error.  */
+
+static void
+cp_parser_expand_in_place (cp_parser *parser, tree seq, location_t site,
+			   tree name, int kind)
+{
   cp_token semi;
   bool semi_p = cp_lexer_next_token_is (parser->lexer, CPP_SEMICOLON);
   if (semi_p)
@@ -6549,6 +6564,161 @@ cp_parser_macro_call_in_place (cp_parser *parser, int kind,
     }
   cp_parser_require_end_of_injection (parser);
   cp_parser_pop_lexer (parser);
+}
+
+/* F3: token sequence variables.  If the next tokens are
+   nested-name-specifier[opt] name ! and the name is a variable of type
+   std::meta::token_sequence (or, in a template, of a type not known yet),
+   return the variable, otherwise NULL_TREE.  *BANG_N is then the index of
+   the '!'.  Nothing is consumed.  */
+
+static tree
+cp_parser_seq_var_p (cp_parser *parser, unsigned *bang_n = NULL)
+{
+  if (!flag_proc_macro)
+    return NULL_TREE;
+  cp_lexer *lexer = parser->lexer;
+  unsigned n = 1;
+  cp_token *t = cp_lexer_peek_token (lexer);
+  if (t->type == CPP_SCOPE)
+    t = cp_lexer_peek_nth_token (lexer, ++n);
+  if (t->type == CPP_NESTED_NAME_SPECIFIER)
+    t = cp_lexer_peek_nth_token (lexer, ++n);
+  while (t->type == CPP_NAME
+	 && cp_lexer_peek_nth_token (lexer, n + 1)->type == CPP_SCOPE)
+    {
+      n += 2;
+      t = cp_lexer_peek_nth_token (lexer, n);
+    }
+  if (t->type != CPP_NAME
+      || cp_lexer_peek_nth_token (lexer, n + 1)->type != CPP_NOT)
+    return NULL_TREE;
+  cp_token *bang = cp_lexer_peek_nth_token (lexer, n + 1);
+
+  location_t saved_loc = input_location;
+  tree saved_scope = parser->scope;
+  tree saved_qualifying_scope = parser->qualifying_scope;
+  tree saved_object_scope = parser->object_scope;
+  cp_lexer_save_tokens (lexer);
+  parser->scope = NULL_TREE;
+  parser->qualifying_scope = NULL_TREE;
+  parser->object_scope = NULL_TREE;
+  cp_parser_global_scope_opt (parser, /*current_scope_valid_p=*/false);
+  cp_parser_nested_name_specifier_opt (parser, /*typename_keyword_p=*/false,
+				       /*check_dependency_p=*/true,
+				       /*type_p=*/false,
+				       /*is_declaration=*/false);
+  tree decl = NULL_TREE;
+  cp_token *name_tok = cp_lexer_peek_token (lexer);
+  if (name_tok->type == CPP_NAME
+      && cp_lexer_peek_nth_token (lexer, 2) == bang)
+    decl = cp_parser_lookup_name (parser, name_tok->u.value, none_type,
+				  /*is_template=*/false,
+				  /*is_namespace=*/false,
+				  /*check_dependency=*/true,
+				  /*ambiguous_decls=*/NULL,
+				  name_tok->location);
+  cp_lexer_rollback_tokens (lexer);
+  parser->scope = saved_scope;
+  parser->qualifying_scope = saved_qualifying_scope;
+  parser->object_scope = saved_object_scope;
+  input_location = saved_loc;
+
+  if (!decl || !VAR_P (decl))
+    return NULL_TREE;
+  tree type = TREE_TYPE (decl);
+  if (!type)
+    return NULL_TREE;
+  type = TYPE_MAIN_VARIANT (type);
+  if (!((CLASS_TYPE_P (type)
+	 && TYPE_IDENTIFIER (type)
+	 && id_equal (TYPE_IDENTIFIER (type), "token_sequence")
+	 && CP_TYPE_CONTEXT (TYPE_MAIN_VARIANT (type)) == std_meta_node)
+	|| (processing_template_decl && dependent_type_p (type))))
+    return NULL_TREE;
+  if (bang_n)
+    {
+      /* Count again: the nested-name-specifier may be one token now.  */
+      n = 1;
+      while (cp_lexer_peek_nth_token (lexer, n) != bang)
+	++n;
+      *bang_n = n;
+    }
+  return decl;
+}
+
+/* Consume nested-name-specifier[opt] name ! where the name is the token
+   sequence variable DECL.  Returns its value, a TOKEN_SEQ, or NULL_TREE
+   after an error.  */
+
+static tree
+cp_parser_seq_var (cp_parser *parser, tree decl, location_t *site,
+		   tree *name)
+{
+  location_t start_loc = cp_lexer_peek_token (parser->lexer)->location;
+  while (cp_lexer_next_token_is_not (parser->lexer, CPP_NOT))
+    cp_lexer_consume_token (parser->lexer);
+  location_t end_loc = cp_lexer_consume_token (parser->lexer)->location;
+  *site = make_location (start_loc, start_loc, end_loc);
+  *name = DECL_NAME (decl);
+  if (processing_template_decl
+      && (dependent_type_p (TREE_TYPE (decl))
+	  || value_dependent_expression_p (decl)))
+    {
+      error_at (*site, "%<%E!%>: the value of %qD depends on a template "
+		"parameter; expanding a token sequence variable at "
+		"instantiation is not implemented", *name, decl);
+      return NULL_TREE;
+    }
+  mark_used (decl);
+  tree v;
+  {
+    processing_template_decl_sentinel ptds;
+    v = cxx_constant_value (decl);
+  }
+  if (error_operand_p (v))
+    return NULL_TREE;
+  tree seq = token_seq_of_value (v);
+  if (!seq)
+    error_at (*site, "%qD is not a constant token sequence", decl);
+  return seq;
+}
+
+/* name! at the start of a statement (KIND 0), of a declaration at
+   namespace scope (1) or of a member-declaration (2).  */
+
+static void
+cp_parser_seq_var_in_place (cp_parser *parser, tree decl, int kind)
+{
+  location_t site;
+  tree name;
+  tree seq = cp_parser_seq_var (parser, decl, &site, &name);
+  cp_parser_expand_in_place (parser, seq, site, name, kind);
+}
+
+/* name! where an expression is parsed: the tokens are one expression,
+   which is the primary-expression that what follows continues.  */
+
+static cp_expr
+cp_parser_seq_var_expression (cp_parser *parser, tree decl)
+{
+  location_t site;
+  tree name;
+  tree seq = cp_parser_seq_var (parser, decl, &site, &name);
+  if (!seq)
+    return error_mark_node;
+  cp_token_cache *cache = cp_materialize_injection (seq, site, false, name);
+  if (!cache)
+    {
+      error_at (site, "the token sequence %qE is empty where an expression "
+		"is expected", name);
+      return error_mark_node;
+    }
+  cp_parser_push_lexer_for_tokens (parser, cache);
+  cp_expr e = cp_parser_expression (parser);
+  cp_parser_require_end_of_injection (parser);
+  cp_parser_pop_lexer (parser);
+  return e;
 }
 
 /* M7: set while cp_parser_receiver_macro_in_place looks for the receiver
@@ -10410,11 +10580,19 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 
   /* Some of the productions are determined by keywords.  */
   keyword = token->keyword;
+  /* F3: name! with a token sequence variable.  */
+  tree seq_var = flag_proc_macro ? cp_parser_seq_var_p (parser) : NULL_TREE;
+  if (seq_var)
+    keyword = RID_AT_FINALLY;
   /* M4: a macro call name!(...) is a primary-expression.  */
-  if (flag_proc_macro && cp_parser_macro_call_p (parser))
+  else if (flag_proc_macro && cp_parser_macro_call_p (parser))
     keyword = RID_AT_END;
   switch (keyword)
     {
+    case RID_AT_FINALLY:
+      postfix_expression = cp_parser_seq_var_expression (parser, seq_var);
+      break;
+
     case RID_AT_END:
       postfix_expression = cp_parser_macro_call_expression (parser);
       break;
@@ -17703,8 +17881,20 @@ cp_parser_statement (cp_parser* parser, tree in_statement_expr,
   /* Peek at the next token.  */
   token = cp_lexer_peek_token (parser->lexer);
 
+  /* F3: name! with a token sequence variable, unless what follows
+     continues an expression.  */
+  unsigned seq_var_bang;
+  tree seq_var = cp_parser_seq_var_p (parser, &seq_var_bang);
+  if (seq_var
+      && !cp_token_continues_expression_p
+	    (cp_lexer_peek_nth_token (parser->lexer,
+				      seq_var_bang + 1)->type))
+    {
+      cp_parser_seq_var_in_place (parser, seq_var, 0);
+      return;
+    }
   /* M4: a macro call name!(...) that is the whole statement.  */
-  if (flag_proc_macro)
+  if (flag_proc_macro && !seq_var)
     if (unsigned bang = cp_parser_macro_call_p (parser))
       if (!cp_parser_macro_call_continues_expression_p (parser, bang)
 	  && !cp_parser_macro_call_expr_macro_p (parser))
@@ -21029,6 +21219,12 @@ cp_parser_declaration (cp_parser* parser, tree prefix_attrs)
   cp_token *token2 = (token1->type == CPP_EOF
 		      ? token1 : cp_lexer_peek_nth_token (parser->lexer, 2));
 
+  /* F3: name! with a token sequence variable.  */
+  if (tree seq_var = cp_parser_seq_var_p (parser))
+    {
+      cp_parser_seq_var_in_place (parser, seq_var, 1);
+      return;
+    }
   /* M4: a macro call name!(...) in place of declarations.  */
   if (flag_proc_macro && cp_parser_macro_call_p (parser))
     {
@@ -34720,6 +34916,12 @@ cp_parser_member_declaration (cp_parser* parser)
       return;
     }
 
+  /* F3: name! with a token sequence variable.  */
+  if (tree seq_var = cp_parser_seq_var_p (parser))
+    {
+      cp_parser_seq_var_in_place (parser, seq_var, 2);
+      return;
+    }
   /* M4: a macro call name!(...) in place of member-declarations.  */
   if (flag_proc_macro && cp_parser_macro_call_p (parser))
     {
