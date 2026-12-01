@@ -255,6 +255,10 @@ static void
 cp_adjust_diagnostic_info (const diagnostics::context &context,
 			   diagnostics::diagnostic_info *diagnostic)
 {
+  /* Not for the diagnostics of a statement that is being given up
+     because it waits for the instantiation (-fproc-macro).  */
+  if (cp_defer_hit_p)
+    return;
   if (diagnostic->m_kind == diagnostics::kind::error)
     if (tree tmpl = get_current_template ())
       {
@@ -4548,12 +4552,23 @@ maybe_print_injection_context (diagnostics::text_sink &text_output)
   int it = -2;
   location_t loc;
   tree macro;
+  struct site { location_t loc; tree macro; };
+  auto_vec<site, 8> sites;
   while (next_token_injection_site (&it, &loc, &macro))
+    sites.safe_push ({ loc, macro });
+  for (unsigned i = 0; i < sites.length (); ++i)
     {
       pretty_printer *const pp = text_output.get_printer ();
-      auto_context_line sentinel (text_output, loc);
-      if (macro)
-	pp_verbatim (pp, G_("in expansion of macro %qE"), macro);
+      auto_context_line sentinel (text_output, sites[i].loc);
+      if (i == 6 && sites.length () > 8)
+	{
+	  /* A long chain: the innermost six and the outermost one.  */
+	  pp_printf (pp, "[ skipping %u macro expansions ]",
+		     sites.length () - 7);
+	  i = sites.length () - 2;
+	}
+      else if (sites[i].macro)
+	pp_verbatim (pp, G_("in expansion of macro %qE"), sites[i].macro);
       else
 	pp_verbatim (pp, G_("in token sequence injected here"));
       pp_newline (pp);

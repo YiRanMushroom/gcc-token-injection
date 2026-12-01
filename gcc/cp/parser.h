@@ -284,6 +284,9 @@ struct GTY(()) late_macro_entry {
      statement.  */
   unsigned char in_statement;
   bool in_switch_p;
+  /* TOKS are a statement that starts with a dependent macro call and the
+     rest of its block.  */
+  bool block_p;
 };
 
 /* M3: GC root chain for the parsers made for namespace injections and

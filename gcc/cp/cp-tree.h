@@ -9735,6 +9735,7 @@ extern void cp_dependent_operator_copy (tree, tree);
 extern tree cp_operator_macro_instantiate (tree, tree, tree, tree,
 					   tree = NULL_TREE);
 extern int late_parse_depth;
+extern bool cp_defer_hit_p;
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);
 extern const char *token_seq_to_string (tree);
