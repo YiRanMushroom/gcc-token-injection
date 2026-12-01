@@ -579,3 +579,18 @@ above.
     where that is the only evaluation, but if there is one the diagnostic
     will be "call to consteval function is not a constant expression".
 95. **Modules and PCH**: untested. No `invoke.texi` entry for the flags.
+96. **Windows: MinGW-built macro DLLs only.** The lookup uses the Itanium
+    mangled name and the call assumes the `std::string_view` of libstdc++;
+    a DLL built by MSVC (or clang-cl) has neither. Item 88
+    (`RTLD_DEEPBIND`) does not apply on Windows; instead the DLL must find
+    its own C++ runtime, hence `-static` (IMPLEMENTATION_NOTES, Windows
+    hosts).
+97. **Windows: ANSI paths.** `LoadLibraryExA` takes the path in the ANSI
+    code page; a path with characters outside it fails to load.
+98. **Windows: the package must be unpacked to a short directory.** Not
+    specific to native_call: the driver reaches the target libstdc++
+    headers as `<pkg>/bin/../lib/gcc/x86_64-w64-mingw32/17.0.0/../../../../include/c++/17.0.0/x86_64-w64-mingw32/bits/...`,
+    which passes MAX_PATH (260) when `<pkg>` is longer than about 145
+    characters ("bits/error_constants.h: No such file or directory").
+    Workaround: unpack higher up, or add
+    `-isystem <8.3 short path of pkg>/include/c++/17.0.0/x86_64-w64-mingw32`.

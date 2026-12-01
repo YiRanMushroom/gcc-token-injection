@@ -13114,9 +13114,11 @@ native_lib_open (location_t loc, const char *path)
   unsigned long e = GetLastError ();
   char msg[512];
   /* FORMAT_MESSAGE_FROM_SYSTEM | IGNORE_INSERTS | MAX_WIDTH_MASK  */
-  if (!FormatMessageA (0x1000 | 0x200 | 0xff, NULL, e, 0, msg, sizeof msg,
-		       NULL))
-    msg[0] = '\0';
+  unsigned long n = FormatMessageA (0x1000 | 0x200 | 0xff, NULL, e, 0, msg,
+				    sizeof msg, NULL);
+  while (n && (msg[n - 1] == ' ' || msg[n - 1] == '\r' || msg[n - 1] == '\n'))
+    n--;
+  msg[n] = '\0';
   error_at (loc, "cannot load native macro library: %s: error %lu: %s",
 	    p.c_str (), e, msg);
   return NULL;
