@@ -104,6 +104,7 @@ static void print_instantiation_partial_context (diagnostics::text_sink &,
 						 struct tinst_level *,
 						 location_t);
 static void maybe_print_constraint_context (diagnostics::text_sink &);
+static void maybe_print_injection_context (diagnostics::text_sink &);
 static void cp_diagnostic_text_starter (diagnostics::text_sink &,
 					const diagnostics::diagnostic_info *);
 static void cp_print_error_function (diagnostics::text_sink &,
@@ -4040,6 +4041,7 @@ cp_diagnostic_text_starter (diagnostics::text_sink &text_output,
   maybe_print_instantiation_context (text_output);
   maybe_print_constexpr_context (text_output);
   maybe_print_constraint_context (text_output);
+  maybe_print_injection_context (text_output);
   pp_set_prefix (text_output.get_printer (),
 		 text_output.build_prefix (*diagnostic));
 }
@@ -4514,6 +4516,22 @@ maybe_print_constexpr_context (diagnostics::text_sink &text_output)
     }
 }
 
+
+/* Print the chain of token injections we are parsing, innermost first.  */
+
+static void
+maybe_print_injection_context (diagnostics::text_sink &text_output)
+{
+  int it = -2;
+  location_t loc;
+  while (next_token_injection_site (&it, &loc))
+    {
+      pretty_printer *const pp = text_output.get_printer ();
+      auto_context_line sentinel (text_output, loc);
+      pp_verbatim (pp, G_("in token sequence injected here"));
+      pp_newline (pp);
+    }
+}
 
 static void
 print_constrained_decl_info (diagnostics::text_sink &text_output,

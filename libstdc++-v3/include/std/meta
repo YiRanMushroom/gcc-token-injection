@@ -702,6 +702,19 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       consteval info
       str_lit(const _Ts&... __pieces)
       { return __builtin_token_str_lit(__pieces...); }
+
+    // M3 interim: replaced by token_sequence overloads when M2 is merged
+    /// Queue a token sequence for injection after the enclosing consteval
+    /// block, in the context of that block.
+    consteval void
+    queue_injection(info __seq)
+    { __builtin_queue_injection(__seq); }
+
+    // M3 interim: replaced by token_sequence overloads when M2 is merged
+    /// Likewise, at namespace scope of the namespace __ns.
+    consteval void
+    queue_injection(info __ns, info __seq)
+    { __builtin_queue_injection_ns(__ns, __seq); }
   } // namespace meta
 #endif
 

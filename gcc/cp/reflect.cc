@@ -6899,7 +6899,10 @@ eval_is_accessible (location_t loc, const constexpr_ctx *ctx, tree r,
     }
   else
     return boolean_true_node;
-  if (!CLASS_TYPE_P (c) || !COMPLETE_TYPE_P (c))
+  if (!CLASS_TYPE_P (c)
+      || (!COMPLETE_TYPE_P (c)
+	  /* P4380R1 2.4: members of a class being defined.  */
+	  && !(flag_token_injection && TYPE_BEING_DEFINED (c))))
     return throw_exception (loc, ctx,
 			    "incomplete parent class",
 			    fun, non_constant_p, jump_target);
@@ -7167,7 +7170,7 @@ class_members_of (location_t loc, const constexpr_ctx *ctx, tree r,
 	  /* Ignore functions with unsatisfied constraints.  */
 	  if (!constraints_satisfied_p (field))
 	    continue;
-	  if (DECL_MAYBE_DELETED (field))
+	  if (DECL_MAYBE_DELETED (field) && COMPLETE_TYPE_P (r))
 	    {
 	      ++function_depth;
 	      maybe_synthesize_method (field);
@@ -7372,7 +7375,10 @@ eval_members_of (location_t loc, const constexpr_ctx *ctx, tree r,
   if (TREE_CODE (r) == NAMESPACE_DECL)
     elts = namespace_members_of (loc, r);
   else if (CLASS_TYPE_P (r)
-	   && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+	   /* P4380R1 2.4: members_of on a class that is being defined sees
+	      the members declared so far.  */
+	   && ((flag_token_injection && TYPE_BEING_DEFINED (r))
+	       || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_members_of (loc, ctx, r, actx, call, non_constant_p,
 			       jump_target, METAFN_MEMBERS_OF, fun);
