@@ -3464,6 +3464,14 @@ finish_call_expr (tree fn, vec<tree, va_gc> **args, bool disallow_virtual,
       orig_args = make_tree_vector_copy (*args);
     }
 
+  /* X5: [:ctor:](args) constructs a prvalue with exactly that
+     constructor.  */
+  if (spliced_ctor_p (fn))
+    {
+      result = build_spliced_ctor_call (fn, args, complain);
+      goto finish;
+    }
+
   if (TREE_CODE (fn) == COMPONENT_REF)
     {
       tree member = TREE_OPERAND (fn, 1);
@@ -3633,6 +3641,7 @@ finish_call_expr (tree fn, vec<tree, va_gc> **args, bool disallow_virtual,
     /* A call where the function is unknown.  */
     result = cp_build_function_call_vec (fn, args, complain);
 
+ finish:
   if (processing_template_decl && result != error_mark_node)
     {
       if (INDIRECT_REF_P (result))

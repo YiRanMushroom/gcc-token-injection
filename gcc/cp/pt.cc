@@ -17207,6 +17207,8 @@ tsubst_splice_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	SET_SPLICE_EXPR_TEMPLATE_P (op, true);
       if (SPLICE_EXPR_TARGS_P (t))
 	SET_SPLICE_EXPR_TARGS_P (op, true);
+      if (SPLICE_EXPR_CALL_P (t))
+	SET_SPLICE_EXPR_CALL_P (op, true);
       return apply_template (op);
     }
 
@@ -17219,7 +17221,8 @@ tsubst_splice_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 			     SPLICE_EXPR_MEMBER_ACCESS_P (t),
 			     SPLICE_EXPR_TEMPLATE_P (t),
 			     SPLICE_EXPR_TARGS_P (t),
-			     (complain & tf_error)))
+			     (complain & tf_error),
+			     SPLICE_EXPR_CALL_P (t)))
     return error_mark_node;
 
   /* For the template-id case, we have to substitute only after checking, to

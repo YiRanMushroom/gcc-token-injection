@@ -665,3 +665,49 @@ above.
     That is a new analysis plus an audit of the metafunctions, not a small
     change, and the saving is only the constant evaluation: the tokens
     are parsed per instantiation either way.
+
+## X5 (`-fsplice-ctor-dtor`)
+
+Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
+
+103. **`[:R:]{args}` with a dependent splice is not parsed** ("expected ';'
+    before '{' token", then "a splice of constructor ... must be followed by
+    an argument list" at instantiation). Braces are taken only after a
+    splice already known to designate a constructor; see X5 decision 8.
+    Use parentheses in templates.
+
+104. **Corners of the braced form** (it is list-initialization with the
+    spliced constructor, X5 decision 8). An empty list and a list for an
+    aggregate class are passed as plain arguments: `[:il_ctor:]{}` is a call
+    with no arguments ("no matching function"; write `[:il_ctor:]({})` for
+    an empty list), and `[:copy_ctor_of_aggregate:]{a}` is
+    `[:copy_ctor_of_aggregate:](a)`. A mismatch names the list, not the
+    elements (`no matching function for call to
+    'S::S(<brace-enclosed initializer list>)'`). Narrowing of a non-constant is the `-Wnarrowing` warning,
+    not an error, as for `T{x}` in GCC.
+
+105. **Access is checked for a destructor splice.** `p->[:private_dtor:]()`
+    is "is private within this context", although a constructor splice does
+    not check access. This is what member function splices in a class member
+    access do in this implementation (`p->[:private_memfn:]()` is rejected
+    the same way, with or without the flag), and the destructor follows
+    them. P2996 says a splice does not check access, so the existing
+    behaviour may itself be a bug; unresolved which way to go.
+
+106. **A parenthesized callee is rejected**: `([:ctor:])(1)` and
+    `(p->[:dtor:])()`. The check is "the token after the splice is `(`".
+
+107. **Not tried**: modules and PCH (a `SPLICE_EXPR` with the new flag bit
+    is streamed like any other lang flag, unverified), coroutines, inherited
+    constructors (`using B::B;` and a reflection of the inherited
+    candidate), constructors of classes with virtual bases called from
+    inside another constructor, `-fno-elide-constructors`, GC stress.
+
+108. **Found while testing, not caused by X5** (same with `-freflection`
+    alone): `^^T::~T` with a dependent `T` inside a template is an ICE in
+    `tsubst_expr` (pt.cc, `BIT_NOT_EXPR` case, `gcc_checking_assert
+    (no_name_lookup_flag)`); use a consteval function that finds the
+    destructor with `members_of`. And reading an object allocated with
+    `std::allocator` after `p->~T()` for a trivial `T` in a constant
+    expression is an ICE in `cxx_eval_constant_expression` instead of an
+    error (also with the plain `p->~T()`).

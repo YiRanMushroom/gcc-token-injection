@@ -9329,6 +9329,104 @@ valid_splice_for_member_access_p (const_tree t, bool decls_only_p/*=true*/)
 	  || TREE_CODE (t) == TREE_BINFO);
 }
 
+/* X5 (-fsplice-ctor-dtor).  Return true if T, the result of a splice
+   (possibly a TEMPLATE_ID_EXPR or an overload set of one), designates a
+   constructor or a constructor template.  */
+
+bool
+spliced_ctor_p (tree t)
+{
+  if (!flag_splice_ctor_dtor)
+    return false;
+  t = MAYBE_BASELINK_FUNCTIONS (t);
+  if (TREE_CODE (t) == TEMPLATE_ID_EXPR)
+    t = TREE_OPERAND (t, 0);
+  if (TREE_CODE (t) == OVERLOAD)
+    t = OVL_FIRST (t);
+  return ((TREE_CODE (t) == FUNCTION_DECL || DECL_FUNCTION_TEMPLATE_P (t))
+	  && DECL_CONSTRUCTOR_P (t));
+}
+
+/* FN is a constructor or destructor (or a template of one) as held by a
+   reflection, that is the maybe-in-charge function.  Return its
+   complete-object variant, which is what calls are made to.  */
+
+tree
+complete_cdtor_clone (tree fn)
+{
+  tree decl = STRIP_TEMPLATE (fn);
+  if (!DECL_MAYBE_IN_CHARGE_CDTOR_P (decl))
+    return fn;
+  tree name = (DECL_CONSTRUCTOR_P (decl)
+	       ? complete_ctor_identifier : complete_dtor_identifier);
+  tree clone;
+  FOR_EACH_CLONE (clone, decl)
+    if (DECL_NAME (clone) == name)
+      return TREE_CODE (fn) == TEMPLATE_DECL ? DECL_TI_TEMPLATE (clone) : clone;
+  gcc_unreachable ();
+}
+
+/* Build [:ctor:](ARGS): a prvalue of the class of the constructor FN,
+   direct-initialized by a call to FN and no other constructor.  FN is as
+   for spliced_ctor_p.  */
+
+tree
+build_spliced_ctor_call (tree fn, vec<tree, va_gc> **args,
+			 tsubst_flags_t complain)
+{
+  fn = MAYBE_BASELINK_FUNCTIONS (fn);
+  tree targs = NULL_TREE;
+  if (TREE_CODE (fn) == TEMPLATE_ID_EXPR)
+    {
+      targs = TREE_OPERAND (fn, 1);
+      fn = TREE_OPERAND (fn, 0);
+    }
+  fn = OVL_FIRST (fn);
+  tree type = DECL_CONTEXT (fn);
+  if (abstract_virtuals_error (NULL_TREE, type, complain))
+    return error_mark_node;
+  /* [:ctor:]{...} arrives as one list marked CONSTRUCTOR_IS_DIRECT_INIT, and
+     build_new_method_call does for it what it does for T{...}
+     (add_list_candidates: an initializer-list constructor takes the list,
+     any other one the elements, no narrowing, left-to-right evaluation).
+     Two cases it would not give to FN are unpacked here: an empty list
+     (value-initialization whatever FN is) and an aggregate class
+     (aggregate initialization); for those the elements are plain
+     arguments.  */
+  vec<tree, va_gc> *unpacked = NULL;
+  if (vec_safe_length (*args) == 1
+      && DIRECT_LIST_INIT_P ((**args)[0])
+      && (CONSTRUCTOR_NELTS ((**args)[0]) == 0 || CP_AGGREGATE_TYPE_P (type)))
+    {
+      unpacked = make_tree_vector ();
+      unpacked = append_ctor_to_tree_vector (unpacked, (**args)[0]);
+      args = &unpacked;
+    }
+  /* As for T(), an implicit or defaulted default constructor
+     value-initializes; calling a trivial one would leave nothing to read.  */
+  if (vec_safe_is_empty (*args)
+      && TREE_CODE (fn) == FUNCTION_DECL
+      && !user_provided_p (fn)
+      && !processing_template_decl)
+    return get_target_expr (build_value_init (type, complain), complain);
+  fn = complete_cdtor_clone (fn);
+  if (TREE_CODE (fn) == TEMPLATE_DECL)
+    fn = ovl_make (fn);
+  tree fns = build_baselink (TYPE_BINFO (type), TYPE_BINFO (type), fn,
+			     NULL_TREE);
+  if (targs)
+    fns = lookup_template_function (fns, targs);
+  /* Like other splices, no access checking.  */
+  push_deferring_access_checks (dk_no_check);
+  tree call = build_new_method_call (build_dummy_object (type), fns, args,
+				     NULL_TREE, LOOKUP_NORMAL, /*fn_p=*/NULL,
+				     complain);
+  pop_deferring_access_checks ();
+  if (call == error_mark_node)
+    return error_mark_node;
+  return build_cplus_new (type, call, complain);
+}
+
 /* Check if T is a valid result of splice-expression.  ADDRESS_P is true if
    we are taking the address of the splice.  MEMBER_ACCESS_P is true if this
    splice is used in foo.[: bar :] or foo->[: bar :] context.  TEMPLATE_P is
@@ -9339,7 +9437,7 @@ valid_splice_for_member_access_p (const_tree t, bool decls_only_p/*=true*/)
 bool
 check_splice_expr (location_t loc, location_t start_loc, tree t,
 		   bool address_p, bool member_access_p, bool template_p,
-		   bool targs_p, bool complain_p)
+		   bool targs_p, bool complain_p, bool call_p/*=false*/)
 {
   t = MAYBE_BASELINK_FUNCTIONS (t);
   tree expr = t;
@@ -9385,10 +9483,33 @@ check_splice_expr (location_t loc, location_t start_loc, tree t,
   if (TREE_CODE (STRIP_TEMPLATE (t)) == FUNCTION_DECL
       && (DECL_CONSTRUCTOR_P (t) || DECL_DESTRUCTOR_P (t)))
     {
-      if (complain_p)
-	error_at (loc, "cannot use constructor or destructor %qD in a splice "
-		  "expression", t);
-      return false;
+      if (!flag_splice_ctor_dtor)
+	{
+	  if (complain_p)
+	    error_at (loc, "cannot use constructor or destructor %qD in a "
+		      "splice expression", t);
+	  return false;
+	}
+      /* X5 (-fsplice-ctor-dtor): [:ctor:](args) and obj.[:dtor:]() only.  */
+      const char *msg = NULL;
+      if (DECL_CONSTRUCTOR_P (t))
+	{
+	  if (member_access_p)
+	    msg = G_("cannot use constructor %qD in a class member access");
+	  else if (address_p)
+	    msg = G_("cannot take the address of constructor %qD");
+	  else if (!call_p)
+	    msg = G_("a splice of constructor %qD must be followed by an "
+		     "argument list");
+	}
+      else if (!member_access_p)
+	msg = G_("a splice of destructor %qD must be the member name of a "
+		 "class member access call");
+      else if (!call_p)
+	msg = G_("a splice of destructor %qD must be followed by %<()%>");
+      if (msg && complain_p)
+	error_at (loc, msg, t);
+      return !msg;
     }
   /* -- an unnamed bit-field  */
   if (TREE_CODE (t) == FIELD_DECL && DECL_UNNAMED_BIT_FIELD (t))

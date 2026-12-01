@@ -1460,3 +1460,151 @@ W<int>::sort()': required from here".
   member" when the innermost level is a function without template info.
 - Non-template classes are unchanged: the main parser parses injected
   bodies when the class is complete.
+
+## X5: splicing constructors and destructors
+
+Written on branch `x5-splice-ctor-dtor` on top of the merged tip
+(`d4c4835dc4a`). Independent of token injection: P2996 makes a
+splice-expression that designates a constructor or destructor ill-formed
+([expr.prim.splice]/2) and leaves the feature to a later paper. There is no
+paper text to follow, so everything below is a decision of this
+implementation.
+
+Flag: `-fsplice-ctor-dtor`. It implies `-freflection` (so it needs
+`-std=c++26`). No feature-test macro. Without the flag nothing changes: the
+old diagnostic ("cannot use constructor or destructor ... in a splice
+expression") is issued from the same place with the same text.
+
+### What exists
+
+| Construct | Status |
+|---|---|
+| `[:ctor:](args)` | prvalue of the constructor's class, direct-initialized by a call to exactly that constructor |
+| `[:ctor:]{args}` | direct-list-initialization with exactly that constructor (ordered evaluation, no narrowing, `initializer_list` formed for an initializer-list constructor); only when the splice is not dependent |
+| `[:ctor_tmpl:](args)`, `template [:ctor_tmpl:]<targs>(args)` | constructor templates, with deduction or explicit template arguments |
+| `obj.[:dtor:]()`, `ptr->[:dtor:]()` | explicit destructor call, type `void` |
+| dependent `[:R:](args)`, `template [:R:]<targs>(args)`, `p->[:R:]()` | checked at instantiation; work when `R` turns out to be a constructor or destructor |
+
+```c++
+struct S { S(int, int = 7); explicit S(double); S(const S&) = delete; ~S(); };
+constexpr auto c = /* reflection of S(int, int), e.g. from members_of */;
+S a = [:c:](1, 2);          // guaranteed elision: no copy
+auto b = [:c:](1);          // default argument
+int n = [:c:](2.5).x;       // temporary; 2.5 is converted to int
+p->[:^^S::~S:]();           // same as p->~S()
+```
+
+### Decisions
+
+1. **The call is the unit.** A constructor or destructor splice is valid
+   only when the next token after the splice (after its template argument
+   list, if any) starts the argument list. `[:ctor:]`, `&[:ctor:]`,
+   `([:ctor:])(1)`, `(p->[:dtor:])()` and `obj.[:dtor:]` are errors. For a
+   dependent splice the parser records what it saw in `SPLICE_EXPR_CALL_P`
+   (`TREE_LANG_FLAG_5` of `SPLICE_EXPR`, new) and `tsubst_splice_expr`
+   passes it on; `check_splice_expr` got a trailing parameter
+   `call_p = false`, so every other caller (`constant_of` in reflect.cc)
+   keeps rejecting constructors and destructors.
+2. **No overload resolution among the constructors of the class**, in the
+   sense that the candidate set is that one constructor. The ordinary call
+   machinery (`build_new_method_call`) is still what builds the call, so
+   implicit conversions of the arguments, default arguments, an ellipsis,
+   template argument deduction, deleted functions, `consteval` and
+   `noexcept` behave as for any call. A mismatch reads "no matching function
+   for call to 'S::S(int, int)'" with the one candidate, or is a conversion
+   error. SFINAE-friendly (works in a requires-expression).
+3. **Direct-initialization**: `explicit` constructors are fine in every
+   context, also `S x = [:explicit_ctor:](1);` and `return [:c:](1);`.
+4. **A prvalue like `T(args)`.** The result is what `build_cplus_new` makes
+   of a call on a dummy object (`TARGET_EXPR` of an `AGGR_INIT_EXPR`), the
+   same tree a functional cast produces. Elision in initializers, return
+   statements, `new T([:c:](...))`, placement new, default member
+   initializers and constant evaluation come from that; nothing is special
+   in those places.
+5. **Access is not checked for constructors** (`dk_no_check` around the
+   call), like other splices.
+6. **`[:default_ctor:]()` value-initializes when the default constructor is
+   not user-provided** (implicit or defaulted on first declaration), like
+   `T()`. Calling a trivial constructor would leave the members
+   indeterminate; `build_value_init` zero-initializes first. With a
+   user-provided default constructor it is a plain call.
+7. **Abstract class**: error "cannot construct an object of abstract type".
+8. **Braces are direct-list-initialization with the spliced constructor**
+   (user correction; the first version treated `{a, b}` as `(a, b)`).
+   `[:ctor:]{a, b}` keeps every rule of `T{a, b}` except the choice of the
+   constructor: the elements are evaluated strictly left to right, a
+   narrowing conversion is ill-formed (same diagnostic as `T{2.5}`: an
+   error for a constant, the `-Wnarrowing` warning for a non-constant, as
+   GCC does everywhere), and when the spliced constructor is an
+   initializer-list constructor the elements form the `initializer_list`
+   (`[:il_ctor:]{1, 2, 3}`); for any other constructor the elements are
+   the arguments, even if the class has an initializer-list constructor
+   that `T{...}` would have preferred. A designated list is an error.
+   Mechanism: the parser passes the list as the single argument with
+   `CONSTRUCTOR_IS_DIRECT_INIT` set, exactly what `T{...}` hands to
+   `build_special_member_call`; `build_new_method_call` then runs
+   `add_list_candidates` on the one-candidate set, which gives the two
+   phases, `LOOKUP_NO_NARROWING`, and `LOOKUP_LIST_INIT_CTOR` (from which
+   `build_over_call` sets `CALL_EXPR_ORDERED_ARGS`). Two cases where that
+   code would not call the spliced constructor are unpacked into plain
+   arguments in `build_spliced_ctor_call` first: an empty list (it would
+   value-initialize whatever the constructor is; now `[:default_ctor:]{}`
+   is `[:default_ctor:]()`, decision 6, and `{}` with any other constructor
+   is a call with no arguments) and an aggregate class (it would do
+   aggregate initialization; only the implicit default/copy/move
+   constructors exist there). `[:il_ctor:]{}` therefore passes no
+   arguments, where `T{}` would not pick that constructor at all.
+   The braced list is parsed inside `cp_parser_splice_expression`, only
+   when the splice is already known to designate a constructor: after a
+   dependent splice `{` cannot be taken, because `requires [:R:] { ... }`
+   (a requires-clause followed by a function body) has the same shape.
+   Dependent elements after a non-dependent splice are fine.
+9. **Constructor templates** work with deduction and with explicit
+   arguments; a reflection of a specialization from `substitute` also
+   works. The template-id is not resolved to a specialization up front
+   (`resolve_nondeduced_context` is skipped for a constructor), because the
+   reflection holds the maybe-in-charge template and the call must go to its
+   complete-object variant.
+10. **Destructor: what `obj.~T()` does.** `finish_class_member_access_expr`
+    replaces the destructor from the reflection by its complete-object
+    variant; from there it is an ordinary member function splice. Trivial
+    destructors become the usual no-op that ends the lifetime; in constant
+    evaluation the lifetime ends as with `x.~T()`.
+11. **A virtual destructor is called virtually**, as `p->~B()` is and as
+    `p->[:^^B::f:]()` is for a virtual member function in this
+    implementation (a splice is not a qualified name, so
+    `BASELINK_QUALIFIED_P` is not set). `b_ptr->[:^^B::~B:]()` on a `D`
+    object runs `~D` then `~B`; so does `d_ptr->[:^^B::~B:]()`.
+12. **A base class destructor on a derived object** is accepted
+    (`d.[:^^B::~B:]()`, as `d.B::~B()`): with a non-virtual destructor it
+    destroys the base subobject only.
+13. **Wrong class** is the existing member-splice diagnostic: "'S::~S()' is
+    not a member of 'O'". A non-class object: "request for member ... which
+    is of non-class type". There is no pseudo-destructor form, since no
+    reflection designates the destructor of a scalar type.
+14. **`new`**: no new syntax. `new T([:c:](...))` and
+    `new (p) T([:c:](...))` construct in place through elision.
+
+### Where things happen
+
+- `gcc/c-family/c.opt`, `c-opts.cc`: the flag; it sets `flag_reflection`.
+- `reflect.cc`: `check_splice_expr` (the gate and the new diagnostics),
+  `spliced_ctor_p`, `complete_cdtor_clone`, `build_spliced_ctor_call`.
+- `parser.cc`, `cp_parser_splice_expression`: computes `call_p`, leaves a
+  constructor as the callee for the postfix-expression loop, parses the
+  braced form.
+- `semantics.cc`, `finish_call_expr`: a callee that is a spliced
+  constructor goes to `build_spliced_ctor_call`. This is the one place that
+  serves the parser, non-dependent calls in templates (the `CALL_EXPR` keeps
+  the constructor as its function and is rebuilt at instantiation) and
+  dependent splices (`tsubst_splice_expr` returns the constructor, the
+  `CALL_EXPR` case calls `finish_call_expr`).
+- `typeck.cc`, `finish_class_member_access_expr`: destructor to its
+  complete-object variant, also when `splice` wrapped it in a `BASELINK`.
+- `pt.cc`, `tsubst_splice_expr`: carries `SPLICE_EXPR_CALL_P`.
+
+Tests: `gcc/testsuite/g++.dg/splice-ctor-dtor/` (`ctor1.C` forms and
+elision, `ctor2.C` constant expressions and special cases, `ctor3.C`
+templates, `brace1.C` and `brace2.C` the braced form and its errors,
+`dtor1.C`, `dtor2.C` constant evaluation, `template1.C` dependent splices,
+`error1.C`, `noflag1.C`).
