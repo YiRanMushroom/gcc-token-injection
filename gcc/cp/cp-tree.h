@@ -8289,6 +8289,9 @@ extern bool check_default_tmpl_args             (tree, tree, bool, bool, int);
 extern tree push_template_decl			(tree, bool is_friend = false);
 extern tree add_inherited_template_parms	(tree, tree);
 extern void template_parm_level_and_index	(tree, int*, int*);
+extern tree for_each_template_parm (tree, int (*) (tree, void *), void *,
+				    hash_set<tree> *, bool,
+				    int (*) (tree, void *) = NULL);
 extern bool redeclare_class_template		(tree, tree, tree);
 extern tree adjust_type_for_entering_scope	(tree);
 extern tree lookup_template_class		(tree, tree, tree, tree,

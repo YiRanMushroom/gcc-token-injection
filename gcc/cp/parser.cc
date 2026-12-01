@@ -12453,17 +12453,18 @@ struct decl_cloner
       }
   }
 
-  /* T0, T1, T2...  Returns false if a pack is not the last parameter.  */
-  bool targ_list ()
+  /* T0, T1, T2... for the first N template parameters.  Returns false if
+     a pack is not the last of them.  */
+  bool targ_list (int n)
   {
-    for (int i = 0; i < TREE_VEC_LENGTH (tparms); ++i)
+    for (int i = 0; i < n; ++i)
       {
 	if (i)
 	  punct (CPP_COMMA);
 	tparm_name (i);
 	if (tparm_pack_p (TREE_VALUE (TREE_VEC_ELT (tparms, i))))
 	  {
-	    if (i + 1 < TREE_VEC_LENGTH (tparms))
+	    if (i + 1 < n)
 	      return false;
 	    punct (CPP_ELLIPSIS);
 	  }
@@ -12471,12 +12472,50 @@ struct decl_cloner
     return true;
   }
 
-  bool nonterminal_pack_p ()
+  struct deducible_data
   {
-    for (int i = 0; i + 1 < TREE_VEC_LENGTH (tparms); ++i)
+    int level;
+    auto_vec<bool> seen;
+  };
+
+  /* Called via for_each_template_parm for a template parameter T that
+     deduction from the function parameters reaches.  */
+  static int mark_deducible (tree t, void *data)
+  {
+    deducible_data *d = (deducible_data *) data;
+    int level, idx;
+    template_parm_level_and_index (t, &level, &idx);
+    if (level == d->level && idx < (int) d->seen.length ())
+      d->seen[idx] = true;
+    return 0;
+  }
+
+  /* The number of leading template arguments that a call of the source
+     has to give explicitly: up to the last template parameter that cannot
+     be deduced from the function arguments (one with a default argument
+     too: the clone may have been given another argument).
+     Zero also if those cannot be written (a pack before the last).  */
+  int explicit_targs ()
+  {
+    if (!tmpl || DECL_CONV_FN_P (fn))
+      return 0;
+    int n = TREE_VEC_LENGTH (tparms);
+    deducible_data d;
+    d.level = level;
+    d.seen.safe_grow_cleared (n);
+    for (tree args = FUNCTION_FIRST_USER_PARMTYPE (fn);
+	 args && args != void_list_node; args = TREE_CHAIN (args))
+      for_each_template_parm (TREE_VALUE (args), mark_deducible, &d, NULL,
+			      /*include_nondeduced_p=*/false);
+    int k = 0;
+    for (int i = 0; i < n; ++i)
+      if (!d.seen[i]
+	  && !tparm_pack_p (TREE_VALUE (TREE_VEC_ELT (tparms, i))))
+	k = i + 1;
+    for (int i = 0; i < k; ++i)
       if (tparm_pack_p (TREE_VALUE (TREE_VEC_ELT (tparms, i))))
-	return true;
-    return false;
+	return 0;
+    return k;
   }
 
   /* E is written in terms of the most general template of the source;
@@ -12654,17 +12693,17 @@ struct decl_cloner
      object RECEIVER if it is a member function.  */
   void forwarding_call (vec<cp_token, va_gc> *receiver, bool forward)
   {
-    bool explicit_targs = tmpl && !nonterminal_pack_p ();
+    int n_explicit = explicit_targs ();
     if (DECL_STATIC_FUNCTION_P (fn))
       {
 	entity (DECL_CONTEXT (fn));
 	punct (CPP_SCOPE);
-	if (explicit_targs)
+	if (n_explicit)
 	  kw (RID_TEMPLATE);
 	source_name ();
       }
     else if (!DECL_CLASS_SCOPE_P (fn))
-      entity (explicit_targs ? tmpl : fn);
+      entity (tmpl ? tmpl : fn);
     else
       {
 	tree fntype = TREE_TYPE (fn);
@@ -12686,14 +12725,14 @@ struct decl_cloner
 	vec_safe_splice (dst, receiver);
 	punct (CPP_CLOSE_PAREN);
 	punct (CPP_DOT);
-	if (explicit_targs)
+	if (n_explicit)
 	  kw (RID_TEMPLATE);
 	source_name ();
       }
-    if (explicit_targs)
+    if (n_explicit)
       {
 	punct (CPP_LESS);
-	targ_list ();
+	targ_list (n_explicit);
 	punct (CPP_GREATER);
       }
     punct (CPP_OPEN_PAREN);
@@ -12967,7 +13006,9 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 	return fail ("the description is not of a function");
       if (which == 1 && c.tparms)
 	c.tparm_list (c.tparms, true, opt);
-      else if (which == 2 && c.tparms && !c.targ_list ())
+      else if (which == 2
+	       && c.tparms
+	       && !c.targ_list (TREE_VEC_LENGTH (c.tparms)))
 	return fail ("a template parameter pack that is not the last "
 		     "template parameter cannot be written in a template "
 		     "argument list");
