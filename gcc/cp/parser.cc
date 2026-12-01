@@ -2383,6 +2383,8 @@ struct cp_parser_expression_stack_entry
   location_t loc;
   /* Flags from the operator token.  */
   unsigned char flags;
+  /* M8: the first token of LHS and the operator token.  */
+  cp_token *lhs_start, *op_tok;
 };
 
 /* The stack for storing partial expressions.  We only need NUM_PREC_VALUES
@@ -5868,6 +5870,7 @@ cp_macro_evaluate (tree decl, tree name, location_t site, location_t name_loc,
 
 /* M8: the calls of expression macros that wait for an instantiation.  */
 static GTY(()) vec<late_macro_entry, va_gc> *late_macro_table;
+static tree cp_late_parse_expression (tree, location_t, tree, tree, tree);
 
 /* Nonzero while tokens are parsed during an instantiation.  */
 int late_parse_depth;
@@ -5963,11 +5966,22 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 				e.arrow);
   if (!seq)
     return error_mark_node;
-  cp_token_cache *cache = cp_materialize_injection (seq, loc, false, e.name);
+  return cp_late_parse_expression (seq, loc, e.name, e.parms, targs);
+}
+
+/* M8: parse SEQ, the expansion at LOC of the expression macro NAME, as
+   one expression during the instantiation with TARGS of a template whose
+   parameters were PARMS where the macro was used.  */
+
+static tree
+cp_late_parse_expression (tree seq, location_t loc, tree name, tree parms,
+			  tree targs)
+{
+  cp_token_cache *cache = cp_materialize_injection (seq, loc, false, name);
   if (!cache)
     {
       error_at (loc, "the expansion of macro %qE is empty where an "
-		"expression is expected", e.name);
+		"expression is expected", name);
       return error_mark_node;
     }
 
@@ -5982,7 +5996,7 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
   injection_parser_frames = f;
 
   bool own_scope = false;
-  if (targs && e.parms)
+  if (targs && parms)
     {
       if (!at_function_scope_p ()
 	  || current_binding_level->kind == sk_class)
@@ -5990,7 +6004,7 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 	  begin_scope (sk_block, NULL_TREE);
 	  own_scope = true;
 	}
-      late_bind_template_parms (e.parms, targs);
+      late_bind_template_parms (parms, targs);
     }
 
   cp_lexer_set_source_position_from_token (lexer->next_token);
@@ -6180,6 +6194,132 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
      this is done now also in a template.  */
   return cp_macro_evaluate (decl, *name, *site, name_loc, receiver, toks,
 			    arrow);
+}
+
+/* M8, operator form: an operator expression at LOC selected FN, an
+   operator function annotated macro_expr.  Its operands are the tokens
+   [FIRST1, LAST1) and, if FIRST2, [FIRST2, LAST2).  Evaluate
+   impl (receiver, args) with an empty receiver and the operands' tokens,
+   joined by a comma, as args; the expansion, parsed as one expression,
+   replaces the operator expression.  */
+
+static tree subscript_macro_fn;
+
+/* The args of the operator form: the operands' tokens joined by a
+   comma.  */
+
+static vec<cp_token, va_gc> *
+cp_operator_macro_tokens (location_t loc, cp_token *first1, cp_token *last1,
+			  cp_token *first2, cp_token *last2)
+{
+  vec<cp_token, va_gc> *toks = cp_pristine_tokens (first1, last1);
+  if (first2)
+    {
+      cp_token comma = {};
+      comma.type = CPP_COMMA;
+      comma.keyword = RID_MAX;
+      comma.location = loc;
+      vec_safe_push (toks, comma);
+      vec_safe_splice (toks, cp_pristine_tokens (first2, last2));
+    }
+  return toks;
+}
+
+/* M8: where the operands of the type-dependent operator expressions of
+   templates are in the token buffers, for the operator form at
+   instantiation.  The expressions are kept alive so that no other tree
+   takes the address of a key.  */
+
+struct late_operator_site
+{
+  cp_token *first1, *last1, *first2, *last2;
+  tree parms;
+};
+static hash_map<tree, late_operator_site> *late_operator_sites;
+static GTY(()) vec<tree, va_gc> *late_operator_exprs;
+
+static void
+cp_note_dependent_operator (tree expr, cp_token *first1, cp_token *last1,
+			    cp_token *first2 = NULL, cp_token *last2 = NULL)
+{
+  if (!flag_proc_macro || !processing_template_decl || !expr
+      || !EXPR_P (expr))
+    return;
+  if (!late_operator_sites)
+    late_operator_sites = new hash_map<tree, late_operator_site>;
+  late_operator_site s = { first1, last1, first2, last2,
+			   current_template_parms };
+  late_operator_sites->put (expr, s);
+  vec_safe_push (late_operator_exprs, expr);
+}
+
+/* True if the operands' tokens of T are known.  */
+
+bool
+cp_dependent_operator_site_p (tree t)
+{
+  return late_operator_sites && late_operator_sites->get (t);
+}
+
+/* R is T partially instantiated.  */
+
+void
+cp_dependent_operator_copy (tree t, tree r)
+{
+  if (r == t || !EXPR_P (r))
+    return;
+  late_operator_site s = *late_operator_sites->get (t);
+  late_operator_sites->put (r, s);
+  vec_safe_push (late_operator_exprs, r);
+}
+
+/* The instantiation with TARGS of the operator expression T selected the
+   expression macro FN: expand it.  */
+
+tree
+cp_operator_macro_instantiate (tree t, tree fn, tree targs)
+{
+  late_operator_site s = *late_operator_sites->get (t);
+  location_t loc = EXPR_LOCATION (t);
+  vec<cp_token, va_gc> *toks
+    = cp_operator_macro_tokens (loc, s.first1, s.last1, s.first2, s.last2);
+  tree name = DECL_NAME (fn);
+  tree impl = macro_expr_impl (fn);
+  if (impl == error_mark_node)
+    return error_mark_node;
+  tree seq = cp_macro_evaluate (impl, name, loc, loc, NULL, toks, false);
+  if (!seq)
+    return error_mark_node;
+  return cp_late_parse_expression (seq, loc, name, s.parms, targs);
+}
+
+static cp_expr
+cp_parser_operator_macro (cp_parser *parser, tree fn, location_t loc,
+			  cp_token *first1, cp_token *last1,
+			  cp_token *first2 = NULL, cp_token *last2 = NULL)
+{
+  vec<cp_token, va_gc> *toks
+    = cp_operator_macro_tokens (loc, first1, last1, first2, last2);
+  tree name = DECL_NAME (fn);
+  tree impl = macro_expr_impl (fn);
+  if (impl == error_mark_node)
+    return error_mark_node;
+  tree seq = cp_macro_evaluate (impl, name, loc, loc, NULL, toks, false);
+  if (!seq)
+    return error_mark_node;
+  cp_token_cache *cache = cp_materialize_injection (seq, loc, false, name);
+  if (!cache)
+    {
+      error_at (loc, "the expansion of macro %qE is empty where an "
+		"expression is expected", name);
+      return error_mark_node;
+    }
+  cp_parser_push_lexer_for_tokens (parser, cache);
+  cp_expr e = cp_parser_expression (parser);
+  cp_parser_require_end_of_injection (parser);
+  cp_parser_pop_lexer (parser);
+  e.set_location (loc);
+  return e;
 }
 
 /* Parse a macro call at the start of a statement (KIND 0), of a
@@ -10564,11 +10704,25 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 			       "only introduce an attribute");
 	      return error_mark_node;
 	    }
-	  postfix_expression
-	    = cp_parser_postfix_open_square_expression (parser,
-							postfix_expression,
-							false,
-							decltype_p);
+	  {
+	    postfix_expression
+	      = cp_parser_postfix_open_square_expression (parser,
+							  postfix_expression,
+							  false,
+							  decltype_p);
+	    tree macro_fn = subscript_macro_fn;
+	    if (macro_fn)
+	      /* M8: obj[i]: the operands are obj and what is between the
+		 brackets.  */
+	      postfix_expression
+		= cp_parser_operator_macro
+		    (parser, macro_fn, token->location, recv_start, token,
+		     token + 1, cp_lexer_previous_token (parser->lexer));
+	    else
+	      cp_note_dependent_operator
+		(postfix_expression, recv_start, token, token + 1,
+		 cp_lexer_previous_token (parser->lexer));
+	  }
 	  postfix_expression.set_range (start_loc,
 					postfix_expression.get_location ());
 
@@ -10829,9 +10983,23 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	  /* Consume the `++' token.  */
 	  cp_lexer_consume_token (parser->lexer);
 	  /* Generate a representation for the complete expression.  */
-	  postfix_expression
-	    = finish_increment_expr (postfix_expression,
-				     POSTINCREMENT_EXPR);
+	  {
+	    tree macro_fn = NULL_TREE;
+	    tree *macro_saved = macro_expr_op_slot;
+	    macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
+	    postfix_expression
+	      = finish_increment_expr (postfix_expression,
+				       POSTINCREMENT_EXPR);
+	    macro_expr_op_slot = macro_saved;
+	    if (macro_fn)
+	      /* M8.  */
+	      postfix_expression
+		= cp_parser_operator_macro (parser, macro_fn, token->location,
+					    recv_start, token);
+	    else
+	      cp_note_dependent_operator (postfix_expression, recv_start,
+					  token);
+	  }
 	  /* Increments may not appear in constant-expressions.  */
 	  if (cp_parser_non_integral_constant_expression (parser, NIC_INC))
 	    postfix_expression = error_mark_node;
@@ -10844,9 +11012,23 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	  /* Consume the `--' token.  */
 	  cp_lexer_consume_token (parser->lexer);
 	  /* Generate a representation for the complete expression.  */
-	  postfix_expression
-	    = finish_increment_expr (postfix_expression,
-				     POSTDECREMENT_EXPR);
+	  {
+	    tree macro_fn = NULL_TREE;
+	    tree *macro_saved = macro_expr_op_slot;
+	    macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
+	    postfix_expression
+	      = finish_increment_expr (postfix_expression,
+				       POSTDECREMENT_EXPR);
+	    macro_expr_op_slot = macro_saved;
+	    if (macro_fn)
+	      /* M8.  */
+	      postfix_expression
+		= cp_parser_operator_macro (parser, macro_fn, token->location,
+					    recv_start, token);
+	    else
+	      cp_note_dependent_operator (postfix_expression, recv_start,
+					  token);
+	  }
 	  /* Decrements may not appear in constant-expressions.  */
 	  if (cp_parser_non_integral_constant_expression (parser, NIC_DEC))
 	    postfix_expression = error_mark_node;
@@ -11120,10 +11302,17 @@ post_colon_parsing:
   cp_parser_require (parser, CPP_CLOSE_SQUARE, RT_CLOSE_SQUARE);
 
   /* Build the ARRAY_REF.  */
+  /* M8: an annotated operator[] is stored in subscript_macro_fn for the
+     caller.  */
+  tree macro_fn = NULL_TREE;
+  tree *macro_saved = macro_expr_op_slot;
+  macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
   postfix_expression = grok_array_decl (loc, postfix_expression,
 					index, &expression_list,
 					tf_warning_or_error
 					| (decltype_p ? tf_decltype : 0));
+  macro_expr_op_slot = macro_saved;
+  subscript_macro_fn = macro_fn;
 
   /* When not doing offsetof, array references are not permitted in
      constant-expressions.  */
@@ -13556,6 +13745,9 @@ cp_parser_unary_expression (cp_parser *parser, cp_id_kind * pidk,
       loc = make_location (loc, loc, cast_expression.get_finish ());
 
       /* Now, build an appropriate representation.  */
+      tree macro_fn = NULL_TREE;
+      tree *macro_saved = macro_expr_op_slot;
+      macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
       switch (unary_operator)
 	{
 	case INDIRECT_REF:
@@ -13616,6 +13808,13 @@ cp_parser_unary_expression (cp_parser *parser, cp_id_kind * pidk,
 	default:
 	  gcc_unreachable ();
 	}
+      macro_expr_op_slot = macro_saved;
+      if (macro_fn)
+	/* M8.  */
+	return cp_parser_operator_macro (parser, macro_fn, loc, token + 1,
+					 cp_lexer_peek_token (parser->lexer));
+      cp_note_dependent_operator (expression, token + 1,
+				  cp_lexer_peek_token (parser->lexer));
 
       if (non_constant_p != NIC_NONE
 	  && cp_parser_non_integral_constant_expression (parser,
@@ -14643,6 +14842,9 @@ cp_parser_binary_expression (cp_parser* parser, bool cast_p,
   /* Parse the first expression.  */
   current.lhs_type = (cp_lexer_next_token_is (parser->lexer, CPP_NOT)
 		      ? TRUTH_NOT_EXPR : ERROR_MARK);
+  current.lhs_start = cp_lexer_peek_token (parser->lexer);
+  current.op_tok = NULL;
+  cp_token *rhs_start;
   current.lhs = cp_parser_cast_expression (parser, /*address_p=*/false,
 					   cast_p, decltype_p, pidk);
   current.prec = prec;
@@ -14700,9 +14902,10 @@ cp_parser_binary_expression (cp_parser* parser, bool cast_p,
       current.tree_type = binops_by_token[token->type].tree_type;
       current.loc = token->location;
       current.flags = token->flags;
-
+      current.op_tok = token;
       /* We used the operator token.  */
       cp_lexer_consume_token (parser->lexer);
+      rhs_start = cp_lexer_peek_token (parser->lexer);
 
       /* For "false && x" or "true || x", x will never be executed;
 	 disable warnings while evaluating it.  */
@@ -14739,6 +14942,7 @@ cp_parser_binary_expression (cp_parser* parser, bool cast_p,
 	  ++sp;
 	  current.lhs = rhs;
 	  current.lhs_type = rhs_type;
+	  current.lhs_start = rhs_start;
 	  current.prec = new_prec;
 	  new_prec = lookahead_prec;
 	  goto get_rhs;
@@ -14754,6 +14958,7 @@ cp_parser_binary_expression (cp_parser* parser, bool cast_p,
 	     which will be used to actually build the additive expression.  */
 	  rhs = current.lhs;
 	  rhs_type = current.lhs_type;
+	  rhs_start = current.lhs_start;
 	  --sp;
 	  current = *sp;
 	}
@@ -14835,10 +15040,25 @@ cp_parser_binary_expression (cp_parser* parser, bool cast_p,
       else
         {
 	  op_location_t op_loc (current.loc, combined_loc);
+	  tree macro_fn = NULL_TREE;
+	  tree *macro_saved = macro_expr_op_slot;
+	  macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
 	  current.lhs = build_x_binary_op (op_loc, current.tree_type,
                                            current.lhs, current.lhs_type,
 					   rhs, rhs_type, NULL_TREE, &overload,
                                            complain_flags (decltype_p));
+	  macro_expr_op_slot = macro_saved;
+	  if (macro_fn)
+	    /* M8.  */
+	    current.lhs
+	      = cp_parser_operator_macro (parser, macro_fn, combined_loc,
+					  current.lhs_start, current.op_tok,
+					  rhs_start,
+					  cp_lexer_peek_token (parser->lexer));
+	  else
+	    cp_note_dependent_operator (current.lhs, current.lhs_start,
+					current.op_tok, rhs_start,
+					cp_lexer_peek_token (parser->lexer));
           /* TODO: build_x_binary_op doesn't always honor the location.  */
           current.lhs.set_location (combined_loc);
         }
@@ -14996,6 +15216,7 @@ cp_parser_assignment_expression (cp_parser* parser, cp_id_kind * pidk,
   else
     {
       /* Parse the binary expressions (logical-or-expression).  */
+      cp_token *lhs_start = cp_lexer_peek_token (parser->lexer);
       expr = cp_parser_binary_expression (parser, cast_p, false,
 					  decltype_p,
 					  PREC_NOT_OPERATOR, pidk);
@@ -15005,7 +15226,8 @@ cp_parser_assignment_expression (cp_parser* parser, cp_id_kind * pidk,
 	return cp_parser_question_colon_clause (parser, expr);
       else
 	{
-	  location_t loc = cp_lexer_peek_token (parser->lexer)->location;
+	  cp_token *op_tok = cp_lexer_peek_token (parser->lexer);
+	  location_t loc = op_tok->location;
 
 	  /* If it's an assignment-operator, we're using the second
 	     production.  */
@@ -15034,10 +15256,21 @@ cp_parser_assignment_expression (cp_parser* parser, cp_id_kind * pidk,
 	      loc = make_location (loc,
 				   expr.get_start (),
 				   rhs.get_finish ());
+	      tree macro_fn = NULL_TREE;
+	      tree *macro_saved = macro_expr_op_slot;
+	      macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
 	      expr = build_x_modify_expr (loc, expr,
 					  assignment_operator,
 					  rhs, NULL_TREE,
 					  complain_flags (decltype_p));
+	      macro_expr_op_slot = macro_saved;
+	      if (macro_fn)
+		/* M8.  */
+		return cp_parser_operator_macro
+			 (parser, macro_fn, loc, lhs_start, op_tok, op_tok + 1,
+			  cp_lexer_peek_token (parser->lexer));
+	      cp_note_dependent_operator (expr, lhs_start, op_tok, op_tok + 1,
+					  cp_lexer_peek_token (parser->lexer));
               /* TODO: build_x_modify_expr doesn't honor the location,
                  so we must set it here.  */
               expr.set_location (loc);

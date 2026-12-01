@@ -7382,6 +7382,7 @@ extern tree build_user_type_conversion		(tree, tree, int,
 						 tsubst_flags_t);
 extern tree select_function_for_call		(tree, vec<tree, va_gc> **,
 						 tsubst_flags_t);
+extern tree *macro_expr_op_slot;
 extern tree select_method_for_call		(tree, tree, vec<tree, va_gc> **,
 						 tsubst_flags_t);
 extern tree build_new_function_call		(tree, vec<tree, va_gc> **,
@@ -9641,6 +9642,9 @@ extern bool cp_immediate_injection (tree, tree, location_t);
 extern tree cp_macro_expansion_context (location_t);
 extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
+extern bool cp_dependent_operator_site_p (tree);
+extern void cp_dependent_operator_copy (tree, tree);
+extern tree cp_operator_macro_instantiate (tree, tree, tree);
 extern int late_parse_depth;
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);

@@ -5308,6 +5308,12 @@ select_function_for_call (tree fn, vec<tree, va_gc> **args,
 /* M8: set while build_new_method_call only selects a function.  */
 static bool macro_expr_selecting;
 
+/* M8, operator form: while the parser builds an operator expression whose
+   operand tokens it knows, this points to where build_new_op and
+   build_op_subscript store an annotated operator function they select,
+   instead of building the call.  */
+tree *macro_expr_op_slot;
+
 /* M8: likewise for the member function call INSTANCE.FNS (ARGS), FNS a
    BASELINK.  */
 
@@ -7576,6 +7582,15 @@ build_new_op (const op_location_t &loc, enum tree_code code, int flags,
 	  if (overload)
 	    *overload = error_mark_node;
 	}
+      else if (macro_expr_op_slot
+	       && TREE_CODE (cand->fn) == FUNCTION_DECL
+	       && !cand->rewritten ()
+	       && macro_expr_annotation (cand->fn))
+	{
+	  /* M8.  */
+	  *macro_expr_op_slot = cand->fn;
+	  result = error_mark_node;
+	}
       else if (TREE_CODE (cand->fn) == FUNCTION_DECL)
 	{
 	  if (overload)
@@ -7944,6 +7959,14 @@ build_op_subscript (const op_location_t &loc, tree obj,
 		     TREE_TYPE (obj), build_tree_list_vec (*args));
 	      print_z_candidates (loc, candidates);
 	    }
+	  result = error_mark_node;
+	}
+      else if (macro_expr_op_slot
+	       && TREE_CODE (cand->fn) == FUNCTION_DECL
+	       && macro_expr_annotation (cand->fn))
+	{
+	  /* M8.  */
+	  *macro_expr_op_slot = cand->fn;
 	  result = error_mark_node;
 	}
       else if (TREE_CODE (cand->fn) == FUNCTION_DECL

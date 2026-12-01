@@ -21722,6 +21722,12 @@ require_deduced_type (tree decl, tsubst_flags_t complain)
 
       if (warning_suppressed_p (decl) && seen_error ())
 	/* We probably already complained about deduction failure.  */;
+      else if ((complain & tf_error) && macro_expr_annotation (decl)
+	       && DECL_OVERLOADED_OPERATOR_P (decl))
+	/* M8.  */
+	error ("expression macro %qD is selected by a call, by a rewritten "
+	       "candidate, or by an operator expression for which the "
+	       "operator form is not implemented", decl);
       else if ((complain & tf_error) && macro_expr_annotation (decl))
 	/* M8.  */
 	error ("%qD is an expression macro: write %<%E!(...)%> to call it",

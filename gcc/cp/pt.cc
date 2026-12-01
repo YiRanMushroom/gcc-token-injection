@@ -21841,9 +21841,21 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	    r = convert_from_reference (r);
 	  }
 	else
-	  r = build_x_indirect_ref (input_location, r, RO_UNARY_STAR,
-				    templated_operator_saved_lookups (t),
-				    complain|decltype_flag);
+	  {
+	    /* M8.  */
+	    tree m8fn = NULL_TREE;
+	    tree *m8saved = macro_expr_op_slot;
+	    bool m8site = flag_proc_macro && cp_dependent_operator_site_p (t);
+	    macro_expr_op_slot = m8site ? &m8fn : NULL;
+	    r = build_x_indirect_ref (input_location, r, RO_UNARY_STAR,
+				      templated_operator_saved_lookups (t),
+				      complain|decltype_flag);
+	    macro_expr_op_slot = m8saved;
+	    if (m8fn)
+	      RETURN (cp_operator_macro_instantiate (t, m8fn, args));
+	    if (m8site && processing_template_decl)
+	      cp_dependent_operator_copy (t, r);
+	  }
 
 	if (REF_PARENTHESIZED_P (t))
 	  r = force_paren_expr (r);
@@ -21993,9 +22005,22 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
     case POSTINCREMENT_EXPR:
       op1 = tsubst_non_call_postfix_expression (TREE_OPERAND (t, 0),
 						args, complain, in_decl);
-      RETURN (build_x_unary_op (input_location, TREE_CODE (t), op1,
-				templated_operator_saved_lookups (t),
-				complain|decltype_flag));
+      {
+	/* M8.  */
+	tree m8fn = NULL_TREE;
+	tree *m8saved = macro_expr_op_slot;
+	bool m8site = flag_proc_macro && cp_dependent_operator_site_p (t);
+	macro_expr_op_slot = m8site ? &m8fn : NULL;
+	tree r = build_x_unary_op (input_location, TREE_CODE (t), op1,
+				   templated_operator_saved_lookups (t),
+				   complain|decltype_flag);
+	macro_expr_op_slot = m8saved;
+	if (m8fn)
+	  RETURN (cp_operator_macro_instantiate (t, m8fn, args));
+	if (m8site && processing_template_decl)
+	  cp_dependent_operator_copy (t, r);
+	RETURN (r);
+      }
 
     case BIT_NOT_EXPR:
       if (identifier_p (TREE_OPERAND (t, 0)))
@@ -22018,10 +22043,23 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
     case UNARY_PLUS_EXPR:  /* Unary + */
     case REALPART_EXPR:
     case IMAGPART_EXPR:
-      RETURN (build_x_unary_op (input_location, TREE_CODE (t),
-				RECUR (TREE_OPERAND (t, 0)),
-				templated_operator_saved_lookups (t),
-				complain|decltype_flag));
+      {
+	/* M8.  */
+	tree o = RECUR (TREE_OPERAND (t, 0));
+	tree m8fn = NULL_TREE;
+	tree *m8saved = macro_expr_op_slot;
+	bool m8site = flag_proc_macro && cp_dependent_operator_site_p (t);
+	macro_expr_op_slot = m8site ? &m8fn : NULL;
+	tree r = build_x_unary_op (input_location, TREE_CODE (t), o,
+				   templated_operator_saved_lookups (t),
+				   complain|decltype_flag);
+	macro_expr_op_slot = m8saved;
+	if (m8fn)
+	  RETURN (cp_operator_macro_instantiate (t, m8fn, args));
+	if (m8site && processing_template_decl)
+	  cp_dependent_operator_copy (t, r);
+	RETURN (r);
+      }
 
     case EXCESS_PRECISION_EXPR:
       {
@@ -22098,6 +22136,11 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	warning_sentinel s4(warn_tautological_compare, was_dep);
 	warning_sentinel s5(warn_address, was_dep);
 
+	/* M8.  */
+	tree m8fn = NULL_TREE;
+	tree *m8saved = macro_expr_op_slot;
+	bool m8site = flag_proc_macro && cp_dependent_operator_site_p (t);
+	macro_expr_op_slot = m8site ? &m8fn : NULL;
 	tree r = build_x_binary_op
 	  (input_location, TREE_CODE (t),
 	   op0,
@@ -22111,6 +22154,11 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	   templated_operator_saved_lookups (t),
 	   /*overload=*/NULL,
 	   complain|decltype_flag);
+	macro_expr_op_slot = m8saved;
+	if (m8fn)
+	  RETURN (cp_operator_macro_instantiate (t, m8fn, args));
+	if (m8site && processing_template_decl)
+	  cp_dependent_operator_copy (t, r);
 	if (EXPR_P (r))
 	  copy_warning (r, t);
 
@@ -22156,6 +22204,11 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	  tsubst_call_args (c, args, complain, in_decl, index_exp_list);
 
 	  tree r;
+	  /* M8.  */
+	  tree m8fn = NULL_TREE;
+	  tree *m8saved = macro_expr_op_slot;
+	  bool m8site = flag_proc_macro && cp_dependent_operator_site_p (t);
+	  macro_expr_op_slot = m8site ? &m8fn : NULL;
 	  if (vec_safe_length (index_exp_list) == 1
 	      && !PACK_EXPANSION_P (index_exp_list[0]))
 	    r = grok_array_decl (EXPR_LOCATION (t), op1,
@@ -22165,11 +22218,29 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	    r = grok_array_decl (EXPR_LOCATION (t), op1,
 				 NULL_TREE, &index_exp_list,
 				 complain | decltype_flag);
+	  macro_expr_op_slot = m8saved;
+	  if (m8fn)
+	    RETURN (cp_operator_macro_instantiate (t, m8fn, args));
+	  if (m8site && processing_template_decl)
+	    cp_dependent_operator_copy (t, r);
 	  RETURN (r);
 	}
-      RETURN (build_x_array_ref (EXPR_LOCATION (t), op1,
-				 RECUR (TREE_OPERAND (t, 1)),
-				 complain|decltype_flag));
+      {
+	/* M8.  */
+	tree o = RECUR (TREE_OPERAND (t, 1));
+	tree m8fn = NULL_TREE;
+	tree *m8saved = macro_expr_op_slot;
+	bool m8site = flag_proc_macro && cp_dependent_operator_site_p (t);
+	macro_expr_op_slot = m8site ? &m8fn : NULL;
+	tree r = build_x_array_ref (EXPR_LOCATION (t), op1, o,
+				    complain|decltype_flag);
+	macro_expr_op_slot = m8saved;
+	if (m8fn)
+	  RETURN (cp_operator_macro_instantiate (t, m8fn, args));
+	if (m8site && processing_template_decl)
+	  cp_dependent_operator_copy (t, r);
+	RETURN (r);
+      }
 
     case OMP_ARRAY_SECTION:
       {
@@ -22374,10 +22445,20 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	tree lhs = RECUR (TREE_OPERAND (t, 0));
 	tree rhs = RECUR (TREE_OPERAND (t, 2));
 
+	/* M8.  */
+	tree m8fn = NULL_TREE;
+	tree *m8saved = macro_expr_op_slot;
+	bool m8site = flag_proc_macro && cp_dependent_operator_site_p (t);
+	macro_expr_op_slot = m8site ? &m8fn : NULL;
 	tree r = build_x_modify_expr
 	  (EXPR_LOCATION (t), lhs, TREE_CODE (TREE_OPERAND (t, 1)), rhs,
 	   templated_operator_saved_lookups (t),
 	   complain|decltype_flag);
+	macro_expr_op_slot = m8saved;
+	if (m8fn)
+	  RETURN (cp_operator_macro_instantiate (t, m8fn, args));
+	if (m8site && processing_template_decl)
+	  cp_dependent_operator_copy (t, r);
 	/* TREE_NO_WARNING must be set if either the expression was
 	   parenthesized or it uses an operator such as >>= rather
 	   than plain assignment.  In the former case, it was already
