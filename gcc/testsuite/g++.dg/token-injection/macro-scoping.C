@@ -1,0 +1,97 @@
+// P4380R1 §3, project form (raw-token macro) — the name before `!` is found by ordinary function-name lookup
+// The paper describes no lookup rules for macros.  PROJECT DESIGN
+// (milestones-r1.md, M4): a macro is an ordinary consteval function, so
+// unqualified lookup, hiding, using-declarations, using-directives,
+// declaration order and using-declarations work as for any function call.
+// Every macro has the same signature (receiver, args), so there is nothing
+// to overload on: two visible macros of one name are ambiguous.
+// { dg-do compile { target c++26 } }
+// { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
+
+#include <meta>
+
+using seq = std::meta::token_sequence;
+
+consteval auto one(seq, seq) -> seq { return ^^{ 1 }; }
+
+namespace lib {
+  consteval auto two(seq, seq) -> seq { return ^^{ 2 }; }
+  consteval auto one(seq, seq) -> seq { return ^^{ 11 }; }   // hides ::one in here
+  static_assert(one!() == 11);
+  static_assert(two!() == 2);
+}
+
+static_assert(one!() == 1);
+
+namespace user {
+  using lib::two;
+  static_assert(two!() == 2);
+  static_assert(one!() == 1);
+}
+
+namespace user2 {
+  using namespace lib;
+  static_assert(two!() == 2);
+}
+
+constexpr int a = two!();
+
+constexpr int b = later!();
+consteval auto later(seq, seq) -> seq { return ^^{ 3 }; }
+static_assert(later!() == 3);
+
+// A namespace-scope macro is usable inside a class and a function body.
+struct S {
+  static constexpr int w = one!();
+};
+static_assert(S::w == 1);
+constexpr int f() { return one!() + 1; }
+static_assert(f() == 2);
+
+// A block-scope function declaration is found first; it redeclares ::one.
+constexpr int g() {
+  consteval auto one(seq, seq) -> seq;
+  return one!();
+}
+static_assert(g() == 1);
+
+// Using-declarations that bring in two macros of one name: ambiguous, as
+// for two functions with the same signature.
+namespace more { consteval auto one(seq, seq x) -> seq { return x; } }
+namespace merged {
+  using ::one;
+  using more::one;
+  constexpr int amb = one!(7);
+}
+namespace picked {
+  using more::one;
+  static_assert(one!(7) == 7);
+}
+
+// DECISION NEEDED: argument-dependent lookup for a macro invocation.
+// Every argument has type std::meta::token_sequence, so ordinary ADL would add
+// namespace std::meta to the lookup of any unqualified `name!(x)` that has at
+// least one argument, making e.g. `id!(x)` or `tokenize!(x)` find the library
+// functions (those are not viable or do not return a sequence, but a
+// same-named user function could become ambiguous with a future library
+// one).  Assumed: ordinary rules, ADL included; nothing in namespace std::meta
+// is invoked here, so the test does not depend on the choice.
+namespace adl_free { consteval auto id(seq, seq x) -> seq { return x; } static_assert(id!(5) == 5); }
+
+// A static member function of a class used as a macro inside that same class:
+// its body is not complete until the closing brace, so the call is not yet a
+// constant expression there.
+struct T {
+  static consteval auto five(seq, seq) -> seq { return ^^{ 5 }; }
+  static constexpr int early = five!();
+  int late() { return five!(); }          // fine: function bodies are complete-class context
+};
+
+// Expected diagnostics, as the compiler reports them (line numbers are absolute).
+// { dg-error "macro 'two' has not been declared" "" { target *-*-* } 37 }
+// { dg-error "macro 'later' has not been declared" "" { target *-*-* } 39 }
+// { dg-error "call of overloaded 'one.std::meta::token_sequence, std::meta::token_se" "" { target *-*-* } 64 }
+// { dg-message "there are 2 candidates" "" { target *-*-* } 64 }
+// { dg-message "candidate 1: 'consteval seq one.seq, seq.'" "" { target *-*-* } 15 }
+// { dg-message "candidate 2: 'consteval seq more::one.seq, seq.'" "" { target *-*-* } 60 }
+// { dg-error "'static consteval seq T::five.seq, seq.' called in a constant expressi" "" { target *-*-* } 86 }
