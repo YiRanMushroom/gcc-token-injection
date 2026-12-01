@@ -784,37 +784,17 @@ static GTY (()) hash_map<tree, tree> *token_refl_ranges;
 /* Constructor -> range of its mem-initializer-list.  */
 static GTY (()) hash_map<tree, tree> *token_refl_minit_ranges;
 
-/* FUNCTION_DECL -> range of the declaration head (everything before the
-   body, the ctor-initializer, `try', `=' or `;') of its definition, and
-   of its first declaration that is not a definition.  */
-static GTY (()) hash_map<tree, tree> *token_refl_head_def_ranges;
-static GTY (()) hash_map<tree, tree> *token_refl_head_decl_ranges;
-
-/* The first token of the declaration being parsed: set on entry to
-   cp_parser_declaration, cp_parser_member_declaration and
-   cp_parser_declaration_statement.  */
-static cp_token *token_refl_decl_start;
-
-enum { TOKEN_REFL_RANGE, TOKEN_REFL_MINIT, TOKEN_REFL_HEAD_DEF,
-       TOKEN_REFL_HEAD_DECL };
-
 /* Record that the tokens [FIRST, LAST) of the pristine copy belong to
    DECL.  */
 
 void
 note_token_reflection_range (tree decl, unsigned first, unsigned last,
-			     int which)
+			     bool minit)
 {
   hash_map<tree, tree> *&map
-    = (which == TOKEN_REFL_MINIT ? token_refl_minit_ranges
-       : which == TOKEN_REFL_HEAD_DEF ? token_refl_head_def_ranges
-       : which == TOKEN_REFL_HEAD_DECL ? token_refl_head_decl_ranges
-       : token_refl_ranges);
+    = minit ? token_refl_minit_ranges : token_refl_ranges;
   if (!map)
     map = hash_map<tree, tree>::create_ggc (64);
-  /* Of the declarations that are not definitions, the first one counts.  */
-  if (which == TOKEN_REFL_HEAD_DECL && map->get (decl))
-    return;
   map->put (decl, build_tree_list (size_int (first), size_int (last)));
 }
 
@@ -823,7 +803,7 @@ note_token_reflection_range (tree decl, unsigned first, unsigned last,
 
 static void
 cp_parser_note_tokens (tree decl, cp_token *first, cp_token *last,
-		       int which = TOKEN_REFL_RANGE)
+		       bool minit = false)
 {
   if (!flag_token_reflections
       || !decl
@@ -832,24 +812,7 @@ cp_parser_note_tokens (tree decl, cp_token *first, cp_token *last,
       || last < first)
     return;
   note_token_reflection_range (decl, first - token_refl_first,
-			       last - token_refl_first, which);
-}
-
-/* For std::meta::declaration_tokens_of: the declaration that started at
-   token_refl_decl_start and whose head ends before END declared DECL.
-   DEFINITION_P says whether it is the function-definition.  */
-
-static void
-cp_parser_note_declaration_head (tree decl, cp_token *end, bool definition_p)
-{
-  if (!flag_token_reflections || !decl || decl == error_mark_node)
-    return;
-  decl = STRIP_TEMPLATE (decl);
-  if (TREE_CODE (decl) != FUNCTION_DECL)
-    return;
-  cp_parser_note_tokens (decl, token_refl_decl_start, end,
-			 definition_p ? TOKEN_REFL_HEAD_DEF
-			 : TOKEN_REFL_HEAD_DECL);
+			       last - token_refl_first, minit);
 }
 
 /* Create a new main C++ lexer, the lexer that gets tokens from the
@@ -10691,27 +10654,15 @@ token_refl_build (location_t loc, unsigned first, unsigned last,
 /* The tokens of a part of DECL as a reflection of kind REFLECT_TOKENS, or
    NULL_TREE if none are recorded.  KIND is 0 for the default argument of
    the PARM_DECL DECL, 1 for the default member initializer of the
-   FIELD_DECL DECL, 2 for the mem-initializer-list, 3 for the body and 4
-   for the declaration head of the FUNCTION_DECL DECL.  */
+   FIELD_DECL DECL, 2 for the mem-initializer-list and 3 for the body of
+   the FUNCTION_DECL DECL.  */
 
 tree
 token_reflection_of (location_t loc, tree decl, int kind)
 {
-  if (!token_refl_pristine || (kind != 4 && !token_refl_ranges))
+  if (!token_refl_ranges)
     return NULL_TREE;
   tree r = NULL_TREE, where = NULL_TREE;
-  if (kind == 4)
-    {
-      /* The head of the definition, else of the first declaration.  */
-      if (token_refl_head_def_ranges)
-	r = token_refl_lookup (token_refl_head_def_ranges, decl, &where);
-      if (!r && token_refl_head_decl_ranges)
-	r = token_refl_lookup (token_refl_head_decl_ranges, decl, &where);
-      if (!r)
-	return NULL_TREE;
-      return token_refl_build (loc, tree_to_uhwi (TREE_PURPOSE (r)),
-			       tree_to_uhwi (TREE_VALUE (r)));
-    }
   if (kind == 0)
     {
       tree fn = DECL_CONTEXT (decl);
@@ -18591,8 +18542,6 @@ cp_parser_jump_statement (cp_parser* parser, tree &std_attrs)
 static void
 cp_parser_declaration_statement (cp_parser* parser)
 {
-  auto tds = make_temp_override (token_refl_decl_start,
-				 parser->lexer->next_token);
   void *p;
 
   /* Get the high-water mark for the DECLARATOR_OBSTACK.  */
@@ -19130,8 +19079,6 @@ cp_parser_declaration_seq_opt (cp_parser* parser)
 static void
 cp_parser_declaration (cp_parser* parser, tree prefix_attrs)
 {
-  auto tds = make_temp_override (token_refl_decl_start,
-				 parser->lexer->next_token);
   int saved_pedantic, saved_long_long;
 
   /* Check for the `__extension__' keyword.  */
@@ -21428,7 +21375,7 @@ cp_parser_ctor_initializer_opt (cp_parser* parser)
   cp_parser_mem_initializer_list (parser);
   /* For std::meta::member_initializers_of.  */
   cp_parser_note_tokens (current_function_decl, minit_first,
-			 parser->lexer->next_token, TOKEN_REFL_MINIT);
+			 parser->lexer->next_token, /*minit=*/true);
 }
 
 /* Parse a mem-initializer-list.
@@ -27711,8 +27658,6 @@ cp_parser_init_declarator (cp_parser* parser,
 
   /* Peek at the next token.  */
   token = cp_lexer_peek_token (parser->lexer);
-  /* Where the head of the declaration ends (token reflections).  */
-  cp_token *head_end = token;
 
   bool bogus_implicit_tmpl = false;
 
@@ -27984,7 +27929,6 @@ cp_parser_init_declarator (cp_parser* parser,
       decl = start_decl (declarator, decl_specifiers,
 			 range_for_decl_p? SD_INITIALIZED : is_initialized,
 			 attributes, prefix_attributes, &pushed_scope);
-      cp_parser_note_declaration_head (decl, head_end, false);
       cp_finalize_omp_declare_simd (parser, decl);
       cp_finalize_oacc_routine (parser, decl, false);
       /* Adjust location of decl if declarator->id_loc is more appropriate:
@@ -32732,9 +32676,6 @@ cp_parser_member_specification_opt (cp_parser* parser)
 static void
 cp_parser_member_declaration (cp_parser* parser)
 {
-  auto tds = make_temp_override (token_refl_decl_start,
-				 parser->lexer->next_token);
-  cp_token *head_end = NULL;
   cp_decl_specifier_seq decl_specifiers;
   tree prefix_attributes;
   tree decl;
@@ -33223,7 +33164,6 @@ cp_parser_member_declaration (cp_parser* parser)
 	      first_attribute = attributes;
 	      /* Combine the attributes.  */
 	      attributes = attr_chainon (prefix_attributes, attributes);
-	      head_end = parser->lexer->next_token;
 
 	      /* If it's an `=', then we have a constant-initializer or a
 		 pure-specifier.  It is not correct to parse the
@@ -33417,7 +33357,6 @@ cp_parser_member_declaration (cp_parser* parser)
 		  decl = grokfield (declarator, &decl_specifiers,
 				    initializer, /*init_const_expr_p=*/true,
 				    asm_specification, attributes);
-		  cp_parser_note_declaration_head (decl, head_end, false);
 
 		  /* For std::meta::default_initializer_of.  */
 		  if (flag_token_reflections
@@ -37920,8 +37859,6 @@ cp_parser_function_definition_from_specifiers_and_declarator
       parser->omp_declare_simd = NULL;
       cp_finalize_oacc_routine (parser, current_function_decl, true);
       parser->oacc_routine = NULL;
-      cp_parser_note_declaration_head (current_function_decl,
-				       parser->lexer->next_token, true);
     }
 
   if (!success_p)
@@ -38629,7 +38566,6 @@ cp_parser_save_member_function_body (cp_parser* parser,
   /* Save away the tokens that make up the body of the
      function.  */
   first = parser->lexer->next_token;
-  cp_parser_note_declaration_head (fn, first, true);
 
   if (cp_lexer_next_token_is_keyword (parser->lexer, RID_TRANSACTION_RELAXED))
     cp_lexer_consume_token (parser->lexer);
