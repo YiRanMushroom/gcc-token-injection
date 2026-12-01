@@ -861,3 +861,237 @@ All three are compiler builtins behind `<meta>` functions.
   independent of how the macro was found.
 - `cur_consteval_block` tells any builtin whether it runs inside a
   `consteval` block that is being parsed, and with which parser.
+
+
+## M10: declaration cloning (P4380R1 §2.7 to §2.9)
+
+Flag: `-ftoken-injection`. The paper gives the API (§4.1) and three
+examples and no wording; everything below that is not in the API listing
+is a decision of this implementation.
+
+### What exists
+
+| Construct | Status |
+|---|---|
+| `clone_naming`, `template_list_options`, `argument_list_options` | aggregates in `<meta>`, the paper's members and defaults |
+| `declaration_of(info, clone_naming = {})` | a declaration description of a function, a function template or any other template |
+| `is_declaration_spec(info)` | true exactly for descriptions |
+| `make_override(info)`, `make_noexcept(info)` | a new description with the transformation added |
+| `\(d)` | the tokens of the declaration head; the user writes `\(d) { body }` or `\(d);` |
+| `template_parameter_list_for(d, {.defaults})` | `class T0, size_t T1, class... T2` |
+| `template_argument_list_for(d)` | `T0, T1, T2...` |
+| `argument_list_for(d, {.forward})` | `static_cast<decltype(p0)&&>(p0), p1...` or `p0, p1...` |
+| `forwarding_call_for(d, receiver, {.forward})` | the call of the source with the clone's parameters |
+
+Exit examples, all compiled and run by `check-g++`:
+`clone-exit-logging-vector.C` (the non-template `LoggingVectorInt` clones
+the 48 named member functions and member function templates of the real
+`std::vector<int>` and forwards each with `forwarding_call_for`; the
+paper's `main` unchanged), `clone-exit-mocking.C` (`MockCalculator`, the
+paper's §2.8 with `make_override`, `make_noexcept`, `argument_list_for`,
+default arguments), `clone-bindings-head.C` (§2.9: partial specializations
+of `std::tuple_size` / `std::tuple_element` injected into `std` from
+`template_parameter_list_for` / `template_argument_list_for` of a class
+template). The first two are not class templates and the third has no
+annotation hooks because M6 and M9 are not in this tree.
+
+One real output, for `std::vector<int>::insert(const_iterator, It, It)`
+(`stringize`; `^^X` is an entity token):
+
+    \(d):  template<class T0,class T1=^^std::_RequireInputIter<T0 > >constexpr
+           ^^std::vector<int>::iterator insert(^^std::vector<int>::const_iterator p0,T0 p1,T0 p2)
+    call:  ( impl).template insert<T0,T1 >(static_cast<decltype(p0)&& >(p0),
+           static_cast<decltype(p1)&& >(p1),static_cast<decltype(p2)&& >(p2))
+
+### Representation
+
+- A description is a `REFLECT_EXPR` of the new kind `REFLECT_DECL_SPEC`
+  (`cp-tree.h`). Its handle is a `TREE_VEC` of five: the `FUNCTION_DECL` or
+  `TEMPLATE_DECL` (`DECL_SPEC_DECL`), the replacement name as a `TOKEN_SEQ`
+  or null (`DECL_SPEC_NAME`), the two prefixes as identifiers
+  (`DECL_SPEC_TPREFIX`, `DECL_SPEC_PPREFIX`) and the transformations as an
+  `INTEGER_CST` (`DECL_SPEC_FLAGS`: 1 override, 2 noexcept).
+- **Nothing is cloned when the description is made.** Every fragment is
+  built from the source's trees when it is asked for, by `struct
+  decl_cloner` in `parser.cc` (it needs `cp_token`). The description is a
+  value: `make_override` copies the vector and sets a bit.
+- The kind was added next to `REFLECT_TOKENS` everywhere that one is
+  special: `compare_reflections` (`decl_specs_equal_p`),
+  `display_string_of` and `%E` (`<declaration description of f(int)>`),
+  mangling (`sorry`), visibility (TU-local), `cp_walk_subtrees` (opaque),
+  the template argument hash, `tsubst_expr` (returned unchanged),
+  `value_dependent_expression_p` (never dependent).
+- No new builtin function: three new operations of `__builtin_token_seq`
+  (7 `declaration_of`, 8 the transformations, 9 the four fragments) and
+  one of `__builtin_token_query` (4 `is_declaration_spec`).
+  `\(d)` needs nothing in `<meta>`: `__interp` already sends every `info`
+  to `__builtin_token_seq(1, r)`, which now returns the head when `r` is a
+  description instead of one entity token.
+- `for_each_template_parm` (`pt.cc`) is no longer `static`.
+
+### What the head is made of
+
+In this order: `template < parameters >`, `requires ( C )` for the
+template-head constraints, `static`, `consteval` or `constexpr`,
+`explicit`, the return type (not for constructors and conversion
+functions), the name, `( parameters )`, cv-qualifiers, ref-qualifier,
+`noexcept` (only after `make_noexcept`), `override` (only after
+`make_override`), `requires ( C )` for a trailing requires-clause of a
+template. No body, no `;`.
+
+- **Types.** A type that does not depend on a template parameter is one
+  entity token (the M3 `CPP_PREPARSED_EXPR` holding the reflection of the
+  type), so it means the same wherever the clone lands, private member
+  types included. A dependent type is written out with the clone's
+  parameter names where its structure is simple: the clone's own template
+  parameters, cv-qualifiers, `*`, `&`, `&&`, pack expansions, `typename
+  T0::a::b`, `auto` / `decltype(auto)`, `TT<args>` for a template template
+  parameter, specializations of namespace-scope class templates and alias
+  template specializations (entity token of the template, then the
+  arguments). Every other dependent type (arrays and functions of
+  dependent types, `decltype(expr)`, members of dependent class template
+  specializations by `TEMPLATE_ID`, templates nested in dependent classes)
+  is one entity token holding the dependent type itself.
+- **Expressions** (default arguments, default template arguments that are
+  not types, constraint-expressions, constant template arguments inside a
+  dependent type) have no token form, the tokens are gone after parsing.
+  A reference to a constant template parameter of the clone is its name;
+  an empty or simple braced-init-list is written with braces; everything
+  else is one `CPP_PREPARSED_EXPR` token holding the expression tree
+  (the parser reads it as a finished primary-expression).
+- **What a dependent tree in a token means.** GCC identifies a template
+  parameter by level and index, not by declaration, so a dependent type or
+  expression of the source means the clone's parameters *when the clone's
+  template parameter list is at the same depth as the source's*: a
+  namespace-scope function template cloned at namespace scope or into a
+  non-template class, a member template of a class template
+  *specialization* (levels are reduced by the partial instantiation)
+  cloned into a non-template class. This is what makes dependent default
+  arguments, `decltype(t + u)` return types (which even name the source's
+  parameters) and constraints work today (`clone-dependent.C`). Cloned
+  into a class template (M6, `sorry` today) the levels would be off by
+  one; that case needs a `tsubst` of those trees with a level shift, or
+  token ranges kept at parse time.
+- **Members of a class template specialization.** Default arguments are
+  instantiated on demand in GCC: the head calls `tsubst_default_argument`
+  for a non-template member, and substitutes the enclosing arguments
+  (`processing_template_decl` raised) for a member template. Constraints
+  of a member template are kept in terms of the most general template:
+  they are substituted the same way (`tsubst_constraint`) and then
+  unshared, because atomic constraints are identified by the address of
+  their expression and sharing the source's expression tripped an
+  assertion in `parameter_mapping_equivalent_p`.
+- **Parameter names**: `p0`, `p1`, ... in declaration order; an explicit
+  object parameter is `this T p0` and counts. **Template parameter
+  names**: `T0`, `T1`, ... for the innermost list, unnamed ones included.
+  A constrained parameter (`std::integral I`) becomes `class T0` plus the
+  constraint in the `requires` after the template head (GCC folds
+  type-constraints into `TEMPLATE_PARMS_CONSTRAINTS`).
+- **Name.** `clone_naming::name` if not empty, spliced as it is; else the
+  source's identifier, `operator` plus the operator's tokens, or
+  `operator` plus the type for a conversion function.
+
+### Decisions (the paper is silent on each)
+
+1. **Decl-specifiers are part of the head**: `static`, `constexpr` /
+   `consteval`, `explicit`. So a clone of a `constexpr` function is
+   `constexpr` (all of `std::vector`), and `constexpr \(d)` on such a
+   source is the error "duplicate 'constexpr'". `virtual`, `inline`,
+   `friend` and attributes are not cloned. Nothing can be written before
+   `\(d)` when the source is a template (the head starts with
+   `template<...>`). The drafts wrote `constexpr \(d)` everywhere; changed
+   there.
+2. **noexcept is stripped**, also `noexcept(expr)`, as §2.8 says;
+   `make_noexcept` gives the unconditional form, also on templates. The
+   paper calls this an open question.
+3. **Errors, not exceptions.** Every misuse (`declaration_of` of
+   something else, `make_override` on a template or a non-member, a
+   fragment function on a non-description, a non-terminal pack in
+   `template_argument_list_for`) is an error at the user's call and makes
+   the evaluation non-constant. The other `<meta>` functions throw
+   `std::meta::exception`; these are builtins of the token family, which
+   never did.
+4. **What `declaration_of` accepts**: any function except a destructor
+   (constructors, operators, conversion functions, static and explicit
+   object member functions, free functions), function templates, and any
+   other template (class, alias, variable template, concept) for the two
+   template lists. `\(d)` of a non-function template is an error; a
+   constructor needs `clone_naming::name` (it is then a constructor of the
+   class it is injected into if the name is that class).
+5. **Equality** is structural: same source, same name tokens, same
+   prefixes, same transformations. `declaration_of(^^f) ==
+   declaration_of(^^f)`. A description is not a function, type or
+   template for any other query.
+6. **`make_override`** needs an implicit object member function that is
+   not a template; whether it overrides anything is checked where the
+   clone is injected ("marked 'override', but does not override").
+   Applying it twice is the same as once. `final` and `virtual` of the
+   source are not carried over.
+7. **`forwarding_call_for` on a member function**:
+   `static_cast<cv C ref>(receiver).name(args)` where `C` is the *source's
+   class* (an entity token) and `cv`/`ref` the member's qualifiers; no
+   cast (`(receiver).name(args)`) when the member has neither. The cast is
+   what makes each clone call the overload it was cloned from (`get()` /
+   `get() const`, `&` / `&&`). Consequence: the receiver has to be a `C`
+   or derived from it; duck typing on another class works only for
+   unqualified members.
+8. **The name in the call is the source's**, looked up as a member by
+   identifier (so overload resolution runs again among the source class's
+   overloads with the clone's parameter types), never
+   `clone_naming::name`. Operators are called as `.operator+=(args)`,
+   conversion functions as `.operator T()`.
+9. **Explicit template arguments in the call** ("which, if any, must be
+   provided explicitly?"): the leading template parameters up to the last
+   one that cannot be deduced from the function parameters (computed with
+   `for_each_template_parm` on the parameter types, non-deduced contexts
+   excluded); a trailing pack and deducible parameters after that point
+   are left to deduction; a parameter with a default argument that is not
+   deducible is passed (the clone may have been called with another
+   argument). `.template name<T0, T1>(...)` is written only when there is
+   at least one. Passing all of them was tried first and is wrong with
+   `{.forward = false}`: `T0` of `f(T0&&)` pinned to `int` cannot bind the
+   lvalue `p0`. A conversion function template gets none.
+10. **Static member functions**: `C::name(args)`, the receiver is not
+    used. **Free functions and function templates**: the entity token of
+    the function or template (`[: f :](args)`, `template [: t :]<T0>(args)`),
+    the receiver is not used. **Explicit object member functions**:
+    `(receiver).name(args)` without a cast and without `p0`; the clone's
+    body has no `this`, so the receiver is written with `p0`
+    (`^^{ p0.impl }`). **Constructors**: an error; use
+    `argument_list_for` in a mem-initializer.
+11. **`argument_list_for`** never lists an explicit object parameter. A
+    C variadic `...` is cloned in the head and absent from the list (it
+    cannot be forwarded).
+12. **Forwarding** is `static_cast<decltype(p)&&>(p)` for every parameter,
+    by-value ones included (they are moved), as §4.1 writes it.
+13. **`template_parameter_list_for` on a non-template** is the empty
+    sequence, `template_argument_list_for` too. With `{.defaults = false}`
+    no default argument is written (needed for partial specializations).
+    Constraints of the template are not in the list (they are in `\(d)`).
+14. **`clone_naming::name` is not checked.** Any tokens; what is not a
+    declarator-id fails where the clone is injected. `operator()` works.
+15. **Where a head may be injected** is not restricted: member function
+    into a namespace (`void f(int)`), free function into a class.
+    Qualifiers that make no sense there are the ordinary errors.
+16. **Locations.** All tokens of a fragment have the location of the
+    user's call that made it (the `\(d)` or the `forwarding_call_for(...)`),
+    so errors in a head point at the interpolation; the tokens of
+    `clone_naming::name` keep theirs.
+17. **Trailing requires-clause of a non-template member** (`void f()
+    requires C<T>` in a class template) is dropped: the clone would be a
+    non-templated function, where a requires-clause is ill-formed.
+
+### Adaptation of the draft tests
+
+13 drafts from `tests-draft/m10`, now `clone-*.C`, plus `clone-more.C`
+and `clone-dependent.C` written here. Changed: the two exit examples are
+non-template classes (M6); `clone-bindings-head.C` calls the hook from a
+`consteval` block and writes the injected member by hand (M9);
+`try`/`catch` of `std::meta::exception` became `dg-error` at the call
+(decision 3); `constexpr \(d)` (decision 1); "two descriptions are
+distinct" became structural equality (decision 5); the explicit object
+parameter is `p0` (so `argument_list_for` gives `p1`); the invented
+`template_parameters_of` was replaced; a template template argument that
+never matched was replaced; `dg-error` lines moved to where the tokens
+were made (decision 16). Negative tests prune the "in token sequence
+injected here" lines.
