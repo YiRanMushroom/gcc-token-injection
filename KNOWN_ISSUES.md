@@ -975,3 +975,53 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     nested unions. The enumerators are `class_`, `struct_`, `union_`
     (0, 1, 2); the names are this project's. Not tested: local classes of
     function templates, member classes of partial specializations.
+
+## X4 native_call
+
+144. **No positive dg test.** A working `native_call` needs a shared
+    library built before the test; only the error paths are in
+    `g++.dg/token-injection/native-call-*.C`. The positive path is the
+    CMake example in `contrib/token-injection/example` (CTest), run by
+    hand.
+145. **An exception leaving a native function kills the compiler**
+    (`terminate`, then "internal compiler error: Aborted"). So does a
+    crash in it; it runs in the compiler process with no isolation.
+146. **A failing evaluation can call again.** When the constant evaluation
+    around a `native_call` fails for another reason, GCC evaluates the
+    expression again to print diagnostics (up to three times), and the
+    native function runs each time. Errors of `native_call` itself are
+    printed up to three times for the same reason.
+147. **Host only.** The library runs in the compiler: it must be built for
+    the host. Cross compilers need a second, native toolchain for the
+    macro library; `NativeMacros.cmake` does not handle that.
+148. **libstdc++ of the macro library.** cc1plus has its own libstdc++
+    linked statically and exports some of its symbols; libraries are
+    loaded with `RTLD_DEEPBIND` so that they use the libstdc++.so they
+    were linked against, which must be found at load time (rpath or
+    `LD_LIBRARY_PATH`). Two libstdc++ copies in one process: fine for
+    strings and file streams, untested for `std::cout`/locale use.
+149. **`std::string_view` ABI is assumed**, not taken from the library:
+    `{ size_t len; const char *ptr; }` in registers. Right for libstdc++
+    on x86-64 and AArch64; a macro library built against another
+    standard library with a different layout would break silently.
+150. **Entity and value tokens lose their identity**: they reach the
+    native function as printed text (`^^forty`, `^^int`, `7`), and
+    returning that text does not give the entity back (`^^forty` is lexed
+    as a reflect-expression of the name).
+151. **Not tracked as a dependency by the compiler.** `-M` output does not
+    list the macro libraries or the files a native function reads; the
+    CMake helper adds the library dependency, the example adds the
+    embedded file by hand (`OBJECT_DEPENDS`).
+152. **Libraries are loaded at the first call**, so a wrong path in
+    `-fnative-macro-lib=` is silent in a translation unit that never
+    calls `native_call`. A path without a slash is searched like a system
+    library.
+153. **`PUBLIC`/`INTERFACE` in `target_native_macros`** propagate the
+    option only; consumers get neither the build-order dependency nor the
+    recompile-on-change dependency.
+154. **Speculative folds see a non-constant.** A `native_call` reached from
+    an evaluation that is not manifestly constant-evaluated is treated as
+    non-constant so that the function is not run twice; no case was found
+    where that is the only evaluation, but if there is one the diagnostic
+    will be "call to consteval function is not a constant expression".
+155. **Modules and PCH**: untested. No `invoke.texi` entry for the flags.

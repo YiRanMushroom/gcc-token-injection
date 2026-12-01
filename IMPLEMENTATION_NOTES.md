@@ -2151,3 +2151,114 @@ parameter is `p0` (so `argument_list_for` gives `p1`); the invented
 never matched was replaced; `dg-error` lines moved to where the tokens
 were made (decision 16). Negative tests prune the "in token sequence
 injected here" lines.
+
+## X4 native_call: natively compiled metafunctions
+
+User design of 2026-12-01. A native metafunction is ordinary run-time
+code in a shared library that the compiler loads; at the call site it is
+a compile-time call. It can do what constant evaluation cannot (read
+files, run a shader compiler, call a C library).
+
+    // only a declaration is needed in the translation unit that uses it
+    std::string_view make_getters(std::string_view tokens_text);
+    struct P { int x, y;
+      consteval { std::meta::queue_injection(
+        std::meta::native_call(^^make_getters, ^^{ x y })); } };
+
+    g++ -std=c++26 -fnative-macro-lib=./libmacros.so use.cpp
+
+- `consteval token_sequence std::meta::native_call(info fn, token_sequence args)`
+  in `<meta>`. Implementation: `__builtin_token_seq (10, fn, seq)`, i.e. one
+  more operation of the existing token builtin (no new builtin code, no
+  `metafns.gperf` entry: the token functions never were in that table).
+  (Operation 7 on the X4 branch; renumbered 10 in the integration merge,
+  because M10 uses 7, 8 and 9.)
+  `native_call ()` in `gcc/cp/parser.cc` does the work.
+- Flags: `-fnative-macro-lib=PATH` (C++/ObjC++, repeatable, kept in
+  `native_macro_libs`) and `-fnative-call`. `-fnative-macro-lib=` implies
+  `-fnative-call`, which implies `-ftoken-injection`. Without
+  `-fnative-call` a call of `native_call` is an error; with it and no
+  library the call is an error too ("no native macro library is loaded").
+  `-fproc-macro` is not involved.
+- Loading: at the first evaluated `native_call`, every library is
+  `dlopen`ed (`RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND`) and never closed. A
+  library that cannot be loaded is an error at that call (not at startup:
+  a translation unit that never calls pays nothing). `PATH` goes to
+  `dlopen` as written: without a slash it is searched like a system
+  library, so write `./libm.so`.
+- dlopen availability: build-b is configured with plugins enabled
+  (`ENABLE_PLUGIN`, `HAVE_DLFCN_H` in `auto-host.h`), `parser.cc` defines
+  `INCLUDE_DLFCN_H`, glibc has `dlopen` in libc. Nothing else was needed.
+  A configuration without `<dlfcn.h>` would not compile `parser.cc`.
+- Lookup: `dlsym` of the function's mangled name (`DECL_ASSEMBLER_NAME`)
+  in the libraries in command-line order. Namespaces and `extern "C"`
+  work. Not found: error naming the function and the symbol.
+- Signature check: one non-member function, return type and the only
+  parameter both `std::basic_string_view<char>`; anything else is an error
+  ("does not have the signature"). The call uses a
+  `struct { size_t len; const char *str; }` in place of
+  `std::string_view`: same layout as libstdc++'s and passed and returned
+  the same way by the psABI (two registers on x86-64 and AArch64).
+- Argument text: what `source_text_of(args)` gives, i.e. the source text
+  as written (whitespace, newlines and comments between the first and the
+  last token kept) when the sequence is one piece of source, otherwise
+  `stringize(args)`. A preprocessor macro in the literal (the example's
+  `SHADER_PATH`) is expanded and gives the `stringize` form. Tokens
+  without a spelling are passed in their printed form: an entity token
+  `\(^^forty)` as `^^forty`, a type as `^^int`, a value token as the value
+  (`7`). The native function cannot turn those back into the entity.
+- Result: the returned text is copied at once (the memory stays owned by
+  the library; a `static std::string` per function is enough) and lexed
+  exactly like `std::meta::tokenize` (`lex_text_into_tokens`:
+  preprocessor macros in it are expanded, tokens are located at the call).
+- One evaluation of `native_call` is one call of the function:
+  - calls that take a token sequence are not memoized (M4), so two equal
+    calls are two calls;
+  - `native_call` marks the evaluation `state_dependent`, so a consteval
+    wrapper without token arguments (`consteval auto f() { return
+    native_call(...); }`) is not memoized either;
+  - speculative evaluations do not call. GCC folds an immediate invocation
+    several times before the real evaluation (`fold_for_warn` and
+    `cp_fully_fold` on a `return` operand, for instance), and inside the
+    call of a consteval function `manifestly_const_eval` is already
+    `mce_true`, so the builtin cannot tell from its own context.
+    `constexpr_global_ctx::outermost_manifestly_p` records whether the
+    outermost evaluation is manifestly constant-evaluated;
+    `cxx_constexpr_begin_native_call` makes the builtin non-constant
+    otherwise. Measured with a counting function: constexpr variable,
+    `static_assert`, consteval block, immediate invocation in an ordinary
+    function: one call each; a static member of a class template: one per
+    instantiation. Before the fix: up to three.
+- An exception that leaves the native function is not handled: cc1plus is
+  built with `-fno-exceptions`, so `std::terminate` runs and the compiler
+  dies with "internal compiler error: Aborted" after the `what()` line.
+
+### CMake
+
+`contrib/token-injection/cmake/NativeMacros.cmake`:
+`target_native_macros(<target> <PRIVATE|PUBLIC|INTERFACE> <lib>...)` adds
+`-fnative-macro-lib=$<TARGET_FILE:lib>` for each library, a build-order
+dependency, and (not for `INTERFACE`) makes the target's objects depend on
+a stamp file that is touched when a library is relinked, so users
+recompile when a macro changes (checked with Ninja and Makefiles).
+`contrib/token-injection/example/`: MODULE library with `embed_file`
+(file content as one string literal token) and `make_getters`, and an
+executable with a CTest. With the uninstalled compiler of a build tree:
+
+    B=/opt/p3294/build-b; S=$B/x86_64-pc-linux-gnu/libstdc++-v3
+    INC="-B$B/gcc/ -nostdinc++ -I$S/include/x86_64-pc-linux-gnu -I$S/include -I<src>/libstdc++-v3/libsupc++"
+    LD="-L$S/src/experimental/.libs -L$S/src/.libs -B$S/src/.libs -Wl,-rpath,$S/src/.libs -L$B/x86_64-pc-linux-gnu/libgcc -Wl,-rpath,$B/gcc"
+    cmake -G Ninja -S contrib/token-injection/example -B <dir> \
+      -DCMAKE_CXX_COMPILER=$B/gcc/xg++ "-DCMAKE_CXX_FLAGS=$INC" \
+      "-DCMAKE_EXE_LINKER_FLAGS=$LD" "-DCMAKE_MODULE_LINKER_FLAGS=$LD"
+    cmake --build <dir> && ctest --test-dir <dir>
+
+The rpath matters for the macro library too: the compiler process loads
+it, and it must find the libstdc++ it was linked against.
+
+### Tests
+
+`g++.dg/token-injection/native-call-*.C` cover the error paths (flag off,
+no library, library that cannot be loaded, wrong signature, not a
+function). The positive path needs a prebuilt shared library, which dg
+does not make; it is covered by the CMake example (CTest) only.

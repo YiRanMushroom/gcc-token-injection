@@ -1237,6 +1237,9 @@ public:
      recent first: a TREE_LIST whose values are COMPOUND_EXPRs (target
      namespace or NULL_TREE, TOKEN_SEQ) located at the call.  */
   tree injection_queue = NULL_TREE;
+  /* X4: whether the outermost evaluation is manifestly constant-evaluated
+     (not a speculative fold).  */
+  bool outermost_manifestly_p = false;
 
   /* Constructor.  */
   constexpr_global_ctx ()
@@ -1389,6 +1392,22 @@ bool
 cxx_constexpr_quiet_p (const constexpr_ctx *ctx)
 {
   return ctx->quiet;
+}
+
+/* X4: std::meta::native_call is about to call native code.  Return false
+   if this is a speculative evaluation (folding for a warning and the
+   like, also when it is inside the call of an immediate function, where
+   ctx->manifestly_const_eval is already mce_true): the call must then not
+   happen.  Otherwise note that the evaluation depends on state, so the
+   constexpr calls around it are not memoized.  */
+
+bool
+cxx_constexpr_begin_native_call (const constexpr_ctx *ctx)
+{
+  if (!ctx->global->outermost_manifestly_p)
+    return false;
+  ctx->global->state_dependent = true;
+  return true;
 }
 
 /* Return ctx->manifestly_const_eval.  For use in reflect.cc.  */
@@ -11904,6 +11923,7 @@ cxx_eval_outermost_constant_expr (tree t, bool allow_non_constant,
   constexpr_ctx ctx = { &global_ctx, NULL, NULL, NULL, NULL, NULL, NULL,
 			allow_non_constant, strict,
 			!allow_non_constant ? mce_true : manifestly_const_eval };
+  global_ctx.outermost_manifestly_p = ctx.manifestly_const_eval == mce_true;
 
   /* Turn off -frounding-math for manifestly constant evaluation.  */
   warning_sentinel rm (flag_rounding_math,

@@ -765,6 +765,9 @@ extern enum cxx_dialect cxx_dialect;
 
 extern int max_tinst_depth;
 
+/* The arguments of -fnative-macro-lib=, in order.  */
+extern vec<const char *> native_macro_libs;
+
 /* Nonzero means that we should not issue warnings about problems that
    occur when the code is executed, because the code being processed
    is not expected to be executed.  This is set during parsing.  This

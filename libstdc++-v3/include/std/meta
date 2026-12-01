@@ -948,6 +948,16 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 			      __builtin_token_seq(3, __pieces...));
       }
 
+    /// The tokens of the text that the native function __fn, declared
+    /// std::string_view __fn(std::string_view) and defined in a library
+    /// given with -fnative-macro-lib=, returns for the text of __args.
+    consteval token_sequence
+    native_call(info __fn, token_sequence __args)
+    {
+      return token_sequence(__token_tag(),
+			    __builtin_token_seq(10, __fn, __args._M_info()));
+    }
+
     consteval const char*
     stringize(token_sequence __s)
     { return __builtin_token_stringize(__s._M_info()); }

@@ -21,6 +21,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "config.h"
 #include "omp-selectors.h"
 #define INCLUDE_STRING
+#define INCLUDE_DLFCN_H
 #include "system.h"
 #include "coretypes.h"
 #include "cp-tree.h"
@@ -14782,6 +14783,91 @@ struct decl_cloner
   }
 };
 
+/* std::meta::native_call: call the native function that the reflection FN
+   represents, std::string_view FN (std::string_view), with TEXT and store
+   the text it returns in RESULT.  The function is looked up by its
+   mangled name in the libraries given with -fnative-macro-lib=, which are
+   loaded at the first call.  Return false after an error.  */
+
+static bool
+native_call (location_t loc, tree fn, const std::string &text,
+	     std::string &result)
+{
+  if (!flag_native_call)
+    {
+      error_at (loc, "%<std::meta::native_call%> is only available with "
+		"%<-fnative-call%> or %<-fnative-macro-lib=%>");
+      return false;
+    }
+
+  if (REFLECT_EXPR_P (fn))
+    fn = MAYBE_BASELINK_FUNCTIONS (REFLECT_EXPR_HANDLE (fn));
+  if (TREE_CODE (fn) == OVERLOAD && OVL_SINGLE_P (fn))
+    fn = OVL_FIRST (fn);
+  if (TREE_CODE (fn) != FUNCTION_DECL)
+    {
+      error_at (loc, "%<native_call%>: %qE is not a function", fn);
+      return false;
+    }
+  tree ftype = TREE_TYPE (fn);
+  tree sv = TYPE_MAIN_VARIANT (TREE_TYPE (ftype));
+  tree parms = TYPE_ARG_TYPES (ftype);
+  if (TREE_CODE (ftype) != FUNCTION_TYPE
+      || !CLASS_TYPE_P (sv)
+      || !decl_in_std_namespace_p (TYPE_NAME (sv))
+      || !id_equal (TYPE_IDENTIFIER (sv), "basic_string_view")
+      || TREE_VEC_ELT (CLASSTYPE_TI_ARGS (sv), 0) != char_type_node
+      || !parms
+      || !same_type_p (TREE_VALUE (parms), sv)
+      || TREE_CHAIN (parms) != void_list_node)
+    {
+      error_at (loc, "%<native_call%>: %qD does not have the signature "
+		"%<std::string_view(std::string_view)%>", fn);
+      return false;
+    }
+
+  static vec<void *> handles;
+  static bool loaded;
+  if (!loaded)
+    {
+      loaded = true;
+      for (const char *path : native_macro_libs)
+	{
+	  /* RTLD_DEEPBIND: the library uses its own libstdc++, not the
+	     symbols of the one linked into the compiler.  */
+	  void *h = dlopen (path, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+	  if (h)
+	    handles.safe_push (h);
+	  else
+	    error_at (loc, "cannot load native macro library: %s",
+		      dlerror ());
+	}
+    }
+
+  const char *sym = IDENTIFIER_POINTER (DECL_ASSEMBLER_NAME (fn));
+  /* A std::string_view as the psABI passes and returns it.  */
+  struct sv_abi { size_t len; const char *str; };
+  union { void *p; sv_abi (*f) (sv_abi); } u = { NULL };
+  for (void *h : handles)
+    if ((u.p = dlsym (h, sym)))
+      break;
+  if (!u.p)
+    {
+      if (native_macro_libs.is_empty ())
+	error_at (loc, "%<native_call%>: no native macro library is loaded; "
+		  "use %<-fnative-macro-lib=%>");
+      else
+	error_at (loc, "%<native_call%>: %qD (symbol %qs) is not defined in "
+		  "a library given with %<-fnative-macro-lib=%>", fn, sym);
+      return false;
+    }
+
+  sv_abi arg = { text.length (), text.data () };
+  sv_abi r = u.f (arg);
+  result.assign (r.str, r.len);
+  return true;
+}
+
 /* Constant-evaluate the call T to one of the token builtins, CODE.  A
    token sequence argument or result is a reflection of kind
    REFLECT_TOKENS; a token is a sequence of one.  <meta> wraps them in
@@ -14817,6 +14903,9 @@ struct decl_cloner
 	  forwarding call on the receiver (the last argument, a token
 	  sequence; opt: forwarded)
        1 with a declaration description gives the declaration head.
+       10, info fn, info: std::meta::native_call: the text of the tokens is
+	  passed to the native function FN found in the libraries given
+	  with -fnative-macro-lib=, and the text it returns is lexed
      long __builtin_token_query (int op, info)
        0: the number of tokens
        1: the std::meta::token_kind of the first token
@@ -15171,6 +15260,38 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 	    break;
 	  vec_safe_push (dst, tok);
 	}
+      return build_token_seq_reflection (loc, dst);
+    }
+
+  if (code == CP_BUILT_IN_TOKEN_SEQ && op == 10)
+    {
+      tree fn = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, 1),
+					      vc_prvalue, non_constant_p,
+					      overflow_p, jump_target);
+      RETURN_IF_FAILED;
+      vec<cp_token, va_gc> *v = seq_arg (2);
+      RETURN_IF_FAILED;
+      std::string text;
+      if (!token_seq_source_text (loc, v, text))
+	{
+	  tree seq = make_node (TOKEN_SEQ);
+	  TOKEN_SEQ_TOKENS (seq) = v;
+	  text = token_seq_to_string (seq);
+	}
+      /* Not during a speculative evaluation: the call may have effects
+	 and its result may change.  */
+      if (!cxx_constexpr_begin_native_call (ctx))
+	{
+	  *non_constant_p = true;
+	  return t;
+	}
+      std::string result;
+      if (!native_call (loc, fn, text, result))
+	{
+	  *non_constant_p = true;
+	  return t;
+	}
+      lex_text_into_tokens (loc, result, dst);
       return build_token_seq_reflection (loc, dst);
     }
 
