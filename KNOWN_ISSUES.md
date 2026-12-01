@@ -297,11 +297,12 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     in `function-body.C`.
 
 42. **Class definitions: what `member_specification_tokens_of` does not
-    give.** No class-key, class name, `final` or class attributes; the
-    base-clause is separate (`base_clause_tokens_of`, item 46). The tokens
+    give.** No class name, `final` or class attributes; the base-clause
+    and the class-key are separate (`base_clause_tokens_of`, item 46;
+    `class_key_of`, item 47). The tokens
     are the member-specification as written, so access defaults are
     implicit: the members of a `class` copied into a `struct` change
-    access. Names are not qualified or resolved (`T`, a typedef of the
+    access unless the caller uses `class_key_of`. Names are not qualified or resolved (`T`, a typedef of the
     enclosing class, a macro-expanded name). Items 30-32 apply (pragmas,
     GCC spellings, nested token sequence literals).
 
@@ -335,3 +336,11 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     defined because of an error. Not tested: a local class of a function
     template, a member class of a partial specialization, `decltype` /
     splice base-specifiers.
+
+47. **`class_key_of` is derived, not recorded.** It reads
+    `CLASSTYPE_DECLARED_CLASS` / `UNION_TYPE` of the type whose definition
+    was found. A union cannot be a specialization of a non-union template
+    (GCC rejects it), so the union case is only tested for plain and
+    nested unions. The enumerators are `class_`, `struct_`, `union_`
+    (0, 1, 2); the names are this project's. Not tested: local classes of
+    function templates, member classes of partial specializations.

@@ -33,6 +33,7 @@ the flag the names below do not exist in `<meta>`.
 | `is_class_definition(info)` -> `bool` | anything | whether it is such a reflection |
 | `member_specification_tokens_of(info)` -> `token_sequence` | class-definition reflection | the tokens between the braces of the class definition, without the braces; empty for `struct E {};` |
 | `base_clause_tokens_of(info)` -> `token_sequence` | class-definition reflection | the base-clause as written, without the leading `:` (`public Base, private Mixin<T>`); empty when there is none |
+| `class_key_of(info)` -> `class_key` (`enum class class_key { class_, struct_, union_ }`) | class-definition reflection | the class-key the definition was written with |
 | `member_initializers_of(info)` -> `vector<pair<info, token_sequence>>` | function-body reflection | one entry per mem-initializer in source order: what is initialized, and the initializer tokens with their `( )` or `{ }`; empty when there is no ctor-initializer |
 
 Example: for `int compute(int x, int y = 10) { int r = x * y; return r + 1; }`,
@@ -206,8 +207,19 @@ Same design as function bodies.
   specifiers, and for a template the dependent names and pack expansions
   of the pattern (`Tmpl<int, A, B>` gives `Mixin<T>, Bs...`, not
   `Mixin<int>, A, B`; the resolved bases are `bases_of`).
-- The rest of the class-head (class-key, attributes, name, `final`) is
-  not part of any result and not available as tokens.
+- **Class-key** (`class_key_of`, user decision 2026-12-01): nothing new is
+  recorded. `token_reflection_class_key` finds the definition as for the
+  member-specification and reads it off that type: `UNION_TYPE` gives
+  `union_`, else `CLASSTYPE_DECLARED_CLASS`, which `cp_parser_class_head`
+  sets from the key of the definition (not of an earlier `struct X;` /
+  `class X;`). Because the walk ends at the type whose definition was
+  written, a partial or explicit specialization with another key than the
+  primary gives its own key (tested: `struct Tmpl`, `class Tmpl<T*>`,
+  `class Tmpl<long>`). The metafunction is `__class_key(info) -> size_t`
+  and `<meta>` casts to the enum. Same argument kind and exception as
+  `member_specification_tokens_of`.
+- The rest of the class-head (attributes, name, `final`) is not part of
+  any result and not available as tokens.
 
 ### Decisions
 
