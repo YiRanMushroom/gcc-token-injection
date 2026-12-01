@@ -64,14 +64,18 @@ static_assert(tokens(0) == 1 and tokens(LenLogger{}) == 1);
 // Name lookup for the expansion of a dependent call happens where the
 // compiler instantiates (NOT two-phase: the tokens are parsed during the
 // instantiation, see KNOWN_ISSUES.md).  A non-dependent call is expanded at
-// the definition.
+// the definition, unless it is in the rest of a block deferred by a
+// dependent call before it (rest-of-block deferral, 2026-12-02).
 constexpr int helper(long) { return 1; }
 consteval auto call_impl(seq, seq args) -> seq { return ^^{ helper(\(args)) }; }
 template <class T> [[=std::meta::macro_expr(^^call_impl)]] decltype(auto) call(T);
 template <class T>
 constexpr int uses_helper(T v) { return call!(v) + call!(0); }
+template <class T>
+constexpr int uses_helper2(T v) { int r = call!(0); return r + call!(v); }
 constexpr int helper(int) { return 2; }         // declared after the template
-static_assert(uses_helper(0L) == 2);            // `call!(v)`: helper(v), v a long; `call!(0)`: expanded at the definition, helper(long)
+static_assert(uses_helper(0L) == 3);            // the whole statement is deferred: helper(long) + helper(int)
+static_assert(uses_helper2(0L) == 2);           // `call!(0)` is before the deferred region: helper(long) twice
 
 // Not dependent: selected and expanded at the definition, even inside a
 // template; errors need no instantiation.
@@ -146,8 +150,8 @@ static_assert(cnt!(1, 2, 3) == 3);
 template <class... Ts> constexpr int a4(Ts... ts) { return cnt!(ts...); }
 constexpr int packed = a4(1, 2, 3);
 
-// { dg-error "macro 'no_such' has not been declared" "" { target *-*-* } 81 }
-// { dg-error "macro 'debug' has not been declared" "" { target *-*-* } 88 }
-// { dg-error "'constexpr int use2.T. .with T = Plain.' called in a constant expressi" "" { target *-*-* } 89 }
-// { dg-message "in expansion of macro 'cnt'" "" { target *-*-* } 146 }
-// { dg-error "'ts' was not declared in this scope; did you mean 'tm'." "" { target *-*-* } 146 }
+// { dg-error "macro 'no_such' has not been declared" "" { target *-*-* } 85 }
+// { dg-message "in token sequence injected here" "" { target *-*-* } 92 }
+// { dg-error "macro 'debug' has not been declared" "" { target *-*-* } 92 }
+// { dg-message "in token sequence injected here" "" { target *-*-* } 150 }
+// { dg-error "'ts' was not declared in this scope; did you mean 'tm'." "" { target *-*-* } 150 }

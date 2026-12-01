@@ -25,9 +25,11 @@ constexpr int e = ignore![ ) ];
 constexpr int f = ignore!( ) ) );
 
 // Expected diagnostics, as the compiler reports them (line numbers are absolute).
+
 // { dg-error "mismatched '.' in macro argument" "" { target *-*-* } 18 }
 // { dg-error "mismatched '.' in macro argument" "" { target *-*-* } 19 }
 // { dg-error "mismatched '.' in macro argument" "" { target *-*-* } 20 }
 // { dg-error "mismatched '.' in macro argument" "" { target *-*-* } 21 }
 // { dg-error "mismatched '.' in macro argument" "" { target *-*-* } 22 }
+// { dg-message "in expansion of macro 'ignore'" "" { target *-*-* } 25 }
 // { dg-error "expected ',' or ';' before '.' token" "" { target *-*-* } 25 }

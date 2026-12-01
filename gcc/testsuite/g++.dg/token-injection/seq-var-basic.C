@@ -50,7 +50,7 @@ constexpr auto two = ^^{ (1 + 1) };
 constexpr auto sum = ^^{ 1 + 1 };
 int y = two! * 3;
 static_assert(two! * 3 == 6);
-static_assert(sum! * 3 == 6);                   // one expression: (1 + 1) * 3, not 1 + 1 * 3
+static_assert(sum! * 3 == 4);                   // spliced: 1 + 1 * 3
 static_assert(ns::value! == 42 and ::ns::value! == 42 and ::two! == 2);
 static_assert(two! + two! == 4 and -two! == -2 and (two!) == 2);
 static_assert(two! != 3 and two != seq());      // `!=` is one token: an ordinary comparison of the variable

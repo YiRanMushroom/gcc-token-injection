@@ -101,6 +101,6 @@ constexpr bool e5 = std::meta::macro_receiver_is_arrow();
 // { dg-error "request for member 'v' in 'p', which is of pointer type 'const S. cons" "" { target *-*-* } 31 }
 // { dg-message "in expansion of macro 'v_arrow'" "" { target *-*-* } 40 }
 // { dg-error "base operand of '->' has non-pointer type 'const S'" "" { target *-*-* } 37 }
-// { dg-error "the expansion of macro 'id' is empty where an expression is expected" "" { target *-*-* } 66 }
-// { dg-error "the expansion of macro 'id' is empty where an expression is expected" "" { target *-*-* } 67 }
+// { dg-error "expected primary-expression before ';' token" "" { target *-*-* } 66 }
+// { dg-error "expected primary-expression before ';' token" "" { target *-*-* } 67 }
 // { dg-error "'macro_receiver_is_arrow' called outside of a macro expansion" "" { target *-*-* } 98 }

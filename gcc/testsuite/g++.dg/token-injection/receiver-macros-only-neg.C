@@ -48,4 +48,5 @@ int e6 = use(Plain{});
 // { dg-error "macro 'f' has not been declared" "" { target *-*-* } 32 }
 // { dg-error "macro 'data' has not been declared" "" { target *-*-* } 33 }
 // { dg-error "'Base' has no member macro named 'g'" "" { target *-*-* } 39 }
+// { dg-message "in token sequence injected here" "" { target *-*-* } 42 }
 // { dg-error "macro 'f' has not been declared" "" { target *-*-* } 42 }

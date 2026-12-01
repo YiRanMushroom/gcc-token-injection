@@ -1,16 +1,12 @@
-// P4380R1 §3, project form (raw-token macro) — arguments are raw tokens, the expansion in expression position is one primary-expression: id!(1 + 2) * 3 is 9
+// P4380R1 §3, project form (raw-token macro) — arguments are raw tokens and the expansion is spliced into the token stream: id!(1 + 2) * 3 is 7
 // The paper's `__macro id(int x)` gives `id!(1 + 2) * 3 == 9` because its
 // typed parameter is a parsed expression and `\(x)` is one token standing for
-// it (not-planned/paper-macro-forms.C).  PROJECT DESIGN (milestones-r1.md,
-// M4): arguments are raw tokens.  DECIDED (M4): in expression position the
-// expansion is parsed as one complete expression and the call is a
-// primary-expression, as if the expansion were written in parentheses.  The
-// draft of this test assumed in-place parsing among the surrounding tokens
-// (7, the C macro pitfall); what is left of the pitfall is inside the
-// expansion, between the arguments.
-// The same holds for the impl of a `macro_expr` declaration (M8): it gets
-// tokens too.  One difference: there the expansion is parsed as ONE
-// expression (m8/basic.C).
+// it (not-planned/paper-macro-forms.C).  PROJECT DESIGN: arguments are raw
+// tokens.  DECIDED (user, 2026-12-02): the expansion replaces the call in the
+// token stream like a C macro; it is not one complete expression.  This is
+// the C macro pitfall in full: parentheses are needed around each argument
+// where it is used and around the whole expansion.
+// The same holds for the impl of a `macro_expr` declaration (M8).
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 
@@ -46,9 +42,9 @@ using seq = std::meta::token_sequence;
 
 // The pitfall.
 consteval auto id(seq, seq x) -> seq { return ^^{ \(x) }; }
-static_assert(id!(1 + 2) * 3 == 9);
-static_assert(3 * id!(1 + 2) == 9);
-static_assert(-id!(1 + 2) == -3);
+static_assert(id!(1 + 2) * 3 == 7);
+static_assert(3 * id!(1 + 2) == 5);
+static_assert(-id!(1 + 2) == 1);
 
 // The parenthesized form.
 consteval auto pid(seq, seq x) -> seq { return ^^{ (\(x)) }; }
@@ -59,8 +55,8 @@ static_assert(-pid!(1 + 2) == -3);
 // The same for an expansion that does not come from an argument.
 consteval auto sum(seq, seq) -> seq { return ^^{ 1 + 2 }; }
 consteval auto psum(seq, seq) -> seq { return ^^{ (1 + 2) }; }
-static_assert(2 * sum!() == 6);
-static_assert(sum!() * 2 == 6);
+static_assert(2 * sum!() == 4);
+static_assert(sum!() * 2 == 5);
 static_assert(2 * psum!() == 6);
 
 // Two places need parentheses: around each argument where it is used, and
@@ -69,7 +65,7 @@ consteval auto bad_mul(seq, seq args_) -> seq { auto parts_ = my_split_commas(ar
 consteval auto mul(seq, seq args_) -> seq { auto parts_ = my_split_commas(args_); seq a = parts_[0]; seq b = parts_[1]; return ^^{ ((\(a)) * (\(b))) }; }
 static_assert(bad_mul!(1 + 1, 2 + 2) == 5);
 static_assert(mul!(1 + 1, 2 + 2) == 8);
-static_assert(100 / bad_mul!(5, 2) == 10);
+static_assert(100 / bad_mul!(5, 2) == 40);
 static_assert(100 / mul!(5, 2) == 10);
 
 // No conversion and no fixed type either: the paper's `decltype(id!(2L))` is
@@ -88,9 +84,9 @@ constexpr int two_evals() {
 }
 static_assert(two_evals() == 23);
 
-// A comma at top level of the expansion is the comma operator: the
-// expansion is one expression.
+// A comma at top level of the expansion is whatever a comma is where the
+// call stands: here it separates two arguments.
 constexpr int count(auto... v) { return sizeof...(v); }
 consteval auto pair(seq, seq) -> seq { return ^^{ 1, 2 }; }
-static_assert(count(pair!()) == 1);
+static_assert(count(pair!()) == 2);
 static_assert(count((pair!())) == 1);
