@@ -1050,7 +1050,9 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
    an unevaluated operand. Inside templates it is evaluated, so that a
    lambda captures what a type-dependent call's arguments name. Side
    effects of the first parse on the compiler (lambda closure types,
-   instantiations) remain.
+   instantiations) remain. *Superseded 2026-12-01 (round b, parse
+   cache): the selection parse is always evaluated and its result is
+   used where the expansion has the argument's tokens whole.*
 6. **Annotation of the selected specialization.** For a function
    template, the annotation is read from the specialization overload
    resolution selected, i.e. with deduced and explicit template arguments
@@ -1090,7 +1092,9 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
     `build_op_subscript` selects an annotated function while the parser
     (or `tsubst_expr`) has armed `macro_expr_op_slot`, the function is
     handed back instead of a call and the operator expression is replaced
-    by the expansion of `impl(receiver, args)` with
+    by the expansion of `impl(receiver, args)`. *Changed 2026-12-01
+    (round b): the left or only operand is the receiver, the right
+    operand is args; the rest of this item describes the first version:*
     **receiver EMPTY and args = the operands' tokens joined by commas**
     (main session's default, open): `a @ b`, `a @= b`, `a = b`: `a , b`;
     `@a`, `a++`, `a--`: `a`; `a[i]`: `a , i`; `a[i, j]`: `a , i , j`. The
@@ -1281,3 +1285,197 @@ times are lower than the M8 table (82 s for n=8) only because that one
 was taken while other builds were running on the machine; user time here
 is not reproducible to better than a factor of two under load, the memory
 figures are.
+
+## Round 2026-12-01 b: parse cache, operator operands, template-id rule, complexity
+
+Decided by the user on 2026-12-01; code in `cp/parser.cc` unless said.
+
+### 1. Parse cache
+
+Problem: a receiver (`a.f!()` in `a.f!().g!()`), an argument of an
+expression macro and an operand of an operator-form macro are parsed
+before the macro is evaluated, and their tokens are parsed again when
+the expansion pastes them. For chains that is two parses per stage,
+2^n in total.
+
+What happens now:
+
+- The macro still gets plain tokens. `receiver` and `args` are ordinary
+  token sequences: size, indexing, `subseq`, `split_commas`, `stringize`,
+  `source_text_of`, equality are unchanged.
+- The call records "these tokens were parsed as this expression"
+  (`macro_parsed_piece`, list `macro_parsed_pieces`, filled by
+  `cp_macro_note_parsed`): the receiver with the parsed object
+  (`cp_parser_macro_call`, also for raw-token macros; the statement form
+  through `cp_parser_macro_call_in_place`), each argument of an
+  expression macro with its parsed initializer-clause, both operands of
+  the operator form (`cp_parser_operator_macro`; for a subscript the
+  object and, if there is exactly one index, the index), and the same at
+  instantiation for dependent calls (`cp_macro_expr_instantiate` with the
+  substituted object and arguments, `cp_operator_macro_instantiate` with
+  the substituted operands; `late_macro_entry::arg_toks` keeps the
+  tokens of each argument).
+- `cp_materialize_injection` looks in the expansion for the first place
+  where the tokens of such a piece appear whole and in order (same
+  locations, kinds and values). There the first token becomes a
+  `CPP_PREPARSED_EXPR` whose value is a `TREE_VEC` (the piece's tokens as
+  a `TOKEN_SEQ`, the expression, `current_function_decl`, and whether the
+  context was unevaluated / in a template); the other tokens of the run
+  are marked purged. The pristine copy of the buffer keeps the original
+  tokens, so a receiver taken from an expansion is tokens again.
+- `cp_parser_primary_expression` returns the expression for such a token
+  if the function and the kind of context are the same as where it was
+  parsed; otherwise (a lambda in the expansion, `sizeof`, `noexcept`,
+  `requires`) it parses the piece's tokens there.
+- A raw-token macro argument list or a token sequence literal that
+  swallows such a token gets the original tokens
+  (`cp_parser_macro_args`, `cp_parser_token_sequence`).
+
+Identity is by tokens, not by how the macro produced them: a receiver
+taken apart with `subseq` and put together again in the same order is
+the same run and uses the cache; any other arrangement is ordinary
+tokens.
+
+Rules that follow (decided: this is the intended meaning):
+
+- **A piece used whole means what it meant at the call.** It is one
+  operand: `twice_bad!(1 + 2)` with the expansion `\(args) * 2` is
+  `(1 + 2) * 2` (was `1 + 2 * 2`), and names in it are the ones visible
+  at the call even if the expansion declares the same name around it
+  (parse-cache-receiver-1.C `shadow`). An expression macro with one
+  argument that pastes `args` whole therefore needs no parentheses; a
+  raw-token macro (whose arguments are never parsed) still does.
+- **The first parse may do anything** (user decision): the arguments of
+  an expression macro are parsed in an ordinary evaluated context
+  (before: unevaluated outside templates). If the expansion does not use
+  an argument whole, what that parse did stays (lambda closure types,
+  instantiations, captures in an enclosing lambda, odr-uses). The user
+  keeps arguments free of such effects or accepts them.
+- **Used more than once**: the first whole occurrence in the expansion
+  uses the cached expression; each further one is also a single
+  `CPP_PREPARSED_EXPR` token, but without an expression, and its tokens
+  are parsed again where it stands as one operand. So the operand is
+  evaluated once per occurrence, like pasted text, and is one operand
+  everywhere.
+- **In a lambda (or any other function) in the expansion**, in `sizeof`
+  or `noexcept`: the tokens are parsed again there, as one operand, so
+  captures work; names are then looked up there.
+- **Not cached**: a piece of one token (cheap, and it may be meant as a
+  name: `\(obj).\(args)`); an expression that is an overload set, a
+  member function reference, a braced list, a pack expansion or of
+  unknown type; an occurrence right after `.`, `->`, `::` or `^^`, right
+  before `::`, or as the whole operand of `decltype( )` (which
+  distinguishes `x.m` from `(x.m)`); several subscript indices; a
+  dependent call whose argument count changes at instantiation (packs).
+- Templates: a non-dependent call in a template caches the template
+  trees and uses them in the same template; a dependent call is expanded
+  at instantiation with the substituted operands as the cache.
+
+### 2. Operator form: operands as receiver and args
+
+`a @ b`, `a @= b`, `a = b`, `a[i]`: the tokens of `a` are `receiver`,
+the tokens of `b` (or everything between the brackets, commas included)
+are `args`; `@a`, `a++`, `a--`: the operand is `receiver`, `args` is
+empty. The same for member and non-member operators. Prefix and postfix
+`++`/`--` are different declarations and can carry different
+implementations; one implementation shared by both cannot tell which
+was written (there was no such mechanism before either).
+`cp_operator_macro_tokens` is gone.
+
+### 3. `name < ... > ! (` needs a template name
+
+`cp_macro_name_bang (t, unqualified_p)`: for an unqualified name that is
+not after `.` or `->`, `<` starts a template argument list only if
+ordinary lookup does not find a variable, parameter, non-static data
+member or enumerator (anything else, also nothing, keeps the old shape
+rule, as C++ does for `f<int>(x)` with an undeclared `f`). `a < b > !(c)`
+with a variable `a` is `(a < b) > (!c)`. The entry points
+(`cp_parser_macro_call_p (parser, true)`) apply the rule; the calls that
+only locate the `!` of a call already recognised do not.
+
+### 4. Static member raw-token macro after a dot (no change, diagnostic)
+
+`c.m!()` with `static consteval seq m(seq, seq)` in the class of `c`:
+"member ... is a raw-token macro: it cannot be called with a receiver",
+with a note to write `C::m!(...)` (`cp_macro_expr_select`).
+
+### 5. Token sequence stores: appending in a loop
+
+`s += piece` and `s = ^^{ \(s) piece }` copied all of `s` each time. A
+`TOKEN_SEQ` is now either a vector of its own (`TOKEN_SEQ_TOKENS_RAW`)
+or the first `TOKEN_SEQ_LEN` tokens of a shared growable `token_store`
+(`cp-tree.h`). `__builtin_token_concat` and a literal that starts with
+an interpolated sequence append to the store of the left sequence when
+that sequence is all of the store (`token_seq_store_for_append`) and
+return a new node for the longer prefix; the old node stays valid and
+gets a copy of its own when it is read after the store has grown
+(`token_seq_tokens`, which is what `TOKEN_SEQ_TOKENS` now calls). Do
+not keep the vector returned by `TOKEN_SEQ_TOKENS` across a
+concatenation.
+
+### 6. Measurements
+
+Chain (`xs.stream!{}` + n times `.map!{ v => v + 1 }` +
+`.collect<std::vector>!{}`, `-fsyntax-only`, -O0 compiler), user time /
+peak memory. "before" is the same compiler with the cache switched off
+(a temporary environment check, removed again):
+
+           before               after
+    n=0    4.3 s   155 MB       3.0 s  155 MB   (headers and macros only)
+    n=2    4.6 s   164 MB       3.3 s  160 MB
+    n=4    5.2 s   198 MB       3.6 s  167 MB
+    n=6   11.0 s   337 MB       4.0 s  173 MB
+    n=8   54.2 s   893 MB       4.3 s  179 MB
+    n=16      -                 5.8 s  203 MB
+    n=32      -                 8.5 s  254 MB
+    n=64      -                14.4 s  358 MB
+
+Memory is reproducible to the megabyte, user time only to about a factor
+of 1.5 (other builds were running; the "after" column is the quietest of
+three runs, others gave 3.7 to 4.8 s for n=0 and 13.9 to 23.6 s for
+n=64). After the change a stage costs about 3.2 MB and 0.17 s, most of it
+the instantiation of the range adaptors. The whole of
+macro-expr-template-id-stream.C (chains of at most four stages):
+208 MB before, 187 MB after, about 4.8 s.
+
+Complexity audit (scripts in `/opt/p3294/scratch/perf`: `gen.py KIND N`,
+`run.sh`; N = 4000 / 16000 / 64000):
+
+    operation (per N)                    before: 4k / 16k / 64k     after: 4k / 16k / 64k
+    s += piece, N times                  0.4 / 7.6 / killed (>31 GB)   0.2 / 0.7 / 2.6    fixed (store)
+    s = ^^{ \(s) piece }, N times         1.0 / 5.3 / killed           0.2 / 0.6 / 2.3    fixed (store)
+    s[i] for all i                       0.5 / 1.8 / 6.6              0.4 / 1.3 / 5.3    linear
+    for (auto t : s)                     0.7 / 3.2 / 19.6             0.5 / 1.9 / 7.5    fixed (equality)
+    s.subseq(i, 2) for all i             (1.6) / (1.6) / 5.5          0.4 / 1.4 / 5.2    linear
+    split_commas, N/4 pieces             0.6 / 3.8 / 19.9             0.5 / 1.9 / 7.3    fixed (equality)
+    s == t, N tokens                     0 / 0 / 0                    0 / 0 / 0          linear, tiny
+    stringize, N tokens                  0.3 / 1.1 / 5.5              0.3 / 1.1 / 4.6    about linear
+    source_text_of, N tokens             ICE on one long line (KNOWN_ISSUES 98); 0.2 / 1.1 / 4.6 on lines of 40 tokens
+    one expansion of N/3 statements      0 / 0.7 / killed             0.1 / 0.2 / 0.9    fixed (was the += loop)
+    N/8 macro calls in a row             0 / 0.4 / 1.6                0.1 / 0.2 / 1.2    linear
+    N/8 macro calls in one expansion     0.2 / 0.8 / 5.7              0.1 / 0.4 / 1.7    fixed (was the += loop)
+    N/8 queue_injection in one block     0.3 / 0.7 / 1.4              0.1 / 0.3 / 1.1    linear
+    macro call nested N/8 deep in args   0.4 / 1.6 / 14.3             0.2 / 0.9 / 12.8   quadratic, left (KNOWN_ISSUES 99)
+    N/8 expression macro calls           0.4 / 2.0 / 4.8              0.2 / 0.6 / 2.0    linear
+
+Numbers are user seconds above the `#include <meta>` baseline of the
+same run (2.1 s before, 1.9 s after; the first two "before" rows were
+taken under load with a baseline of 5.8 s). They include building the
+input where the test has to (for example the N-token literal). What
+changed:
+
+- `+=` / leading interpolation: the token store of section 5.
+- Range-for and `split_commas`: every call of a consteval function with
+  a token sequence passed by value made the constant evaluator's call
+  cache compare the whole sequence with the argument of the earlier
+  calls (`cp_tree_equal` -> `token_seqs_equal_p`), O(N) per call.
+  `token_seqs_equal_p` now returns at once for the same node or the same
+  vector, and `iterative_hash_template_arg` hashes a token sequence by
+  its length and first eight tokens (`token_seq_hash`) instead of giving
+  every sequence the same hash.
+- Looked at and left: `s[i]`, `subseq` and one `split_commas` piece copy
+  only the tokens they return; `cp_materialize_injection` is one pass
+  (plus, per cached operand, one scan of the expansion for its first
+  token's location); `cp_pristine_tokens` finds the main buffer first
+  and otherwise walks the injected buffers from the newest; a pushed
+  lexer per expansion is O(1); stringize is one pass.

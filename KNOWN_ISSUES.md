@@ -503,10 +503,12 @@ above.
     path that does not arm or clear the slot (comma operator, fold
     expression) would hand its annotated operator to the outer
     expression. Not observed.
-78. **`a < b > !(c)` is taken for a macro call with a template-id** when
-    it follows the shape `name < ... > ! bracket` (bracket counting, no
-    lookup): an error "not a macro" or a failed template argument parse
-    instead of the comparison. Write `(a < b) > !(c)`.
+78. **`a < b > !(c)`**: fixed 2026-12-01 for an unqualified name that
+    lookup finds as a variable, parameter, data member or enumerator
+    (then it is the comparison). Still taken for a template-id macro
+    call by shape alone: a qualified name (`ns::a < b > !(c)`), a name
+    after `.` or `->` (`s.a < b > !(c)` with a data member `a`), and a
+    name that lookup does not find. Write `(a < b) > !(c)` there.
 79. **Template arguments on a raw-token macro** (`xs.map<int>!{...}`) are
     sent down the expression macro path and fail there with whatever
     that path says ("expected '(' after template-argument-list", "not an
@@ -515,16 +517,12 @@ above.
     added only for non-dependent splices; a dependent `[:r:]` naming a
     template in a template argument list is still parsed as an
     expression.
-81. **Receiver chains cost exponential compile time.** `x.a!{}.b!{}.c!{}`: the receiver
-    of each stage is the token text of the whole prefix; the parser parses
-    the prefix (expanding its stages), then the stage's expansion contains
-    that text again and it is parsed again. 8 stages of `.map!{...}` take
-    44 to 82 s (depending on machine load) and 0.9 GB against 6.7 s and
-    0.15 GB for none (tables in IMPLEMENTATION_NOTES.md, M8 and the
-    2026-12-01 follow-up; member-first did not change the growth). A fix would pass the
-    already-parsed receiver into the expansion as one pre-parsed token
-    (`CPP_PREPARSED_EXPR`) whenever the impl pastes the receiver whole;
-    not done because the impl is free to take the receiver apart.
+81. **Receiver chains**: fixed 2026-12-01 by the parse cache; the cost
+    is linear in the number of stages as long as each stage pastes its
+    receiver whole (IMPLEMENTATION_NOTES.md, round 2026-12-01 b). A
+    stage that takes the receiver apart, puts it after `.`/`->`/`::`,
+    or uses it only inside a lambda parses it again, and a chain of
+    such stages is exponential as before.
 82. **Comment drift in `parser.cc`**: the block comment in front of
     `cp_parser_macro_call` now stands in front of the M8 helpers inserted
     before the function.
@@ -542,10 +540,10 @@ above.
     annotated function is made at instantiation. Deferring the raw-token
     path needs late parsing of statements and of non-expression argument
     tokens (IMPLEMENTATION_NOTES.md, follow-up, 1).
-85. **A member raw-token macro function cannot be used after a dot.**
-    `struct C { static consteval seq m(seq, seq); }; c.m!()` takes the
-    member path and fails ("no matching function" / "not an expression
-    macro"); `C::m!()` works but has no receiver.
+85. **A static member raw-token macro has no receiver form** (intended,
+    user decision 2026-12-01): `struct C { static consteval seq
+    m(seq, seq); }; c.m!()` is an error with its own message; write
+    `C::m!()`, which has an empty receiver.
 86. **Statement-position scan and qualified names**: only `::`opt
     (namespace `::`)* name is recognised by the token scan; if an earlier
     tentative parse has already turned the qualifier into one
@@ -576,3 +574,58 @@ above.
 92. **Call through an expanded name has no ADL**: `callee!(x)` with
     `callee = ^^{ f }` resolves `f` inside the expansion by ordinary
     lookup only.
+
+## Round 2026-12-01 b: parse cache, operator operands
+
+93. **A macro operand pasted whole is one parsed operand** (intended):
+    `\(args) * 2` with the argument `1 + 2` is 6, at every place where
+    the operand's tokens stand whole. The first such place uses the
+    expression parsed at the call, so names in it are those at the call
+    even if the expansion declares the same name around it; the second
+    and later places, and a place inside a lambda or other function,
+    `sizeof` or `noexcept` in the expansion, parse the tokens again
+    where they stand (one operand, but names are looked up there).
+    Plain text pasting remains for: a one-token operand, a place after
+    `.`/`->`/`::`/`^^`, before `::` or as the operand of `decltype( )`,
+    an operand that is an overload set, a braced list or a pack
+    expansion, several subscript indices, a dependent call with a pack
+    among the arguments, and all arguments of raw-token macros.
+94. **The first parse of an expression macro's arguments is an ordinary
+    evaluated parse** and is not undone when the expansion does not use
+    the argument (or uses it only in a place where the cache does not
+    apply): lambdas in the argument get a closure type that is never
+    used, templates are instantiated, an enclosing lambda captures what
+    the argument names, variables count as used. Before, the parse was
+    unevaluated outside templates.
+95. **The cache identifies an operand by its tokens**: a run of the same
+    tokens in the same order in the expansion is the operand, however
+    the macro produced it (pasted whole, or rebuilt token by token).
+    A macro cannot ask for "text only".
+96. **Operator form**: an implementation shared by prefix and postfix
+    `++`/`--` cannot tell which was written (both get the operand as
+    receiver and empty args); declare them with different
+    implementations. For `a[i, j]` args is `i , j`.
+97. **Token sequence stores**: a sequence made by `+=` shares storage
+    with the sequence it was made from; reading the older value later
+    (`t = s; s += x; ... t ...`) copies it once. Appending alternately
+    to two sequences that started from the same value (`a = s + x;
+    b = s + y;` in a loop on `s`) is still quadratic. `x + s` (prepend)
+    and a literal that has the sequence in the middle copy as before.
+98. **ICE on long one-line text lexed at compile time** (found by the
+    complexity audit, not new): `source_text_of(s)` on a sequence whose
+    source text is one line of several hundred tokens (seen from about
+    800 columns), and likely `tokenize` of such a string, dies in
+    `linemap_add` (libcpp/line-map.cc:586) under `lex_text_into_tokens`:
+    the pushed buffer needs a wider column range than the current line
+    map has. The same tokens spread over lines of normal length work.
+99. **Macro calls nested in macro arguments are quadratic in the nesting
+    depth** (`m!(m!(m!(...)))`): each level's arguments are all the
+    tokens of the levels inside it and are copied and parsed again by
+    that level's expansion. Depth 500 / 2000 / 8000 costs about 0.4 /
+    1.6 / 14 s above the baseline with the -O0 compiler. Inherent to
+    raw-token arguments; not changed.
+100. **Token sequence values hash by their length and first eight
+    tokens** for the constant evaluator's cache of calls: a consteval
+    function called with very many sequences that agree in those (same
+    length, same first eight kinds and identifiers) degrades to a
+    linear search per call.
