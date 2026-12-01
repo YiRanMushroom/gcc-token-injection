@@ -27,3 +27,6 @@ consteval std::meta::token_sequence gen(int n) { return ^^{ int v = \(n); }; }
 static_assert(has_body(^^gen));
 static_assert(function_body_of(^^gen).size() == 13);
 static_assert(function_body_of(^^gen)[1] == ^^{ ^^ });
+// The same body written as a nested literal: its inner interpolator is left
+// for the inner literal (M2, innermost rule), so the two are equal.
+static_assert(function_body_of(^^gen) == ^^{ return ^^{ int v = \(n); }; });

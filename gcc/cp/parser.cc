@@ -5795,6 +5795,8 @@ cp_parser_translation_unit (cp_parser* parser)
   /* Get rid of the token array; we don't need it any more.  */
   cp_lexer_destroy (parser->lexer);
   parser->lexer = NULL;
+  /* No token is in the main buffer from here on (token reflections).  */
+  token_refl_first = token_refl_last = NULL;
 
   /* The EOF should have reset this. */
   gcc_checking_assert (!implicit_extern_c);
