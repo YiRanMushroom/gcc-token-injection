@@ -156,3 +156,7 @@ by construction, see 19.
 25. **GC rooting is still unreviewed** (M1 item 1). New in M2:
     `lex_text_into_tokens` and `cxx_eval_token_builtin` hold token vectors
     in local variables across calls into libcpp and the constant evaluator.
+    One pass at the end of M2 over all 75 tests with
+    `--param ggc-min-expand=0 --param ggc-min-heapsize=0` (optimized
+    compiler, `-fsyntax-only`, about 21 minutes with 12 jobs) gave no
+    internal compiler error and no timeout. It only looked for ICEs.
