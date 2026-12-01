@@ -5092,6 +5092,8 @@ struct injection_frame
 {
   cp_lexer *lexer;
   int buffer;
+  /* The token the enclosing parse consumed last.  */
+  cp_token *last_consumed;
 };
 static vec<injection_frame> injection_frames;
 
@@ -5160,7 +5162,9 @@ cp_lexer_note_injection (cp_lexer *lexer)
       if (lexer->next_token >= buf->address ()
 	  && lexer->next_token < buf->address () + buf->length ())
 	{
-	  injection_frames.safe_push ({ lexer, (int) i });
+	  injection_frames.safe_push ({ lexer, (int) i,
+					cp_last_consumed_token });
+	  cp_last_consumed_token = NULL;
 	  return;
 	}
     }
@@ -5173,7 +5177,7 @@ cp_lexer_forget_injection (cp_lexer *lexer)
 {
   if (!injection_frames.is_empty ()
       && injection_frames.last ().lexer == lexer)
-    injection_frames.pop ();
+    cp_last_consumed_token = injection_frames.pop ().last_consumed;
 }
 
 /* Return true if the tokens of SRC from index I on, the first of which
@@ -6771,6 +6775,9 @@ static cp_expr cp_parser_expression (cp_parser *, cp_id_kind *, bool, bool,
    evaluate its implementation on the tokens saved at the call, and parse
    the expansion as one expression with a parser of its own.  */
 
+/* Parsing the deferred rest of a block at an instantiation.  */
+static bool cp_in_deferred_block;
+
 tree
 cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 			   tree targs)
@@ -6785,6 +6792,7 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 								  e.toks));
       temp_override<int> ovs (cp_statement_context,
 			      e.in_statement | (e.in_switch_p ? 256 : 0));
+      temp_override<bool> ovd (cp_in_deferred_block, true);
       cp_late_parse_expression (seq, loc, NULL_TREE, e.parms, targs, 1);
       return void_node;
     }
@@ -7075,6 +7083,22 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	      decl = mem_raw;
 	      k = MNK_RAW;
 	    }
+	}
+      if (cp_in_deferred_block
+	  && k == MNK_RAW
+	  && decl != mem_raw
+	  && DECL_NAMESPACE_SCOPE_P (OVL_FIRST (decl))
+	  && linemap_location_before_p (line_table, name_loc,
+					DECL_SOURCE_LOCATION (OVL_FIRST (decl))))
+	{
+	  /* Names in a deferred region are looked up at the instantiation,
+	     but a macro has to be declared before the template.  */
+	  auto_diagnostic_group g;
+	  error_at (name_loc, "macro %qE was not declared at the point of "
+		    "definition of the template", *name);
+	  inform (DECL_SOURCE_LOCATION (OVL_FIRST (decl)),
+		  "%qE is declared here, after the template", *name);
+	  decl = mem_raw = error_mark_node;
 	}
       bool member_p = mem_annotated != NULL_TREE;
       /* M8: name<args>!(...) is always an expression macro call.  */
@@ -7664,7 +7688,7 @@ cp_parser_statement_or_defer (cp_parser *parser, tree in_statement_expr)
   TREE_SIDE_EFFECTS (t) = 1;
   finish_expr_stmt (t);
   /* Whether the function returns is known at instantiation.  */
-  current_function_infinite_loop = 1;
+  cp_function_chain->block_deferred = 1;
   return true;
 }
 
@@ -17860,6 +17884,9 @@ cp_parser_binary_expression (cp_parser* parser, bool cast_p,
 
   for (;;)
     {
+      /* A macro call after an operand: its expansion goes on here.  */
+      while (cp_parser_splice_macro (parser, -1))
+	;
       /* Get an operator token.  */
       token = cp_lexer_peek_token (parser->lexer);
 

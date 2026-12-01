@@ -2431,6 +2431,8 @@ struct GTY(()) language_function {
   bool returns_null : 1;
   bool returns_abnormally : 1;
   bool infinite_loop: 1;
+  /* The rest of a block was deferred to the instantiation.  */
+  bool block_deferred : 1;
   bool x_in_function_try_handler : 1;
   bool x_in_base_initializer : 1;
 
