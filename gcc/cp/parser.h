@@ -275,6 +275,14 @@ struct GTY(()) late_macro_entry {
   tree targs;
   bool qualified_p;
   bool arrow;
+  /* The call has a type-dependent receiver: nothing was looked up or
+     parsed, TOKS are the arguments as written.  */
+  bool raw_args_p;
+  /* Such a call at the start of a statement, and the ';' after it.  */
+  bool stmt_p;
+  vec<cp_token, va_gc> *semi;
+  /* The in_statement of the parser at such a statement.  */
+  unsigned char in_statement;
 };
 
 struct GTY(()) injection_parser_frame {

@@ -734,7 +734,7 @@ begin_maybe_infinite_loop (tree cond)
 void
 break_maybe_infinite_loop (void)
 {
-  if (!cfun)
+  if (!cfun || vec_safe_is_empty (cp_function_chain->infinite_loops))
     return;
   cp_function_chain->infinite_loops->last() = NULL_TREE;
 }

@@ -5887,28 +5887,88 @@ cp_macro_name_kind (tree decl)
    annotated one in it, or if an unqualified name is not found at all
    (argument-dependent lookup may find it).  */
 
-/* F1: true if OBJECT (or what OBJECT-> gives if ARROW) is of a class
-   type that has a member named NAME.  False if that cannot be told yet
-   because OBJECT is type-dependent.  */
+/* True if FN can be called as a raw-token macro and is a static member:
+   static consteval R name (std::meta::token_sequence,
+   std::meta::token_sequence), with defaulted parameters after these.  */
 
 static bool
-cp_macro_object_has_member (tree object, bool arrow, tree name)
+cp_raw_macro_member_p (tree fn)
 {
-  if (!object || error_operand_p (object)
-      || type_dependent_expression_p (object))
+  if (TREE_CODE (fn) != FUNCTION_DECL
+      || !DECL_STATIC_FUNCTION_P (fn)
+      || !DECL_IMMEDIATE_FUNCTION_P (fn))
     return false;
-  if (arrow)
+  tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
+				   LOOK_want::TYPE, /*complain=*/false);
+  if (!ts || TREE_CODE (ts) != TYPE_DECL)
+    return false;
+  ts = TYPE_MAIN_VARIANT (TREE_TYPE (ts));
+  tree parm = TYPE_ARG_TYPES (TREE_TYPE (fn));
+  for (int i = 0; i < 2; ++i, parm = TREE_CHAIN (parm))
+    if (!parm || parm == void_list_node
+	|| (TYPE_MAIN_VARIANT (non_reference (TREE_VALUE (parm))) != ts))
+      return false;
+  for (; parm && parm != void_list_node; parm = TREE_CHAIN (parm))
+    if (!TREE_PURPOSE (parm))
+      return false;
+  return true;
+}
+
+/* obj.name!(...): the macros named NAME among the members of the class
+   of OBJECT (of what OBJECT points to if ARROW): *ANNOTATED is a
+   BASELINK for the member functions annotated macro_expr, *RAW one for
+   the static member functions that are raw-token macros, each null if
+   there are none.  Members that are not macros do not count.  If
+   QUALIFIED_FNS, it is what obj.Base::name found and is used instead of
+   a lookup.  Returns false after an error.  */
+
+static bool
+cp_macro_object_macros (location_t loc, tree object, bool arrow, tree name,
+			tree qualified_fns, tree *annotated, tree *raw,
+			bool complain = true)
+{
+  *annotated = *raw = NULL_TREE;
+  tree mem = qualified_fns;
+  if (!mem)
     {
-      object = build_x_arrow (input_location, object, tf_none);
-      if (error_operand_p (object))
-	return false;
+      if (!object || error_operand_p (object)
+	  || type_dependent_expression_p (object))
+	return true;
+      if (arrow)
+	{
+	  object = build_x_arrow (input_location, object, tf_none);
+	  if (error_operand_p (object))
+	    return true;
+	}
+      tree type = non_reference (TREE_TYPE (object));
+      if (!CLASS_TYPE_P (type) || !COMPLETE_TYPE_P (complete_type (type)))
+	return true;
+      mem = lookup_member (type, name, /*protect=*/2, /*want_type=*/false,
+			   tf_none);
     }
-  tree type = non_reference (TREE_TYPE (object));
-  if (!CLASS_TYPE_P (type) || !COMPLETE_TYPE_P (complete_type (type)))
-    return false;
-  tree mem = lookup_member (type, name, /*protect=*/2, /*want_type=*/false,
-			    tf_none);
-  return mem && mem != error_mark_node;
+  if (!mem || !BASELINK_P (mem))
+    return true;
+  tree a = NULL_TREE, r = NULL_TREE;
+  for (lkp_iterator it (BASELINK_FUNCTIONS (mem)); it; ++it)
+    if (macro_expr_annotation (*it))
+      a = lookup_add (*it, a);
+    else if (cp_raw_macro_member_p (*it))
+      r = lookup_add (*it, r);
+  if (a && r)
+    {
+      if (complain)
+	error_at (loc, "%qT has both a raw-token macro and expression macros "
+		"named %qE", BINFO_TYPE (BASELINK_BINFO (mem)), name);
+      return false;
+    }
+  if (a)
+    *annotated = build_baselink (BASELINK_BINFO (mem),
+				 BASELINK_ACCESS_BINFO (mem), a,
+				 BASELINK_OPTYPE (mem));
+  if (r)
+    *raw = build_baselink (BASELINK_BINFO (mem), BASELINK_ACCESS_BINFO (mem),
+			   r, BASELINK_OPTYPE (mem));
+  return true;
 }
 
 static bool
@@ -5962,7 +6022,7 @@ cp_parser_macro_call_expr_macro_p (cp_parser *parser)
 static tree
 cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
 		      tree object, bool arrow, vec<tree, va_gc> **argv,
-		      tree targs)
+		      tree targs, tree member_fns)
 {
   for (tree a : **argv)
     if (error_operand_p (a))
@@ -5989,71 +6049,31 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
       if (error_operand_p (instance))
 	return error_mark_node;
       tree type = non_reference (TREE_TYPE (instance));
-      tree mem = NULL_TREE;
-      if (qualified_p)
+      if (member_fns)
 	{
-	  /* F2: obj.Base::name!(...) keeps member semantics; obj.ns::name!(...)
-	     is ns::name (obj, ...).  */
-	  if (kind == MNK_OTHER)
-	    {
-	      error_at (loc, "%qE is not a macro", name);
-	      return error_mark_node;
-	    }
-	  if (!(kind != MNK_NONE && BASELINK_P (fns)))
-	    {
-	      vec_safe_insert (*argv, 0, instance);
-	      instance = NULL_TREE;
-	    }
-	  else if (!(CLASS_TYPE_P (type)
-		     && DERIVED_FROM_P (BINFO_TYPE (BASELINK_BINFO (fns)),
-					type)))
+	  /* The annotated members of the object's class named NAME, or of
+	     the class that qualifies the name.  */
+	  if (!(CLASS_TYPE_P (type)
+		&& DERIVED_FROM_P (BINFO_TYPE (BASELINK_BINFO (member_fns)),
+				   type)))
 	    {
 	      error_at (loc, "%qT is not a base of %qT",
-			BINFO_TYPE (BASELINK_BINFO (fns)), type);
+			BINFO_TYPE (BASELINK_BINFO (member_fns)), type);
 	      return error_mark_node;
 	    }
+	  fns = member_fns;
+	}
+      else if (kind == MNK_OTHER)
+	{
+	  error_at (loc, "%qE is not a macro", name);
+	  return error_mark_node;
 	}
       else
 	{
-	  if (CLASS_TYPE_P (type) && complete_type_or_else (type, instance))
-	    mem = lookup_member (type, name, /*protect=*/1,
-				 /*want_type=*/false, tf_warning_or_error);
-	  if (mem == error_mark_node)
-	    return error_mark_node;
-	  if (mem && BASELINK_P (mem)
-	      && cp_macro_name_kind (mem) == MNK_RAW
-	      && TREE_CODE (get_first_fn (mem)) == FUNCTION_DECL
-	      && DECL_STATIC_FUNCTION_P (get_first_fn (mem))
-	      && DECL_IMMEDIATE_FUNCTION_P (get_first_fn (mem)))
-	    {
-	      /* A raw-token macro that is a member has no receiver form.  */
-	      auto_diagnostic_group d;
-	      error_at (loc, "member %qD is a raw-token macro: it cannot be "
-			"called with a receiver", get_first_fn (mem));
-	      inform (loc, "call it as %<%T::%E!(...)%>",
-		      TYPE_MAIN_VARIANT (type), name);
-	      return error_mark_node;
-	    }
-	  if (mem && BASELINK_P (mem))
-	    fns = mem;
-	  else if (mem)
-	    {
-	      /* F1: a member that is not a function.  */
-	      error_at (loc, "member %qD is not a macro", mem);
-	      return error_mark_node;
-	    }
-	  else if (kind == MNK_OTHER)
-	    {
-	      error_at (loc, "%qE is not a macro", name);
-	      return error_mark_node;
-	    }
-	  else
-	    {
-	      /* No such member: free functions NAME, called with the
-		 object as first argument.  */
-	      vec_safe_insert (*argv, 0, instance);
-	      instance = NULL_TREE;
-	    }
+	  /* No member macro: free functions NAME, called with the object
+	     as first argument.  */
+	  vec_safe_insert (*argv, 0, instance);
+	  instance = NULL_TREE;
 	}
     }
   else if (kind != MNK_NONE && BASELINK_P (fns))
@@ -6167,7 +6187,13 @@ cp_macro_evaluate (tree decl, tree name, location_t site, location_t name_loc,
 
 /* M8: the calls of expression macros that wait for an instantiation.  */
 static GTY(()) vec<late_macro_entry, va_gc> *late_macro_table;
-static tree cp_late_parse_expression (tree, location_t, tree, tree, tree);
+/* Whether the deferred statement macro being parsed is in a loop or
+   switch (the in_statement of the parser at its call).  */
+static unsigned char late_in_statement;
+static tree cp_late_parse_expression (tree, location_t, tree, tree, tree,
+				      int = 0, const cp_token * = NULL,
+				      vec<tree, va_gc> ** = NULL,
+				      vec<macro_parsed_piece, va_gc> ** = NULL);
 
 /* Nonzero while tokens are parsed during an instantiation.  */
 int late_parse_depth;
@@ -6239,7 +6265,7 @@ late_bind_template_parms (tree parms, tree args)
 }
 
 static tree cp_macro_expr_select (location_t, tree, tree, bool, tree, bool,
-				  vec<tree, va_gc> **);
+				  vec<tree, va_gc> **, tree, tree);
 static cp_expr cp_parser_expression (cp_parser *, cp_id_kind *, bool, bool,
 				     bool);
 
@@ -6256,8 +6282,44 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
   location_t loc = EXPR_LOCATION (t);
   vec<macro_parsed_piece, va_gc> *pieces = NULL;
   cp_macro_note_parsed (&pieces, e.receiver, object);
+  tree annotated = NULL_TREE, raw = NULL_TREE;
+  if (object
+      && !(e.qualified_p && !(e.fns && BASELINK_P (e.fns)))
+      && !cp_macro_object_macros (loc, object, e.arrow, e.name,
+				  e.qualified_p ? e.fns : NULL_TREE,
+				  &annotated, &raw))
+    return error_mark_node;
+  releasing_vec late_argv;
+  if (e.raw_args_p)
+    {
+      /* obj.name!(...) with a receiver that was type-dependent: now the
+	 lookup of a call written outside of a template.  */
+      if (!raw && !annotated && cp_macro_name_kind (e.fns) == MNK_RAW)
+	raw = e.fns;
+      if (raw)
+	{
+	  tree seq = cp_macro_evaluate (raw, e.name, loc, loc, e.receiver,
+					e.toks, e.arrow);
+	  if (!seq)
+	    return error_mark_node;
+	  macro_parsed_pieces = pieces;
+	  if (!e.stmt_p)
+	    return cp_late_parse_expression (seq, loc, e.name, e.parms,
+					     targs);
+	  late_in_statement = e.in_statement;
+	  cp_late_parse_expression (seq, loc, e.name, e.parms, targs, 1,
+				    e.semi ? &(*e.semi)[0] : NULL);
+	  return void_node;
+	}
+      /* An expression macro: its arguments are parsed now.  */
+      tree args = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc,
+								   e.toks));
+      cp_late_parse_expression (args, loc, e.name, e.parms, targs, 2, NULL,
+				&late_argv, &pieces);
+      argv = &late_argv;
+    }
   /* Not if a pack expansion changed the number of arguments.  */
-  if ((unsigned) TREE_VEC_LENGTH (e.arg_toks) == vec_safe_length (*argv))
+  else if ((unsigned) TREE_VEC_LENGTH (e.arg_toks) == vec_safe_length (*argv))
     for (int i = 0; i < TREE_VEC_LENGTH (e.arg_toks); ++i)
       cp_macro_note_parsed (&pieces,
 			    TOKEN_SEQ_TOKENS (TREE_VEC_ELT (e.arg_toks, i)),
@@ -6269,7 +6331,7 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
   tree impl = cp_macro_expr_select (loc, e.name,
 				    e.fns ? e.fns : error_mark_node,
 				    e.qualified_p, object, e.arrow, argv,
-				    etargs);
+				    etargs, annotated);
   if (!impl || impl == error_mark_node)
     return error_mark_node;
   tree seq = cp_macro_evaluate (impl, e.name, loc, loc, e.receiver, e.toks,
@@ -6286,11 +6348,19 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 
 static tree
 cp_late_parse_expression (tree seq, location_t loc, tree name, tree parms,
-			  tree targs)
+			  tree targs, int mode, const cp_token *semi,
+			  vec<tree, va_gc> **argv,
+			  vec<macro_parsed_piece, va_gc> **pieces)
 {
-  cp_token_cache *cache = cp_materialize_injection (seq, loc, false, name);
+  /* MODE 0: one expression.  MODE 1: statements, with SEMI after them.
+     MODE 2: SEQ is the arguments of an expression macro call; they are
+     parsed into ARGV and noted in PIECES.  */
+  cp_token_cache *cache
+    = cp_materialize_injection (seq, loc, false, name, semi);
   if (!cache)
     {
+      if (mode)
+	return NULL_TREE;
       error_at (loc, "the expansion of macro %qE is empty where an "
 		"expression is expected", name);
       return error_mark_node;
@@ -6320,7 +6390,31 @@ cp_late_parse_expression (tree seq, location_t loc, tree name, tree parms,
 
   cp_lexer_set_source_position_from_token (lexer->next_token);
   ++late_parse_depth;
-  tree result = cp_parser_expression (p, NULL, false, false, false);
+  tree result = NULL_TREE;
+  if (mode == 0)
+    result = cp_parser_expression (p, NULL, false, false, false);
+  else if (mode == 1)
+    {
+      p->in_statement = late_in_statement;
+      cp_parser_statement_seq_opt (p, NULL_TREE);
+    }
+  else
+    while (true)
+      {
+	cp_token *a0 = cp_lexer_peek_token (p->lexer);
+	tree e = cp_parser_initializer_clause (p, NULL);
+	cp_token *a1 = cp_lexer_peek_token (p->lexer);
+	cp_macro_note_parsed (pieces, cp_pristine_tokens (a0, a1), e);
+	if (cp_lexer_next_token_is (p->lexer, CPP_ELLIPSIS))
+	  {
+	    cp_lexer_consume_token (p->lexer);
+	    e = make_pack_expansion (e);
+	  }
+	vec_safe_push (*argv, e);
+	if (cp_lexer_next_token_is_not (p->lexer, CPP_COMMA))
+	  break;
+	cp_lexer_consume_token (p->lexer);
+      }
   --late_parse_depth;
   cp_parser_require_end_of_injection (p);
   if (own_scope)
@@ -6365,6 +6459,8 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
   location_t name_loc = name_tok->location;
   bool expr_macro_p = false;
   bool qualified_p = false;
+  bool defer_p = false;
+  tree mem_annotated = NULL_TREE, mem_raw = NULL_TREE;
   tree targs = NULL_TREE;
   *name = NULL_TREE;
   if (cp_macro_name_bang (name_tok) == bang)
@@ -6400,12 +6496,39 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	 found by name wins; anything else selects by the object.  */
       macro_name_kind k = cp_macro_name_kind (decl);
       qualified_p = parser->scope != NULL_TREE;
-      /* F1: with a receiver, a member of the object's class named NAME
-	 comes first; F2: so does a name qualified by a class.  */
-      bool member_p
-	= (object
-	   && (qualified_p ? TYPE_P (parser->scope)
-	       : cp_macro_object_has_member (object, arrow, *name)));
+      /* With a receiver, the macros among the members of the object's
+	 class named NAME come first (of the class that qualifies the
+	 name, if one does); members that are not macros do not count.  */
+      if (object && !(qualified_p && !TYPE_P (parser->scope)))
+	{
+	  if (!qualified_p
+	      && dependent
+	      && !template_id_p
+	      && !cp_lexer_nth_token_is (parser->lexer, 2, CPP_LESS)
+	      && processing_template_decl
+	      && type_dependent_expression_p (object))
+	    /* Which macro this is depends on the type of the object:
+	       lookup and expansion wait for the instantiation.  */
+	    defer_p = true;
+	  else if (!cp_macro_object_macros (name_loc, object, arrow, *name,
+					    (qualified_p && BASELINK_P (decl)
+					     ? decl : NULL_TREE),
+					    &mem_annotated, &mem_raw))
+	    decl = mem_raw = mem_annotated = error_mark_node;
+	  else if (qualified_p && !mem_annotated && !mem_raw
+		   && !type_dependent_expression_p (object))
+	    {
+	      error_at (name_loc, "%qT has no member macro named %qE",
+			parser->scope, *name);
+	      decl = mem_raw = mem_annotated = error_mark_node;
+	    }
+	  else if (mem_raw)
+	    {
+	      decl = mem_raw;
+	      k = MNK_RAW;
+	    }
+	}
+      bool member_p = mem_annotated != NULL_TREE;
       /* M8: name<args>!(...) is always an expression macro call.  */
       if (!template_id_p
 	  && cp_lexer_nth_token_is (parser->lexer, 2, CPP_LESS))
@@ -6415,9 +6538,11 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	  targs = cp_parser_enclosed_template_argument_list (parser);
 	  template_id_p = true;
 	}
-      if (template_id_p
-	  || (object ? member_p || k != MNK_RAW
-	      : (k == MNK_EXPR || (k == MNK_NONE && !qualified_p))))
+      if (defer_p || mem_raw == error_mark_node)
+	;
+      else if (template_id_p
+	       || (object ? member_p || k != MNK_RAW
+		   : (k == MNK_EXPR || (k == MNK_NONE && !qualified_p))))
 	expr_macro_p = true;
       else if (decl == error_mark_node)
 	error_at (name_loc, "macro %qE has not been declared", *name);
@@ -6440,6 +6565,25 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 
   vec<cp_token, va_gc> *toks = NULL;
   bool ok = true;
+  if (defer_p)
+    {
+      ok = cp_parser_macro_args (parser, &toks, true);
+      location_t end_loc = cp_lexer_previous_token (parser->lexer)->location;
+      *site = make_location (name_loc, start_loc, end_loc);
+      if (!ok)
+	return NULL_TREE;
+      late_macro_entry e
+	= { *name, decl == error_mark_node ? NULL_TREE : decl, receiver,
+	    toks, NULL_TREE, current_template_parms, NULL_TREE, false, arrow,
+	    true, false, NULL };
+      vec_safe_push (late_macro_table, e);
+      *dependent
+	= build3_loc (*site, MACRO_EXPR_CALL, NULL_TREE,
+		      size_int (late_macro_table->length () - 1),
+		      object, make_tree_vec (0));
+      TREE_SIDE_EFFECTS (*dependent) = 1;
+      return NULL_TREE;
+    }
   if (expr_macro_p)
     {
       /* M8: the arguments are expressions.  They are parsed here to
@@ -6511,7 +6655,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
       toks = cp_pristine_tokens (first, close);
       tree fns = decl;
       decl = cp_macro_expr_select (*site, *name, decl, qualified_p, object,
-				   arrow, &argv, targs);
+				   arrow, &argv, targs, mem_annotated);
       if (!decl)
 	{
 	  /* Type-dependent: select and expand at instantiation.  */
@@ -6526,7 +6670,8 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	    TREE_VEC_ELT (at, i) = arg_toks[i];
 	  late_macro_entry e
 	    = { *name, fns == error_mark_node ? NULL_TREE : fns, receiver,
-		toks, at, current_template_parms, targs, qualified_p, arrow };
+		toks, at, current_template_parms, targs, qualified_p, arrow,
+		false, false, NULL };
 	  vec_safe_push (late_macro_table, e);
 	  tree v = make_tree_vec (vec_safe_length (argv));
 	  for (unsigned i = 0; i < vec_safe_length (argv); ++i)
@@ -6689,13 +6834,27 @@ static void
 cp_parser_macro_call_in_place (cp_parser *parser, int kind,
 			       vec<cp_token, va_gc> *receiver = NULL,
 			       bool arrow = false,
-			       tree parsed_receiver = NULL_TREE)
+			       tree object = NULL_TREE)
 {
   location_t site;
   tree name;
-  tree seq = cp_parser_macro_call (parser, receiver, arrow, &site, &name);
-  if (seq)
-    cp_macro_note_parsed (&macro_parsed_pieces, receiver, parsed_receiver);
+  tree dependent = NULL_TREE;
+  tree seq = cp_parser_macro_call (parser, receiver, arrow, &site, &name,
+				   object, object && kind == 0
+				   ? &dependent : NULL);
+  if (dependent)
+    {
+      /* A type-dependent receiver: an expression statement that is
+	 looked up, expanded and parsed (as statements, if it is a
+	 raw-token macro) at instantiation.  */
+      late_macro_entry &e = late_macro_table->last ();
+      e.stmt_p = true;
+      e.in_statement = parser->in_statement;
+      if (cp_lexer_next_token_is (parser->lexer, CPP_SEMICOLON))
+	vec_safe_push (e.semi, *cp_lexer_consume_token (parser->lexer));
+      finish_expr_stmt (dependent);
+      return;
+    }
   cp_parser_expand_in_place (parser, seq, site, name, kind);
 }
 
@@ -6952,7 +7111,8 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
     };
   /* The next candidate at or after FROM, or NULL.  *RESUME is its closing
      bracket, *UNAME the macro's name if it is not qualified.  */
-  auto find = [&] (cp_token *from, cp_token **resume, tree *uname)
+  auto find = [&] (cp_token *from, cp_token **resume, tree *uname,
+		   bool *free_raw_p)
     -> cp_token *
     {
       unsigned depth = 0;
@@ -7012,10 +7172,15 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
 		  ++dd;
 		else if (close_p (c->type) && --dd == 0)
 		  break;
-	      if (raw_p && !cp_token_continues_expression_p (next (c)->type))
+	      /* An unqualified name may also be a member macro of the
+		 receiver's class; that is known once the receiver has
+		 been parsed.  */
+	      if ((raw_p || !qual)
+		  && !cp_token_continues_expression_p (next (c)->type))
 		{
 		  *resume = c;
 		  *uname = qual ? NULL_TREE : n->u.value;
+		  *free_raw_p = raw_p;
 		  return t;
 		}
 	      t = c;
@@ -7027,7 +7192,8 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
     {
       cp_token *resume = NULL;
       tree uname = NULL_TREE;
-      cp_token *dot = find (from, &resume, &uname);
+      bool free_raw_p = false;
+      cp_token *dot = find (from, &resume, &uname, &free_raw_p);
       if (!dot)
 	return false;
       cp_token *saved_start = receiver_stmt_start;
@@ -7055,15 +7221,27 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
 	  cp_parser_abort_tentative_parse (parser);
 	  return false;
 	}
-      /* F1: a member of the receiver's class of that name comes first,
-	 and that is an expression macro: try the next candidate.  */
+      /* The macros among the members of the receiver's class come
+	 first.  A raw-token member macro, or without member macros a
+	 raw-token macro found by name, is this statement; an expression
+	 macro is not: try the next candidate.  With a type-dependent
+	 receiver that is decided at instantiation.  */
       if (uname
-	  && cp_macro_object_has_member (object, dot->type == CPP_DEREF,
-					 uname))
+	  && !(kind == 0 && processing_template_decl
+	       && type_dependent_expression_p (object)))
 	{
-	  cp_parser_abort_tentative_parse (parser);
-	  from = next (resume);
-	  continue;
+	  tree annotated, raw;
+	  location_t loc = dot->location;
+	  bool ok = cp_macro_object_macros (loc, object,
+					    dot->type == CPP_DEREF, uname,
+					    NULL_TREE, &annotated, &raw,
+					    false);
+	  if (ok && (annotated || (!raw && !free_raw_p)))
+	    {
+	      cp_parser_abort_tentative_parse (parser);
+	      from = next (resume);
+	      continue;
+	    }
 	}
       if (!cp_parser_parse_definitely (parser))
 	return false;
