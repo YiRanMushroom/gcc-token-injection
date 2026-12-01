@@ -5335,9 +5335,34 @@ static consteval_block_frame cur_consteval_block;
    Returns false if FN is not a block the parser is waiting for (it is
    evaluated by template instantiation).  */
 
+/* M6: the consteval block that tsubst_stmt is evaluating: 0 none, 1 a
+   statement of a function, 2 a member of a class; the closure type of the
+   block and the template arguments of the instantiation.  */
+int cp_inst_block_kind;
+tree cp_inst_block_closure;
+tree cp_inst_block_args;
+
+static void cp_inject_into_class_instantiation (cp_token_cache *);
+static void cp_inject_into_function_instantiation (cp_token_cache *, tree);
+
 bool
 cp_immediate_injection (tree fn, tree seq, location_t site)
 {
+  if (cp_inst_block_kind && cp_inst_block_closure == DECL_CONTEXT (fn))
+    {
+      /* M6: the block is being evaluated by template instantiation.  */
+      bool member_p = cp_inst_block_kind == 2;
+      if (cp_token_cache *cache
+	  = cp_materialize_injection (seq, site, member_p))
+	{
+	  if (member_p)
+	    cp_inject_into_class_instantiation (cache);
+	  else
+	    cp_inject_into_function_instantiation (cache,
+						   cp_inst_block_args);
+	}
+      return true;
+    }
   if (!cur_consteval_block.parser
       || cur_consteval_block.closure != DECL_CONTEXT (fn))
     return false;

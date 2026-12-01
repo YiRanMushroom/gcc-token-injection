@@ -9635,6 +9635,9 @@ extern bool cp_immediate_injection (tree, tree, location_t);
 extern void cp_begin_class_instantiation_injection (tree, tree);
 extern void cp_end_class_instantiation_injection (void);
 extern void cp_inject_at_instantiation (tree, bool, tree);
+extern int cp_inst_block_kind;
+extern tree cp_inst_block_closure;
+extern tree cp_inst_block_args;
 extern tree cp_macro_expansion_context (location_t);
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);

@@ -20530,10 +20530,23 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 				PAREN_EXPR, TREE_TYPE (message), message);
 	--c_inhibit_evaluation_warnings;
 
-	finish_static_assert (condition, message,
-                              STATIC_ASSERT_SOURCE_LOCATION (t),
-			      /*member_p=*/false, /*show_expr_p=*/true,
-			      CONSTEVAL_BLOCK_P (t));
+	{
+	  /* M6: immediate_injection parses during the evaluation.  */
+	  tree fn = NULL_TREE;
+	  if (CONSTEVAL_BLOCK_P (t))
+	    if (tree call = extract_call_expr (condition))
+	      if (call != error_mark_node)
+		fn = cp_get_callee_fndecl_nofold (call);
+	  temp_override<int> ovk (cp_inst_block_kind,
+				  fn ? 1 + member_p : 0);
+	  temp_override<tree> ovc (cp_inst_block_closure,
+				   fn ? DECL_CONTEXT (fn) : NULL_TREE);
+	  temp_override<tree> ova (cp_inst_block_args, args);
+	  finish_static_assert (condition, message,
+				STATIC_ASSERT_SOURCE_LOCATION (t),
+				/*member_p=*/false, /*show_expr_p=*/true,
+				CONSTEVAL_BLOCK_P (t));
+	}
 	/* M6: parse what the block queued, here in the instantiation.  */
 	if (CONSTEVAL_BLOCK_P (t))
 	  if (tree queue = cxx_take_pending_injections ())
