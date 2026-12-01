@@ -172,9 +172,9 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     when parsing ends. Measured on a file that includes `<meta>`, `<vector>`,
     `<string>` and `<algorithm>` (`-fsyntax-only`, `-O0` compiler): peak
     RSS 104.8 MB with `-ftoken-injection`, 115.8 MB with
-    `-ftoken-reflections`, no measurable difference in time. The two hash maps add one entry per
-    function body, default argument, default member initializer and
-    mem-initializer-list in the translation unit, headers included, and
+    `-ftoken-reflections`, no measurable difference in time (measured before the per-mem-initializer entries were added). The hash maps add one entry per
+    function body, default argument, default member initializer,
+    mem-initializer-list and mem-initializer in the translation unit, headers included, and
     keep those declarations alive (also `PARM_DECL`s of declarators that
     were parsed tentatively and dropped).
 
@@ -203,6 +203,7 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     defined in the class are parsed at the end of the outermost enclosing
     class. `struct S { void f() {} static constexpr auto b =
     function_body_of(^^f); };` is an uncaught exception.
+    Same for the delegation target of item 38.
 
 30. **`#pragma` inside a body** comes back as pragma tokens that print as
     `<pragma>` (M1 item 2). `int f() {` / `#pragma GCC diagnostic push` /
@@ -214,10 +215,10 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     raw strings keep their spelling.
 
 32. **The contents of a nested token sequence literal are returned raw.**
-    `function_body_of` of `consteval auto gen(int n) { return ^^{ int v =
-    \(n); }; }` is 13 tokens including `^^`, `{`, the backslash (kind
+    The body tokens of `consteval auto gen(int n) { return ^^{ int v =
+    \(n); }; }` are 15 tokens including `^^`, `{`, the backslash (kind
     `unknown`), `(`, `n`, `)`. That is the same as the M2 form of a nested
-    literal, so it equals `^^{ return ^^{ int v = \(n); }; }`. A `$name`
+    literal, so it equals `^^{ { return ^^{ int v = \(n); }; } }`. A `$name`
     inside such a body is returned as the one identifier `$name` (the copy
     is taken before the M2 `$` rewriting, item 19). Whether such a body
     parses again as intended needs injection and was not tried.
@@ -234,8 +235,8 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     are returned whole, keyword included; never tested.
 
 35. **Error recovery is not considered.** After a syntax error in a body
-    the recorded range ends wherever the parser stopped; the outer-brace
-    trimming then assumes the last token is the closing brace.
+    the recorded range ends wherever the parser stopped, and the
+    per-mem-initializer entries are whatever was recorded up to there.
 
 36. **GC rooting** (see items 1 and 25): the pristine buffer and both maps
     are GC roots; `token_refl_build` holds a new token vector in a local
@@ -253,3 +254,39 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     sequence of the new declaration and check its text
     (`exit-logging-wrapper.C`, `exit-move-initializers.C`); they do not
     compile the result.
+
+38. **Delegating constructor: the target is only known after the
+    delegating constructor's definition has been processed.**
+    `member_initializers_of(body)[0].first` is the target constructor for a
+    non-template class once the constructor's body has been parsed. For
+    `template <class T> struct Box { Box(); Box(int) : Box() {} };` it is
+    `^^Box<long>` (the class) as long as `Box<long>::Box(int)` has not been
+    instantiated, and the target constructor afterwards; so the answer
+    changes during the translation unit. A constructor template queried as
+    a template always gives the class. The target is taken from the
+    initialization `perform_target_ctor` built (first call to a constructor
+    of the class); a delegation whose initialization contains no such call
+    (never seen) gives the class.
+
+39. **`member_initializers_of`: null `first` for pack expansions and
+    dependent bases.** `template <class... Bs> struct M : Bs... { M() :
+    Bs()... {} };` gives one entry `(info{}, ^^{ Bs()... })` for any
+    `M<B1, B2>`, not one per base; `TBase<T>(x)` in a class template gives
+    `(info{}, ^^{ TBase<T>(x) })` also for a specialization where the base
+    is known. Callers have to test `first == info{}` before using
+    `second` as an initializer.
+
+40. **A function-body reflection is hidden from other metafunctions by
+    replacing its handle, per argument.** Only direct `info` arguments are
+    covered. A body reflection inside a range of `info` (`substitute`,
+    `can_substitute`, `reflect_invoke`-like arguments) is not neutralized
+    and is then treated as a reflection of a strange kind by code that
+    looks at the handle only; not tested. `identifier_of` and `parent_of` throw;
+    `source_location_of` returns a default location and `can_substitute`
+    with a body in the argument range returns without an exception.
+
+41. **Mangling of a body reflection as a template argument** is `fb`
+    followed by the function's encoding; not demangled by anything, and
+    for the body of a function template it is the same as for the
+    template's pattern declaration. Only exercised by one variable template
+    in `function-body.C`.

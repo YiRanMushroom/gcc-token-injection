@@ -18,20 +18,27 @@ Not in P4380R1. Plan §3.3, with the changes listed under "Decisions".
 
 Flag: `-ftoken-reflections`. It implies `-ftoken-injection` (and so
 `-freflection`) and defines `__cpp_impl_token_reflections=202611L`. Without
-the flag the four names below do not exist in `<meta>`.
+the flag the names below do not exist in `<meta>`.
 
 ### What exists
 
-| Function (`std::meta`, all `consteval`, all return `token_sequence`) | Argument | Result |
+| Function (`std::meta`, all `consteval`) | Argument | Result |
 |---|---|---|
-| `default_argument_of(info)` | function parameter | the tokens after the `=` |
-| `default_initializer_of(info)` | non-static data member | `= e` gives `e`; `{ ... }` gives the braces and their contents |
-| `member_initializers_of(info)` | constructor | the mem-initializer-list after the `:`, up to the `{` of the body; empty if the constructor has a body and no list |
-| `function_body_of(info)` | function, function template, constructor, destructor, lambda call operator | the tokens between the outer braces of the body |
+| `default_argument_of(info)` -> `token_sequence` | function parameter | the tokens after the `=` |
+| `default_initializer_of(info)` -> `token_sequence` | non-static data member | `= e` gives `e`; `{ ... }` gives the braces and their contents |
+| `function_body_of(info)` -> `info` | function, function template, constructor, destructor, lambda call operator | a reflection of the function-body (a new kind of reflection, see below) |
+| `is_function_body(info)` -> `bool` | anything | whether it is such a reflection |
+| `body_tokens_of(info)` -> `token_sequence` | function-body reflection | the compound-statement with its outer braces; for a function-try-block `try { ... } catch ... { ... }` whole, without the ctor-initializer |
+| `member_initializers_of(info)` -> `vector<pair<info, token_sequence>>` | function-body reflection | one entry per mem-initializer in source order: what is initialized, and the initializer tokens with their `( )` or `{ }`; empty when there is no ctor-initializer |
 
 Example: for `int compute(int x, int y = 10) { int r = x * y; return r + 1; }`,
-`stringize(function_body_of(^^compute))` is `int r = x * y; return r + 1;`
+`stringize(body_tokens_of(function_body_of(^^compute)))` is
+`{ int r = x * y; return r + 1; }`,
+`display_string_of(function_body_of(^^compute))` is
+`<function-body of int compute(int, int)>`
 and `stringize(default_argument_of(parameters_of(^^compute)[1]))` is `10`.
+For `S(int x) : Base(x), a{x + 1} { }` the entries are `(^^Base, ^^{ (x) })`
+and `(^^S::a, ^^{ {x + 1} })`.
 
 The tokens are those of translation phase 7 as GCC's C++ lexer produces
 them: macros expanded, comments gone, and with the properties of every
@@ -57,8 +64,21 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
   `TREE_LIST (first, last)`: `token_refl_ranges` (`PARM_DECL` -> default
   argument, `FIELD_DECL` -> default member initializer, `FUNCTION_DECL` ->
   body) and `token_refl_minit_ranges` (constructor -> mem-initializer-list).
+  A third map, `token_refl_minit_entries`, has for a constructor one
+  `TREE_LIST` node per mem-initializer: purpose = the `FIELD_DECL`, the
+  base class type, the constructor itself as a marker for a delegation, or
+  null (pack expansion, dependent type); value = the range of the
+  initializer, or of the whole mem-initializer when the purpose is null.
+  A fourth, `token_refl_delegation_targets`, maps a delegating constructor
+  to the constructor it calls.
   A `TOKEN_SEQ` is only built when a metafunction asks
-  (`token_reflection_of`), by copying the range out of the pristine buffer.
+  (`token_reflection_of`, `token_reflection_mem_initializers`), by copying
+  the range out of the pristine buffer.
+- **A function-body reflection** is a `REFLECT_EXPR` of the new kind
+  `REFLECT_FUNCTION_BODY` whose handle is the `FUNCTION_DECL` (or the
+  `TEMPLATE_DECL` when the function template itself was asked). Nothing
+  new is allocated for it, and equality is the existing comparison of kind
+  and handle.
 - Why not a copy per declaration before it is parsed, as the plan suggests:
   it needs a scan for the end of each construct before parsing it
   (out-of-class bodies, namespace-scope default arguments), in the
@@ -77,7 +97,14 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
   - default member initializer: `cp_parser_member_declaration`, after
     `grokfield` / `grokbitfield`, from the `DEFPARSE_TOKENS` of the
     `DEFERRED_PARSE`.
-  - mem-initializer-list: `cp_parser_ctor_initializer_opt`.
+  - mem-initializer-list: `cp_parser_ctor_initializer_opt` (the range of
+    the list) and the loop in `cp_parser_mem_initializer_list` (one entry
+    per mem-initializer, from what `cp_parser_mem_initializer` /
+    `expand_member_init` returned for it).
+  - delegation target: `perform_target_ctor` in `init.cc`, after
+    `build_aggr_init`, looks in the built initialization for the call to a
+    constructor of the class and records its callee (the abstract
+    constructor when the callee is a clone).
   - function body: `cp_parser_function_definition_after_declarator` (direct
     and late-parsed definitions both come through here) and
     `cp_parser_lambda_body`. The recorded range is everything that function
@@ -96,36 +123,73 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
   A parameter is found by its position in the pattern's parameter list. The
   call operator of a lambda in a template has no such link, so
   `tsubst_lambda_expr` copies the entry (`copy_token_reflections`).
-- Library and metafunction chain: four internal metafunctions
-  `std::meta::__default_argument_tokens`, `__default_initializer_tokens`,
-  `__member_initializer_tokens`, `__function_body_tokens` (`info` -> `info`
-  of kind `REFLECT_TOKENS`) in `metafns.gperf`, evaluated by
+- Library and metafunction chain: `function_body_of` and
+  `is_function_body` are metafunctions directly; the others go through the
+  internal `std::meta::__default_argument_tokens`,
+  `__default_initializer_tokens`, `__body_tokens` (`info` -> `info` of kind
+  `REFLECT_TOKENS`) and `__member_initializers` (`info` -> `vector<info>`,
+  alternating entity and tokens) in `metafns.gperf`, evaluated by
   `eval_token_reflection` in `reflect.cc`, which throws like every other
-  metafunction. `<meta>` wraps each result in `token_sequence`. They are
-  metafunctions and not `__builtin_token_*` builtins because only the
-  metafunction path can throw `std::meta::exception`.
+  metafunction. `<meta>` wraps the results in `token_sequence` and builds
+  the vector of pairs. They are metafunctions and not `__builtin_token_*`
+  builtins because only the metafunction path can throw
+  `std::meta::exception`.
+- **Every other metafunction sees a body reflection as something that is
+  nothing**: `process_metafunction` replaces the handle of a body
+  reflection argument by an empty `TOKEN_SEQ` node unless the metafunction
+  is `body_tokens_of`, `member_initializers_of`, `is_function_body` or
+  `(u8)display_string_of`. So `is_function(body)`, `is_type(body)`,
+  `has_identifier(body)` ... are false and the ones that require an entity
+  throw, instead of treating the body as its function. `splice` rejects it
+  ("cannot splice a reflection of a function body"). It can be a template
+  argument; it mangles as `fb` + the encoding of the function (project
+  invention, like everything here).
 
 ### Decisions
 
-1. **`function_body_of` returns the contents of the compound-statement,
-   without the outer braces.** Plan §3.3 and the draft tests had the braces
-   included. Without them the result is a statement sequence:
-   `{ log(); \(function_body_of(f)) }` wraps a body with no `subseq`.
-   `void f() {}` gives the empty sequence.
+1. **The body is a reflection, its tokens a separate query** (user
+   decision, replaces the first design where `function_body_of` returned
+   the tokens between the braces). `body_tokens_of` includes the outer
+   braces, so the result goes straight after a declarator:
+   `^^{ int g(int x) \(body_tokens_of(function_body_of(^^f))) }`.
+   `void f() {}` gives the two tokens `{ }`.
 2. **Function-try-block: `try { ... } catch ... { ... }` in full, with the
-   ctor-initializer cut out.** Plan §3.3 kept the mem-initializer-list
-   inside the result. Cut out, `{ \(body) }` is a valid function body in
-   every case and the list is still available from
+   ctor-initializer cut out.** The list is available from
    `member_initializers_of`. The result starts with the keyword `try`, which
    is how a caller can tell.
-3. **`= default`, `= delete`, pure virtual, declared-only and implicitly
-   declared functions throw**; so does anything that is not a function.
-   `function_body_of(^^tmpl)` on a function template gives the tokens of the
-   template's definition (same as for any of its specializations).
-4. **`member_initializers_of`**: a constructor with a body and no list
-   gives the empty sequence; a constructor without a written body, and a
-   non-constructor, throw. A constructor template is accepted. The
-   function-try-block form gives just the list.
+3. **`function_body_of` throws for `= default`, `= delete`, pure virtual,
+   declared-only and implicitly declared functions**, for anything that is
+   not a function, and for a body reflection. On a function template it
+   gives the body of the template's definition.
+3a. **Equality: same function.** `function_body_of(^^f) ==
+   function_body_of(^^f)`; the body of `twice<int>`, of `twice<double>` and
+   of the template `twice` are three different reflections with equal
+   `body_tokens_of`. A body is never equal to its function.
+4. **`member_initializers_of`** throws for anything that is not a body
+   reflection. Bodies of non-constructors and of constructors without a
+   ctor-initializer give the empty vector. Entries are in source order, not
+   initialization order. `first` is
+   - the reflection of the non-static data member; for a constructor of a
+     class template specialization the member of that specialization (found
+     by name in the constructor's class), while the tokens are the
+     pattern's;
+   - the reflection of the base class type, when that type is not
+     dependent where the mem-initializer was parsed (`TBase(2)` naming the
+     base by its injected-class-name gives `^^TBase<int>`);
+   - **for a delegating constructor the reflection of the target
+     constructor** (user decision). It is known once the delegating
+     constructor's definition has been processed: for a non-template right
+     after its body, for a member of a class template only after that
+     definition has been instantiated. Until then, and for a constructor
+     template queried as a template, `first` is the reflection of the
+     class (cheapest fallback);
+   - **the null reflection for a pack expansion (`Bs(args)...`) and for a
+     dependent base (`TBase<T>(x)` in a template)**: the entity is not
+     known from the pattern, and nothing is instantiated to find it. In
+     these two cases `second` is the whole mem-initializer as written
+     (`Bs()...`, `TBase<T>(T())`), so that a caller can still re-emit it.
+   An anonymous-union member named directly gives whatever
+   `expand_member_init` returned for it (not tested).
 5. **`default_initializer_of`**: only non-static data members (bit-fields
    included); static data members and variables throw. `= {4}` and `{4}`
    both give `{4}`.
@@ -151,7 +215,7 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
     the source file and everything it includes. Tokens that come from
     another buffer are not recorded and the query throws.
 11. **`what()` texts**: "reflection does not represent a function parameter
-    / non-static data member / function / constructor", "parameter has no
+    / non-static data member / function / function body", "parameter has no
     default argument written in this translation unit", "member has no
     default member initializer written in this translation unit", "function
     has no body written in this translation unit".
