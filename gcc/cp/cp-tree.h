@@ -2046,6 +2046,16 @@ enum reflect_kind : addr_space_t {
   (SPLICE_EXPR_TARGS_P (TREE_CODE (NODE) == SPLICE_EXPR \
 			? NODE : TREE_OPERAND (NODE, 0)) = (VAL))
 
+/* True if this SPLICE_EXPR is followed by an argument list (X5: only then
+   may it turn out to designate a constructor or destructor).  */
+#define SPLICE_EXPR_CALL_P(NODE) \
+   TREE_LANG_FLAG_5 (SPLICE_EXPR_CHECK (NODE))
+
+/* Helper macro to set SPLICE_EXPR_CALL_P.  */
+#define SET_SPLICE_EXPR_CALL_P(NODE, VAL) \
+  (SPLICE_EXPR_CALL_P (TREE_CODE (NODE) == SPLICE_EXPR \
+		       ? NODE : TREE_OPERAND (NODE, 0)) = (VAL))
+
 /* The expression in question for a SPLICE_SCOPE.  */
 #define SPLICE_SCOPE_EXPR(NODE) \
   (TYPE_VALUES_RAW (SPLICE_SCOPE_CHECK (NODE)))
@@ -9634,7 +9644,11 @@ extern bool valid_splice_scope_p (const_tree) ATTRIBUTE_PURE;
 extern bool valid_splice_for_member_access_p (const_tree, bool = true)
   ATTRIBUTE_PURE;
 extern bool check_splice_expr (location_t, location_t, tree, bool, bool, bool,
-			       bool, bool) ATTRIBUTE_PURE;
+			       bool, bool, bool = false) ATTRIBUTE_PURE;
+extern bool spliced_ctor_p (tree);
+extern tree complete_cdtor_clone (tree);
+extern tree build_spliced_ctor_call (tree, vec<tree, va_gc> **,
+				     tsubst_flags_t);
 extern tree make_splice_scope (tree, bool);
 extern bool dependent_splice_p (const_tree) ATTRIBUTE_PURE;
 extern tree reflection_mangle_prefix (tree, char [3]);

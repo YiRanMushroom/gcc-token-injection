@@ -6796,7 +6796,18 @@ cp_parser_splice_expression (cp_parser *parser, bool template_p,
   tree t = expr.get_value ();
   STRIP_ANY_LOCATION_WRAPPER (t);
   tree unresolved = t;
-  t = resolve_nondeduced_context (t, tf_warning_or_error);
+  /* X5: a constructor (template) is called as designated; do not let a
+     template-id with all its arguments be resolved to a specialization of
+     the maybe-in-charge template.  */
+  const bool ctor_p = spliced_ctor_p (t);
+  if (!ctor_p)
+    t = resolve_nondeduced_context (t, tf_warning_or_error);
+  /* X5: a constructor or destructor may only be designated when an argument
+     list follows.  A braced list counts only for a splice known to be a
+     constructor.  */
+  const bool call_p
+    = (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_PAREN)
+       || (ctor_p && cp_lexer_next_token_is (parser->lexer, CPP_OPEN_BRACE)));
 
   if (dependent_splice_p (t))
     {
@@ -6805,6 +6816,7 @@ cp_parser_splice_expression (cp_parser *parser, bool template_p,
       SET_SPLICE_EXPR_ADDRESS_P (t, address_p);
       SET_SPLICE_EXPR_TEMPLATE_P (t, template_p);
       SET_SPLICE_EXPR_TARGS_P (t, targs_p);
+      SET_SPLICE_EXPR_CALL_P (t, call_p);
       return t;
     }
 
@@ -6818,8 +6830,26 @@ cp_parser_splice_expression (cp_parser *parser, bool template_p,
   /* Make sure this splice-expression produces an expression.  */
   if (!check_splice_expr (loc, expr.get_start (), t, address_p,
 			  member_access_p, template_p, targs_p,
-			  /*complain=*/true))
+			  /*complain=*/true, call_p))
     return error_mark_node;
+
+  if (ctor_p)
+    {
+      /* [:ctor:](args): the postfix-expression loop sees the constructor
+	 as the callee and finish_call_expr does the rest.  [:ctor:]{args}
+	 is the same call with the elements as the arguments.  */
+      if (cp_lexer_next_token_is_not (parser->lexer, CPP_OPEN_BRACE))
+	return t;
+      bool non_constant_p;
+      tree init = cp_parser_braced_list (parser, &non_constant_p);
+      if (init == error_mark_node)
+	return error_mark_node;
+      releasing_vec args;
+      for (constructor_elt &e : CONSTRUCTOR_ELTS (init))
+	vec_safe_push (args, e.value);
+      return finish_call_expr (t, &args, /*disallow_virtual=*/false,
+			       /*koenig_p=*/false, tf_warning_or_error);
+    }
 
   cp_unevaluated u;
 

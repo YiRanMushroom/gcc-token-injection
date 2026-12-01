@@ -1285,6 +1285,10 @@ c_common_post_options (const char **pfilename)
   if (flag_token_injection)
     flag_reflection = 1;
 
+  /* So is -fsplice-ctor-dtor (X5).  */
+  if (flag_splice_ctor_dtor)
+    flag_reflection = 1;
+
   if (flag_reflection && cxx_dialect < cxx26)
     error ("%<-freflection%> only supported with %<-std=c++26%> or "
 	   "%<-std=gnu++26%>");

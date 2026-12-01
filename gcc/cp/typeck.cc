@@ -3565,6 +3565,25 @@ finish_class_member_access_expr (cp_expr object, tree name, bool template_p,
       return error_mark_node;
     }
 
+  /* X5: obj.[:dtor:]() calls the complete-object destructor, as obj.~T()
+     does; a reflection holds the maybe-in-charge one.  */
+  if (flag_splice_ctor_dtor && splice_p)
+    {
+      tree fn = MAYBE_BASELINK_FUNCTIONS (name);
+      if (TREE_CODE (fn) == FUNCTION_DECL
+	  && DECL_MAYBE_IN_CHARGE_DESTRUCTOR_P (fn))
+	{
+	  fn = complete_cdtor_clone (fn);
+	  if (BASELINK_P (name))
+	    {
+	      name = copy_node (name);
+	      BASELINK_FUNCTIONS (name) = fn;
+	    }
+	  else
+	    name = fn;
+	}
+    }
+
   if (BASELINK_P (name))
     /* A member function that has already been looked up.  */
     member = name;
