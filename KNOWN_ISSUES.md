@@ -519,8 +519,9 @@ above.
     of each stage is the token text of the whole prefix; the parser parses
     the prefix (expanding its stages), then the stage's expansion contains
     that text again and it is parsed again. 8 stages of `.map!{...}` take
-    82 s and 0.9 GB against 6.9 s for none (table in
-    IMPLEMENTATION_NOTES.md M8). A fix would pass the
+    44 to 82 s (depending on machine load) and 0.9 GB against 6.7 s and
+    0.15 GB for none (tables in IMPLEMENTATION_NOTES.md, M8 and the
+    2026-12-01 follow-up; member-first did not change the growth). A fix would pass the
     already-parsed receiver into the expansion as one pre-parsed token
     (`CPP_PREPARSED_EXPR`) whenever the impl pastes the receiver whole;
     not done because the impl is free to take the receiver apart.
@@ -529,3 +530,49 @@ above.
     before the function.
 83. **`obj.template name!(...)` on a raw-token macro** is accepted (the
     keyword is skipped) since the template-id work; M7 rejected it.
+
+## Follow-up 2026-12-01: member first, qualified names, sequence variables
+
+84. **Member first is not applied to a type-dependent receiver when a
+    raw-token macro is visible.** In `template <class T> void f(T& t)
+    { t.debug!(x); }` with a raw-token macro `debug` in scope, the macro
+    is expanded when the template is parsed, even if `T` later turns out
+    to have a member `debug` (non-template code would take the member).
+    Without a visible raw-token macro the choice between member and free
+    annotated function is made at instantiation. Deferring the raw-token
+    path needs late parsing of statements and of non-expression argument
+    tokens (IMPLEMENTATION_NOTES.md, follow-up, 1).
+85. **A member raw-token macro function cannot be used after a dot.**
+    `struct C { static consteval seq m(seq, seq); }; c.m!()` takes the
+    member path and fails ("no matching function" / "not an expression
+    macro"); `C::m!()` works but has no receiver.
+86. **Statement-position scan and qualified names**: only `::`opt
+    (namespace `::`)* name is recognised by the token scan; if an earlier
+    tentative parse has already turned the qualifier into one
+    nested-name-specifier token, or the qualifier is `decltype(...)::` or
+    a template-id, `x.ns::set!(1);` is not a statement macro (it is then
+    parsed as an expression, where a raw-token macro that expands to
+    statements fails).
+87. **`obj.ns::name!(...)` with an annotated function does no ADL** and
+    members are not considered at all, by design; `obj.Base::name!(...)`
+    never reaches a raw-token macro.
+88. **Token sequence variable in an expression is one expression, not
+    token pasting** (`two! * 3` with `^^{ 1 + 1 }` is 6; `1 op!` is an
+    error). In statement position `two! * 3;` is the statement `(1 + 1)`
+    followed by `* 3;` because `*` may start an operand (M7's list); write
+    `(two! * 3);`.
+89. **Token sequence variables in templates**: a value or type that
+    depends on a template parameter is an error at `name!`, not an
+    expansion at instantiation.
+90. **Not token sequence variables**: variable template specializations
+    (`v<int>!`), non-static data members, parenthesised or computed
+    operands (`(seq_expr)!`, `f()!`). A local variable named like a
+    macro hides the macro for `name!(...)`, as any declaration does.
+91. **`name!` lookup cost and side effects**: every `name !` shape at the
+    start of an operand, statement or declaration does one ordinary
+    lookup of the (possibly qualified) name with the tokens saved and
+    rolled back; an undeclared qualifier in such a place is diagnosed by
+    that lookup first.
+92. **Call through an expanded name has no ADL**: `callee!(x)` with
+    `callee = ^^{ f }` resolves `f` inside the expansion by ordinary
+    lookup only.

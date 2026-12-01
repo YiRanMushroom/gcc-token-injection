@@ -1013,9 +1013,10 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
    - `name!(...)`: lookup finds functions and at least one is annotated:
      expression macro. Finds anything else: raw-token macro (M4). Finds
      nothing (unqualified name): expression macro, ADL may find it.
-   - `obj.name!(...)`: unqualified lookup of `name` finds functions none
-     of which is annotated: raw-token macro with a receiver (M7).
-     Otherwise expression macro.
+   - `obj.name!(...)`: SUPERSEDED on 2026-12-01 by "member first", see
+     the follow-up section at the end. (Was: unqualified lookup of `name`
+     finds functions none of which is annotated: raw-token macro with a
+     receiver (M7). Otherwise expression macro.)
    - `name<args>!(...)`, `obj.name<args>!(...)`,
      `obj.template name<args>!(...)`: always expression macro.
    The drafts' rule "expression macro if the arguments parse as
@@ -1026,7 +1027,9 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
    raw-token function of the same name exists. A raw-token macro in an
    inner scope hides an annotated declaration (ordinary hiding).
 2. **`obj.f!(...)` can resolve to a non-member annotated function that
-   takes the object as its first parameter.** Order: (a) a raw-token macro
+   takes the object as its first parameter.** (The order below was
+   replaced on 2026-12-01: members now come before the raw-token macro,
+   see the follow-up section.) Order: (a) a raw-token macro
    `f` found by unqualified lookup wins (rule 1); (b) member functions `f`
    of the object's class, selected as `obj.f(args)`; (c) only if the class
    has no member functions named `f`: the free functions `f` from
@@ -1145,3 +1148,136 @@ per added stage.
   body, `cp_macro_evaluate` to call a function with token sequences and
   get a sequence back, `cp_materialize_injection` + push lexer to parse
   the result.
+
+## Follow-up 2026-12-01: member first, qualified macro names, token sequence variables
+
+Three user decisions on top of M7/M8. Tests: `receiver-member-first.C`,
+`receiver-qualified.C`, `seq-var-basic.C`, `seq-var-neg.C`.
+
+### 1. Member first for `obj.name!(...)` / `obj->name!(...)`
+
+This replaces decision 2 of M8 and the receiver part of decision 1.
+
+(a) If the class of `obj` (for `->`: of what `obj->` gives), or a base,
+    has a member named `name` (any kind of member; `lookup_member`), the
+    call takes the member path: overload resolution among the member
+    functions as `obj.name(args)`; an annotated one selected is an
+    expression macro, an unannotated one is the error "'name!' selects X,
+    which is not an expression macro", a data member is "member 'C::name'
+    is not a macro". Nothing else is tried: not viable, or arguments that
+    are not expressions, are errors even if a raw-token macro `name` is
+    visible. A member function that is itself a raw-token macro function
+    (`static consteval seq raw(seq, seq)`) is on this path too and so an
+    error after a dot; it is still a macro as `C::raw!(...)`.
+(b) Otherwise a raw-token macro `name` found by unqualified lookup (M7).
+(c) Otherwise the free annotated functions by unqualified lookup plus
+    ADL, as `name(obj, args...)`.
+A receiver that is not of class type goes to (b), (c).
+
+Where: `cp_macro_object_has_member` (parser.cc) is asked in
+`cp_parser_macro_call` before the path is chosen; the object is the
+postfix-expression the parser already has at the dot, so nothing is
+parsed twice for the decision. In statement position
+(`cp_parser_receiver_macro_in_place`) the token scan still proposes the
+first dot whose name is a raw-token macro; the tentative parse of the
+receiver now also hands back the object, and if its class has such a
+member the candidate is dropped and the scan goes on with the next dot
+(`a.member!().v.set!(1);` : `set`).
+
+**Type-dependent receiver (not done as asked):** the decision is NOT
+deferred when a raw-token macro `name` is visible: it is expanded at once,
+as before, although the receiver's class at instantiation may have a
+member `name`. Deferring would mean keeping raw argument tokens that are
+not expressions (`v => v + 1`) in the template, expanding to statements
+at instantiation in statement position, and parsing the arguments late
+for the member path; the late parse here does expressions only. Without a
+visible raw-token macro the call is deferred as before and (a) then (c)
+are decided at instantiation. KNOWN_ISSUES.md 84.
+
+### 2. Qualified macro name after the dot
+
+`obj.ns::name!(...)`, `obj.::ns::name!(...)`, `obj->ns::name!(...)`: the
+hook in `cp_parser_postfix_expression` now asks
+`cp_parser_receiver_macro_p` (consume the dot and an optional `template`,
+run `cp_parser_macro_call_p`, roll back), so everything
+`cp_parser_macro_call` can parse as a macro name is accepted after a dot.
+- The qualifier is a namespace: ordinary qualified lookup. A raw-token
+  macro gets the receiver; otherwise the functions found are selected as
+  `ns::name(obj, args...)`, without ADL (a qualified name never does ADL);
+  a non-function is "'name' is not a macro".
+- The qualifier is a class (`obj.Base::name!(...)`): member semantics,
+  selected as `obj.Base::name(args)`; "'Base' is not a base of 'T'" if it
+  is not. No raw-token path.
+- Statement position: the scan accepts `::`opt (namespace `::`)* name and
+  looks the name up itself (`lookup_qualified_name`); a class qualifier
+  is never a statement macro.
+- `ns::name!(...)` without a receiver worked before for both kinds (now
+  also tested in `receiver-qualified.C`).
+
+### 3. Token sequence variables: `name!`
+
+If `nested-name-specifier`opt `name` `!` is next and ordinary lookup of
+the name finds a variable whose type is `std::meta::token_sequence`,
+`name!` is replaced by the tokens of the variable's constant value
+(`cxx_constant_value` of the variable, `token_seq_of_value`). Functions:
+`cp_parser_seq_var_p` (shape, lookup with saved tokens, nothing consumed),
+`cp_parser_seq_var`, `cp_parser_seq_var_in_place`,
+`cp_parser_seq_var_expression`; the in-place tail is shared with M4
+(`cp_parser_expand_in_place`). The check runs before the M4 macro check in
+all four hooks, so a sequence variable followed by a bracket is never a
+macro call.
+
+Decisions (open):
+1. **Positions.** Member-declaration and namespace-scope declaration: the
+   tokens are parsed as member-declarations / declarations. Start of a
+   statement: statements, unless the token after the `!` continues an
+   expression by M7's list (`cp_token_continues_expression_p`: `.` `->`
+   `(` `[` assignment operators `,` `?` `<<` `>>` `/` `%` `^` `|` `||`
+   comparisons; NOT `*` `+` `-` `&` `&&`, which can start an operand), in
+   which case the statement is an expression statement. A `;` after
+   `name!` in these positions belongs to the expansion (M4 rule), so both
+   `getter!` and `getter!;` work.
+2. **In an expression the tokens are ONE expression**, parsed on their
+   own (`cp_parser_expression`) and used as the primary-expression that
+   the following tokens continue. So `callee!(1)` with
+   `callee = ^^{ f }` is `f(1)`, `arr![1]` subscripts, `obj!.m` is member
+   access (the main session's default for `name!(...)`), and
+   `two! * 3` with `two = ^^{ 1 + 1 }` is `(1 + 1) * 3`. It is not token
+   pasting: `1 op!` with `op = ^^{ + 1 }` is an error, and so is a
+   sequence that is not a complete expression. The call `f(1)` is made
+   without argument-dependent lookup (the name was resolved inside the
+   expansion).
+3. **`name != x`** is the comparison: the lexer makes `!=` one token.
+   `name! = x` (with a space) is an assignment to the expansion.
+4. **Which variables.** Any variable of that type whose value is a
+   constant expression: namespace scope, local `constexpr`, static data
+   members (also as `C::name!`). Not variable template specializations
+   (`name<int>!`), not data members through an object, not function
+   calls (`f()!`).
+5. **Templates.** A sequence whose value does not depend on a template
+   parameter expands when the template is parsed. If the variable's type
+   or value is dependent: error "'name!': the value of 'name' depends on
+   a template parameter; expanding a token sequence variable at
+   instantiation is not implemented".
+6. **Empty sequence**: fine in statement and declaration positions, an
+   error in an expression.
+
+### Chain-length measurement after change 1
+
+Same inputs as in M8 (`xs.stream!{}` + n times `.map!{ v => v + 1 }` +
+`.collect<std::vector>!{}`, `-fsyntax-only`, the -O0 compiler), user
+time / peak memory:
+
+    n=0   6.7 s  154 MB
+    n=2   7.2 s  164 MB
+    n=4   9.6 s  197 MB
+    n=6  21.6 s  336 MB
+    n=8  43.7 s  892 MB
+
+Peak memory is the same as before the change to the megabyte: the member
+check uses the object the parser already has and adds no parse, so the
+growth is unchanged (still about x2 per added stage at the top end). The
+times are lower than the M8 table (82 s for n=8) only because that one
+was taken while other builds were running on the machine; user time here
+is not reproducible to better than a factor of two under load, the memory
+figures are.
