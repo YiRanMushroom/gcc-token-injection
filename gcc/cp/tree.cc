@@ -6454,7 +6454,8 @@ cp_walk_subtrees (tree *tp, int *walk_subtrees_p, walk_tree_fn func,
 
     case REFLECT_EXPR:
       /* There are no trees to see in a token sequence.  */
-      if (REFLECT_EXPR_KIND (t) == REFLECT_TOKENS)
+      if (REFLECT_EXPR_KIND (t) == REFLECT_TOKENS
+	  || REFLECT_EXPR_KIND (t) == REFLECT_DECL_SPEC)
 	*walk_subtrees_p = 0;
       break;
 

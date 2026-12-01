@@ -3357,6 +3357,11 @@ dump_expr (cxx_pretty_printer *pp, tree t, int flags)
 	bool any;
 	switch (REFLECT_EXPR_KIND (t))
 	  {
+	  case REFLECT_DECL_SPEC:
+	    pp_string (pp, "<declaration description of ");
+	    dump_decl (pp, DECL_SPEC_DECL (h), flags);
+	    pp_string (pp, ">");
+	    break;
 	  case REFLECT_TOKENS:
 	    pp_string (pp, "^^{ ");
 	    print_token_seq (pp, h);

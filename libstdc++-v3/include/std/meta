@@ -1133,6 +1133,88 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     consteval info
     macro_expansion_context()
     { return __builtin_macro_expansion_context(); }
+
+    // P4380R1 declaration cloning (2.7 to 2.9).
+
+    /// How the clone, its template parameters and its parameters are named.
+    struct clone_naming
+    {
+      /// The clone's name; empty keeps the name of the source.
+      token_sequence name = token_sequence();
+      string_view template_parameter_prefix = "T";
+      string_view parameter_prefix = "p";
+    };
+
+    /// A declaration description of a function, a function template or
+    /// (for the template lists only) any other template.
+    consteval info
+    declaration_of(info __fn, clone_naming __n = {})
+    {
+      return __builtin_token_seq(7, __fn, __n.name._M_info(),
+				 __n.template_parameter_prefix,
+				 __n.parameter_prefix);
+    }
+
+    consteval bool
+    is_declaration_spec(info __r)
+    { return __builtin_token_query(4, __r) != 0; }
+
+    /// The description of the same clone declared 'override'.
+    consteval info
+    make_override(info __d)
+    { return __builtin_token_seq(8, __d, 1); }
+
+    /// The description of the same clone declared 'noexcept'.
+    consteval info
+    make_noexcept(info __d)
+    { return __builtin_token_seq(8, __d, 2); }
+
+    struct template_list_options
+    {
+      bool defaults = true;
+    };
+
+    /// 'class T0, size_t T1, class... T2'
+    consteval token_sequence
+    template_parameter_list_for(info __d, template_list_options __o = {})
+    {
+      return token_sequence(__token_tag(),
+			    __builtin_token_seq(9, __d, 1, int(__o.defaults),
+						token_sequence()._M_info()));
+    }
+
+    /// 'T0, T1, T2...'
+    consteval token_sequence
+    template_argument_list_for(info __d)
+    {
+      return token_sequence(__token_tag(),
+			    __builtin_token_seq(9, __d, 2, 0,
+						token_sequence()._M_info()));
+    }
+
+    struct argument_list_options
+    {
+      bool forward = true;
+    };
+
+    /// 'static_cast<decltype(p0)&&>(p0), p1...' or 'p0, p1...'
+    consteval token_sequence
+    argument_list_for(info __d, argument_list_options __o = {})
+    {
+      return token_sequence(__token_tag(),
+			    __builtin_token_seq(9, __d, 3, int(__o.forward),
+						token_sequence()._M_info()));
+    }
+
+    /// '(receiver).name<T0...>(args...)'
+    consteval token_sequence
+    forwarding_call_for(info __d, token_sequence __receiver,
+			argument_list_options __o = {})
+    {
+      return token_sequence(__token_tag(),
+			    __builtin_token_seq(9, __d, 4, int(__o.forward),
+						__receiver._M_info()));
+    }
   } // namespace meta
 
   // P2758 is not in this library; this is what P4380R1 prints and reports
