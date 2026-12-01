@@ -1984,7 +1984,10 @@ enum reflect_kind : addr_space_t {
   REFLECT_ANNOTATION,
   /* The reflection is a P3294 token sequence; the handle is a
      TOKEN_SEQ.  */
-  REFLECT_TOKENS
+  REFLECT_TOKENS,
+  /* The reflection represents the function-body of a function (token
+     reflections); the handle is the FUNCTION_DECL.  */
+  REFLECT_FUNCTION_BODY
 };
 
 /* True if NODE is a REFLECT_EXPR holding a token sequence.  */
@@ -9622,6 +9625,9 @@ extern tree token_seq_of_value (tree);
 extern void note_token_reflection_range (tree, unsigned, unsigned,
 					 bool = false);
 extern tree token_reflection_of (location_t, tree, int);
+extern tree token_reflection_mem_initializers (location_t, tree);
+extern void note_delegation_target (tree, tree);
+extern tree delegation_target (tree);
 extern void merge_token_reflections (tree, tree);
 extern void copy_token_reflections (tree, tree);
 /* In reflect.cc.  */

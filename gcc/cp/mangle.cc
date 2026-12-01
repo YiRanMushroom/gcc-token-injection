@@ -4264,7 +4264,7 @@ write_reflection (tree refl)
     write_expression (arg);
   else if (strcmp (prefix, "vr") == 0 || strcmp (prefix, "sb") == 0)
     write_name (arg);
-  else if (strcmp (prefix, "fn") == 0)
+  else if (strcmp (prefix, "fn") == 0 || strcmp (prefix, "fb") == 0)
     write_encoding (arg);
   else if (strcmp (prefix, "pa") == 0)
     {

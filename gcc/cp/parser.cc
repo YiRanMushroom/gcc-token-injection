@@ -784,6 +784,43 @@ static GTY (()) hash_map<tree, tree> *token_refl_ranges;
 /* Constructor -> range of its mem-initializer-list.  */
 static GTY (()) hash_map<tree, tree> *token_refl_minit_ranges;
 
+/* Constructor -> its mem-initializers in source order, a TREE_LIST chain.
+   TREE_PURPOSE is the FIELD_DECL or the base class type that is
+   initialized, or the constructor itself for a delegation, and
+   TREE_VALUE the range of the parenthesized or braced initializer; for a
+   pack expansion or a dependent type TREE_PURPOSE is null and the range is
+   the whole mem-initializer.  */
+static GTY (()) hash_map<tree, tree> *token_refl_minit_entries;
+
+/* The token after the mem-initializer-id of the mem-initializer that
+   cp_parser_mem_initializer parsed last.  */
+static cp_token *token_refl_minit_init;
+
+/* Delegating constructor -> the constructor it delegates to, recorded by
+   perform_target_ctor.  */
+static GTY (()) hash_map<tree, tree> *token_refl_delegation_targets;
+
+/* Record that the constructor FN delegates to TARGET.  */
+
+void
+note_delegation_target (tree fn, tree target)
+{
+  if (!token_refl_delegation_targets)
+    token_refl_delegation_targets = hash_map<tree, tree>::create_ggc (16);
+  token_refl_delegation_targets->put (fn, target);
+}
+
+/* The constructor FN delegates to, if that is known.  */
+
+tree
+delegation_target (tree fn)
+{
+  if (token_refl_delegation_targets)
+    if (tree *t = token_refl_delegation_targets->get (fn))
+      return *t;
+  return NULL_TREE;
+}
+
 /* Record that the tokens [FIRST, LAST) of the pristine copy belong to
    DECL.  */
 
@@ -10654,8 +10691,7 @@ token_refl_build (location_t loc, unsigned first, unsigned last,
 /* The tokens of a part of DECL as a reflection of kind REFLECT_TOKENS, or
    NULL_TREE if none are recorded.  KIND is 0 for the default argument of
    the PARM_DECL DECL, 1 for the default member initializer of the
-   FIELD_DECL DECL, 2 for the mem-initializer-list and 3 for the body of
-   the FUNCTION_DECL DECL.  */
+   FIELD_DECL DECL and 3 for the body of the FUNCTION_DECL DECL.  */
 
 tree
 token_reflection_of (location_t loc, tree decl, int kind)
@@ -10695,28 +10731,45 @@ token_reflection_of (location_t loc, tree decl, int kind)
 
   tree *m = (token_refl_minit_ranges
 	     ? token_refl_minit_ranges->get (where) : NULL);
-  if (kind == 2)
-    {
-      if (!m)
-	return token_refl_build (loc, 0, 0);
-      return token_refl_build (loc, tree_to_uhwi (TREE_PURPOSE (*m)),
-			       tree_to_uhwi (TREE_VALUE (*m)));
-    }
-  /* The range of a constructor's body starts at the `:'.  */
+  /* The range of a constructor's body starts at the `:'; the result is
+     the compound-statement.  */
   if (m && tok->type == CPP_COLON)
-    {
-      first = tree_to_uhwi (TREE_VALUE (*m));
-      tok = &(*token_refl_pristine)[first];
-    }
-  /* The contents of the compound-statement.  */
-  if (tok->type == CPP_OPEN_BRACE)
-    return token_refl_build (loc, first + 1, last - 1);
+    first = tree_to_uhwi (TREE_VALUE (*m));
   /* A function-try-block: `try', the compound-statement and the handlers,
      without the ctor-initializer.  */
-  if (tok->keyword == RID_TRY)
-    return token_refl_build (loc, (m ? tree_to_uhwi (TREE_VALUE (*m))
-				   : first + 1), last, tok);
+  else if (m && tok->keyword == RID_TRY)
+    return token_refl_build (loc, tree_to_uhwi (TREE_VALUE (*m)), last, tok);
   return token_refl_build (loc, first, last);
+}
+
+/* The mem-initializers of the constructor FN for
+   std::meta::member_initializers_of: a TREE_LIST chain in source order.
+   TREE_PURPOSE is the initialized FIELD_DECL or base class type, a
+   FUNCTION_DECL for a delegation, or null (pack expansion, dependent
+   type); TREE_VALUE is a reflection of kind
+   REFLECT_TOKENS.  */
+
+tree
+token_reflection_mem_initializers (location_t loc, tree fn)
+{
+  if (!token_refl_ranges || !token_refl_minit_entries)
+    return NULL_TREE;
+  tree where = NULL_TREE;
+  if (!token_refl_lookup (token_refl_ranges, fn, &where))
+    return NULL_TREE;
+  tree *e = token_refl_minit_entries->get (where);
+  if (!e)
+    return NULL_TREE;
+  tree ret = NULL_TREE;
+  for (tree t = *e; t; t = TREE_CHAIN (t))
+    {
+      tree r = TREE_VALUE (t);
+      ret = tree_cons (TREE_PURPOSE (t),
+		       token_refl_build (loc, tree_to_uhwi (TREE_PURPOSE (r)),
+					 tree_to_uhwi (TREE_VALUE (r))),
+		       ret);
+    }
+  return nreverse (ret);
 }
 
 /* The function TO is the instantiation of the body of FROM, the call
@@ -21389,6 +21442,7 @@ cp_parser_mem_initializer_list (cp_parser* parser)
 {
   tree mem_initializer_list = NULL_TREE;
   tree target_ctor = error_mark_node;
+  tree minit_entries = NULL_TREE;
   cp_token *token = cp_lexer_peek_token (parser->lexer);
 
   /* Let the semantic analysis code know that we are starting the
@@ -21407,6 +21461,36 @@ cp_parser_mem_initializer_list (cp_parser* parser)
       mem_initializer = cp_parser_mem_initializer (parser);
       /* If the next token is a `...', we're expanding member initializers. */
       bool ellipsis = cp_lexer_next_token_is (parser->lexer, CPP_ELLIPSIS);
+      /* For std::meta::member_initializers_of.  */
+      if (flag_token_reflections
+	  && mem_initializer != error_mark_node
+	  && token >= token_refl_first
+	  && parser->lexer->next_token < token_refl_last)
+	{
+	  tree who = TREE_PURPOSE (mem_initializer);
+	  if (who && TREE_CODE (who) == TREE_BINFO)
+	    who = BINFO_TYPE (who);
+	  cp_token *first = token_refl_minit_init;
+	  cp_token *last = parser->lexer->next_token;
+	  if (!ellipsis
+	      && who
+	      && CLASS_TYPE_P (who)
+	      && same_type_p (who, current_class_type))
+	    /* A delegation is marked with the delegating constructor.  */
+	    who = current_function_decl;
+	  else if (ellipsis
+		   || !who
+		   || (TREE_CODE (who) != FIELD_DECL
+		       && !(TYPE_P (who) && !dependent_type_p (who))))
+	    {
+	      who = NULL_TREE;
+	      first = token;
+	      last += ellipsis;
+	    }
+	  tree range = build_tree_list (size_int (first - token_refl_first),
+					size_int (last - token_refl_first));
+	  minit_entries = tree_cons (who, range, minit_entries);
+	}
       if (ellipsis
 	  || (mem_initializer != error_mark_node
 	      && check_for_bare_parameter_packs (TREE_PURPOSE
@@ -21465,6 +21549,14 @@ cp_parser_mem_initializer_list (cp_parser* parser)
       cp_lexer_consume_token (parser->lexer);
     }
 
+  if (minit_entries)
+    {
+      if (!token_refl_minit_entries)
+	token_refl_minit_entries = hash_map<tree, tree>::create_ggc (64);
+      token_refl_minit_entries->put (current_function_decl,
+				     nreverse (minit_entries));
+    }
+
   /* Perform semantic analysis.  */
   if (DECL_CONSTRUCTOR_P (current_function_decl))
     finish_mem_initializers (mem_initializer_list);
@@ -21510,6 +21602,7 @@ cp_parser_mem_initializer (cp_parser* parser)
   member = expand_member_init (mem_initializer_id);
   if (member && !DECL_P (member))
     in_base_initializer = 1;
+  token_refl_minit_init = parser->lexer->next_token;
 
   if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_BRACE))
     {

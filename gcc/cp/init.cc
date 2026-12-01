@@ -550,6 +550,25 @@ build_value_init_noctor (tree type, tsubst_flags_t complain)
   return build_zero_init (type, NULL_TREE, /*static_storage_p=*/false);
 }
 
+/* Callback for perform_target_ctor: find a direct call to a constructor of
+   the class DATA.  Returns the address of the call.  */
+
+static tree
+find_ctor_call_r (tree *tp, int *, void *data)
+{
+  if (TREE_CODE (*tp) != CALL_EXPR && TREE_CODE (*tp) != AGGR_INIT_EXPR)
+    return NULL_TREE;
+  tree fn = (TREE_CODE (*tp) == AGGR_INIT_EXPR
+	     ? AGGR_INIT_EXPR_FN (*tp) : CALL_EXPR_FN (*tp));
+  if (fn
+      && TREE_CODE (fn) == ADDR_EXPR
+      && TREE_CODE (TREE_OPERAND (fn, 0)) == FUNCTION_DECL
+      && DECL_CONSTRUCTOR_P (TREE_OPERAND (fn, 0))
+      && same_type_p (DECL_CONTEXT (TREE_OPERAND (fn, 0)), (tree) data))
+    return (tree) tp;
+  return NULL_TREE;
+}
+
 /* Initialize current class with INIT, a TREE_LIST of arguments for
    a target constructor.  If TREE_LIST is void_type_node, an empty
    initializer list was given.  Return the target constructor.  */
@@ -562,6 +581,19 @@ perform_target_ctor (tree init)
 
   init = build_aggr_init (decl, init, LOOKUP_NORMAL|LOOKUP_DELEGATING_CONS,
 			  tf_warning_or_error);
+  /* For std::meta::member_initializers_of: the constructor that was
+     selected.  */
+  if (flag_token_reflections && current_function_decl)
+    if (tree *callp = (tree *) cp_walk_tree_without_duplicates
+			 (&init, find_ctor_call_r, type))
+      {
+	tree fn = (TREE_CODE (*callp) == AGGR_INIT_EXPR
+		   ? AGGR_INIT_EXPR_FN (*callp) : CALL_EXPR_FN (*callp));
+	fn = TREE_OPERAND (fn, 0);
+	if (DECL_CLONED_FUNCTION_P (fn))
+	  fn = DECL_CLONED_FUNCTION (fn);
+	note_delegation_target (current_function_decl, fn);
+      }
   finish_expr_stmt (init);
   if (type_build_dtor_call (type))
     {

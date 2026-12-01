@@ -3279,11 +3279,12 @@ eval_variable_of (location_t loc, const constexpr_ctx *ctx, tree r,
 
 /* Token reflections (project extension X1): process
    std::meta::__default_argument_tokens (WHICH 0),
-   __default_initializer_tokens (1), __member_initializer_tokens (2) and
-   __function_body_tokens (3), the functions behind default_argument_of,
-   default_initializer_of, member_initializers_of and function_body_of.
-   Returns: a reflection of kind REFLECT_TOKENS holding the tokens as
-   written.
+   __default_initializer_tokens (1), function_body_of (2), __body_tokens (3)
+   and __member_initializers (4).
+   Returns: for 0, 1 and 3 a reflection of kind REFLECT_TOKENS holding the
+   tokens as written; for 2 a reflection of the function-body of R; for 4 a
+   vector<info> with two elements per mem-initializer, the reflection of
+   what is initialized (or the null reflection) and its tokens.
    Throws: meta::exception if R is not the right kind of entity or no such
    tokens were written in this translation unit.  */
 
@@ -3313,7 +3314,7 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
 	       "translation unit"
 	     : "reflection does not represent a non-static data member");
       break;
-    default:
+    case 2:
       ok = false;
       msg = "reflection does not represent a function";
       if (kind != REFLECT_UNDEF)
@@ -3323,14 +3324,50 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
 	r = DECL_TEMPLATE_RESULT (r);
       if (TREE_CODE (r) != FUNCTION_DECL)
 	break;
-      if (which == 2 && !DECL_CONSTRUCTOR_P (r))
-	{
-	  msg = "reflection does not represent a constructor";
-	  break;
-	}
-      ok = true;
       msg = "function has no body written in this translation unit";
+      if (token_reflection_of (loc, r, 3))
+	return get_reflection_raw (loc, r, REFLECT_FUNCTION_BODY);
       break;
+    default:
+      ok = kind == REFLECT_FUNCTION_BODY;
+      msg = "reflection does not represent a function body";
+      break;
+    }
+  if (ok && which == 4)
+    {
+      vec<constructor_elt, va_gc> *elts = nullptr;
+      tree ctx_type = DECL_CONTEXT (r);
+      for (tree t = token_reflection_mem_initializers (loc, r); t;
+	   t = TREE_CHAIN (t))
+	{
+	  tree who = TREE_PURPOSE (t);
+	  /* A member of the pattern: give the member of the class R belongs
+	     to.  */
+	  if (who
+	      && TREE_CODE (who) == FIELD_DECL
+	      && DECL_NAME (who)
+	      && CLASS_TYPE_P (ctx_type)
+	      && DECL_CONTEXT (who) != ctx_type)
+	    {
+	      tree m = lookup_member (ctx_type, DECL_NAME (who), 0, false,
+				      tf_none);
+	      if (m && TREE_CODE (m) == FIELD_DECL)
+		who = m;
+	    }
+	  /* A delegation: the target constructor if it is known, else the
+	     class.  */
+	  if (who && TREE_CODE (who) == FUNCTION_DECL)
+	    {
+	      who = delegation_target (r);
+	      if (!who)
+		who = ctx_type;
+	    }
+	  CONSTRUCTOR_APPEND_ELT (elts, NULL_TREE,
+				  who ? get_reflection_raw (loc, who)
+				  : get_null_reflection ());
+	  CONSTRUCTOR_APPEND_ELT (elts, NULL_TREE, TREE_VALUE (t));
+	}
+      return get_vector_of_info_elts (elts);
     }
   if (ok)
     if (tree t = token_reflection_of (loc, r, which))
@@ -3901,6 +3938,8 @@ eval_display_string_of (location_t loc, const constexpr_ctx *ctx, tree r,
     pp_printf (&pp, "<null reflection>");
   else if (kind == REFLECT_TOKENS)
     pp_printf (&pp, "^^{ %s }", token_seq_to_string (r));
+  else if (kind == REFLECT_FUNCTION_BODY)
+    pp_printf (&pp, "<function-body of %D>", r);
   else if (TYPE_P (r))
     pp_printf (&pp, "%T", r);
   else if (kind == REFLECT_PARM)
@@ -8205,6 +8244,16 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 	    *non_constant_p = true;
 	    return NULL_TREE;
 	  }
+	/* The handle of a function-body reflection is the function.  Only
+	   the token reflection metafunctions and display_string_of may see
+	   it; every other metafunction gets a handle that is nothing.  */
+	if (REFLECT_EXPR_KIND (info) == REFLECT_FUNCTION_BODY
+	    && minfo->code != METAFN_BODY_TOKENS
+	    && minfo->code != METAFN_MEMBER_INITIALIZERS
+	    && minfo->code != METAFN_IS_FUNCTION_BODY
+	    && minfo->code != METAFN_DISPLAY_STRING_OF
+	    && minfo->code != METAFN_U8DISPLAY_STRING_OF)
+	  ht = make_node (TOKEN_SEQ);
 	if (METAFN_KIND_ARG (minfo, argno) == METAFN_KIND_ARG_TINFO
 	    && eval_is_type (ht) != boolean_true_node)
 	  return throw_exception_nontype (loc, ctx, fun, non_constant_p,
@@ -8464,13 +8513,23 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
     case METAFN_DEALIAS:
       return eval_dealias (loc, h, kind);
     case METAFN_DEFAULT_ARGUMENT_TOKENS:
+      return eval_token_reflection (loc, ctx, h, kind, 0, non_constant_p,
+				    jump_target, fun);
     case METAFN_DEFAULT_INITIALIZER_TOKENS:
-    case METAFN_MEMBER_INITIALIZER_TOKENS:
-    case METAFN_FUNCTION_BODY_TOKENS:
-      return eval_token_reflection (loc, ctx, h, kind,
-				    minfo->code
-				    - METAFN_DEFAULT_ARGUMENT_TOKENS,
-				    non_constant_p, jump_target, fun);
+      return eval_token_reflection (loc, ctx, h, kind, 1, non_constant_p,
+				    jump_target, fun);
+    case METAFN_FUNCTION_BODY_OF:
+      return eval_token_reflection (loc, ctx, h, kind, 2, non_constant_p,
+				    jump_target, fun);
+    case METAFN_BODY_TOKENS:
+      return eval_token_reflection (loc, ctx, h, kind, 3, non_constant_p,
+				    jump_target, fun);
+    case METAFN_MEMBER_INITIALIZERS:
+      return eval_token_reflection (loc, ctx, h, kind, 4, non_constant_p,
+				    jump_target, fun);
+    case METAFN_IS_FUNCTION_BODY:
+      return (kind == REFLECT_FUNCTION_BODY
+	      ? boolean_true_node : boolean_false_node);
     case METAFN_HAS_TEMPLATE_ARGUMENTS:
       return eval_has_template_arguments (h);
     case METAFN_TEMPLATE_OF:
@@ -8927,6 +8986,12 @@ splice (tree refl)
   if (null_reflection_p (refl))
     {
       error_at (loc, "cannot splice a null reflection");
+      return error_mark_node;
+    }
+
+  if (REFLECT_EXPR_KIND (refl) == REFLECT_FUNCTION_BODY)
+    {
+      error_at (loc, "cannot splice a reflection of a function body");
       return error_mark_node;
     }
 
@@ -9697,6 +9762,13 @@ reflection_mangle_prefix (tree refl, char prefix[3])
     {
       sorry ("mangling a token sequence");
       h = unknown_type_node;
+    }
+  if (kind == REFLECT_FUNCTION_BODY)
+    {
+      /* Project extension: "fb" followed by the encoding of the
+	 function.  */
+      strcpy (prefix, "fb");
+      return TREE_CODE (h) == TEMPLATE_DECL ? DECL_TEMPLATE_RESULT (h) : h;
     }
   if (h == unknown_type_node)
     {
