@@ -9629,8 +9629,6 @@ extern void note_token_reflection_range (tree, unsigned, unsigned,
 					 bool = false);
 extern tree token_reflection_of (location_t, tree, int);
 extern tree token_reflection_mem_initializers (location_t, tree);
-extern void note_delegation_target (tree, tree);
-extern tree delegation_target (tree);
 extern tree class_definition_pattern (tree);
 extern int token_reflection_class_key (tree);
 extern void merge_token_reflections (tree, tree);

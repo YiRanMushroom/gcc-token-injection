@@ -3383,14 +3383,9 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
 	      if (m && TREE_CODE (m) == FIELD_DECL)
 		who = m;
 	    }
-	  /* A delegation: the target constructor if it is known, else the
-	     class.  */
+	  /* A delegation: the class.  */
 	  if (who && TREE_CODE (who) == FUNCTION_DECL)
-	    {
-	      who = delegation_target (r);
-	      if (!who)
-		who = ctx_type;
-	    }
+	    who = ctx_type;
 	  CONSTRUCTOR_APPEND_ELT (elts, NULL_TREE,
 				  who ? get_reflection_raw (loc, who)
 				  : get_null_reflection ());
