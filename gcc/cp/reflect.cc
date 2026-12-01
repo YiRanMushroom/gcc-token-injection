@@ -416,6 +416,12 @@ metafunction_p (tree fndecl)
     return false;
   if (DECL_INITIAL (fndecl))
     return false;
+  /* Nor is a not yet instantiated specialization of a template that is
+     defined, such as std::meta::id.  */
+  if (DECL_TEMPLATE_INFO (fndecl)
+      && DECL_TEMPLATE_INSTANTIATION (fndecl)
+      && DECL_INITIAL (DECL_TEMPLATE_RESULT (DECL_TI_TEMPLATE (fndecl))))
+    return false;
 
   return true;
 }

@@ -686,6 +686,25 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	return std::define_static_array(span(std::addressof(__t), 1)).data();
     }
 
+#ifdef __cpp_impl_token_injection
+  // P4380R1 token sequences (experimental, -ftoken-injection).  Until
+  // std::meta::token exists, a token is a one-token sequence of type info.
+  namespace meta
+  {
+    /// One identifier token made by concatenating strings and integers.
+    template<typename... _Ts>
+      consteval info
+      id(const _Ts&... __pieces)
+      { return __builtin_token_id(__pieces...); }
+
+    /// One string literal token made by concatenating strings and integers.
+    template<typename... _Ts>
+      consteval info
+      str_lit(const _Ts&... __pieces)
+      { return __builtin_token_str_lit(__pieces...); }
+  } // namespace meta
+#endif
+
 _GLIBCXX_END_NAMESPACE_VERSION
 } // namespace std
 

@@ -7297,6 +7297,9 @@ enum cp_built_in_function {
   CP_BUILT_IN_IS_STRING_LITERAL,
   CP_BUILT_IN_CONSTEXPR_DIAG,
   CP_BUILT_IN_REPORT_TOKENS,
+  CP_BUILT_IN_TOKEN_ID,
+  CP_BUILT_IN_TOKEN_STR_LIT,
+  CP_BUILT_IN_TOKEN_CONCAT,
   CP_BUILT_IN_CURRENT_EXCEPTION,
   CP_BUILT_IN_UNCAUGHT_EXCEPTIONS,
   CP_BUILT_IN_IS_WITHIN_LIFETIME,
@@ -9612,6 +9615,8 @@ extern tree build_token_seq_reflection (location_t, vec<cp_token, va_gc> *);
 extern tree finish_token_seq_expr (location_t, tree, tree);
 extern tree cxx_eval_token_seq_expr (const constexpr_ctx *, tree, bool *,
 				     bool *, tree *);
+extern tree cxx_eval_token_builtin (const constexpr_ctx *, tree, int, bool *,
+				    bool *, tree *);
 extern bool token_seqs_equal_p (tree, tree);
 class cxx_pretty_printer;
 extern void print_token_seq (cxx_pretty_printer *, tree);

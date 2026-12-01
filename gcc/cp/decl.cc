@@ -5896,6 +5896,29 @@ cxx_init_decl_processing (void)
 				      BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+
+      /* The builtins behind std::meta::id and std::meta::str_lit, and
+	 the concatenation of two token sequences.  */
+      ftype = build_varargs_function_type_list (meta_info_type_node,
+						NULL_TREE);
+      fn = add_builtin_function ("__builtin_token_id", ftype,
+				 CP_BUILT_IN_TOKEN_ID, BUILT_IN_FRONTEND,
+				 NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      fn = add_builtin_function ("__builtin_token_str_lit", ftype,
+				 CP_BUILT_IN_TOKEN_STR_LIT, BUILT_IN_FRONTEND,
+				 NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      ftype = build_function_type_list (meta_info_type_node,
+					meta_info_type_node,
+					meta_info_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_token_concat", ftype,
+				 CP_BUILT_IN_TOKEN_CONCAT, BUILT_IN_FRONTEND,
+				 NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
     }
 
   make_fname_decl = cp_make_fname_decl;

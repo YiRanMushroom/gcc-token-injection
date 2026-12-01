@@ -3023,6 +3023,13 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
 	return cxx_eval_report_tokens (ctx, t, non_constant_p, overflow_p,
 				       jump_target);
 
+      case CP_BUILT_IN_TOKEN_ID:
+      case CP_BUILT_IN_TOKEN_STR_LIT:
+      case CP_BUILT_IN_TOKEN_CONCAT:
+	return cxx_eval_token_builtin (ctx, t, DECL_FE_FUNCTION_CODE (fun),
+				       non_constant_p, overflow_p,
+				       jump_target);
+
       case CP_BUILT_IN_IS_WITHIN_LIFETIME:
 	return cxx_eval_is_within_lifetime (ctx, t, fun, non_constant_p,
 					    overflow_p, jump_target);
