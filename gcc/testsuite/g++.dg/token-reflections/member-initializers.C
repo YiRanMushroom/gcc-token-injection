@@ -87,23 +87,47 @@ static_assert(inits(ctor(^^Plain, ^^void, 0)).empty());
 static_assert(inits(ctor(^^Plain, ^^int, 1)).empty());
 static_assert(inits(^^Plain::f).empty());
 
-// DECIDED: a pack expansion gives the null reflection and the whole
-// mem-initializer as written, `...' included.
-template <class... Bs>
-struct Many : Bs... {
+// A pack expansion in a constructor of a specialization: one entry per
+// expanded base, each with the pattern's initializer tokens (no `...').
+struct A { constexpr A(int = 0) {} };
+struct B { constexpr B(int = 0) {} };
+template <class... Bases>
+struct Mixed : Bases... {
   int m;
-  constexpr Many() : Bs()..., m(1) {}
+  template <class... Args>
+  constexpr Mixed(Args... args) : Bases(args...)..., m{1} {}
+  constexpr Mixed(char) : m(2), Bases()... {}
 };
-struct B1 {}; struct B2 {};
-static_assert(inits(ctor(^^Many<B1, B2>, ^^void, 0)).size() == 2);
-static_assert(inits(ctor(^^Many<B1, B2>, ^^void, 0))[0].first == std::meta::info{});
-static_assert(inits(ctor(^^Many<B1, B2>, ^^void, 0))[0].second == ^^{ Bs()... });
-static_assert(inits(ctor(^^Many<B1, B2>, ^^void, 0))[1].first == ^^Many<B1, B2>::m);
-static_assert(inits(ctor(^^Many<B1, B2>, ^^void, 0))[1].second == ^^{ (1) });
+static_assert(inits(ctor(^^Mixed<A, B>, ^^char, 1)).size() == 3);
+static_assert(inits(ctor(^^Mixed<A, B>, ^^char, 1))[0].first == ^^Mixed<A, B>::m);
+static_assert(inits(ctor(^^Mixed<A, B>, ^^char, 1))[1].first == ^^A);
+static_assert(inits(ctor(^^Mixed<A, B>, ^^char, 1))[1].second == ^^{ () });
+static_assert(inits(ctor(^^Mixed<A, B>, ^^char, 1))[2].first == ^^B);
+static_assert(inits(ctor(^^Mixed<A, B>, ^^char, 1))[2].second == ^^{ () });
+// An empty pack: no entry.
+static_assert(inits(ctor(^^Mixed<>, ^^char, 1)).size() == 1);
+static_assert(inits(ctor(^^Mixed<>, ^^char, 1))[0].first == ^^Mixed<>::m);
+static_assert(inits(ctor(^^Mixed<>, ^^char, 1))[0].second == ^^{ (2) });
+// The constructor template, asked as a template and as a specialization.
+consteval std::meta::info ctor_template(std::meta::info cls) {
+  for (auto m : members_of(cls, std::meta::access_context::unchecked()))
+    if (is_constructor_template(m)) return m;
+  throw "no constructor template";
+}
+static_assert(inits(ctor_template(^^Mixed<A, B>)).size() == 3);
+static_assert(inits(ctor_template(^^Mixed<A, B>))[0].first == ^^A);
+static_assert(inits(ctor_template(^^Mixed<A, B>))[0].second == ^^{ (args...) });
+static_assert(inits(ctor_template(^^Mixed<A, B>))[1].first == ^^B);
+static_assert(inits(ctor_template(^^Mixed<A, B>))[1].second == ^^{ (args...) });
+static_assert(inits(ctor_template(^^Mixed<A, B>))[2].first == ^^Mixed<A, B>::m);
+static_assert(inits(ctor_template(^^Mixed<A, B>))[2].second == ^^{ {1} });
+static_assert(inits(ctor_template(^^Mixed<>)).size() == 1);
+static_assert(inits(substitute(ctor_template(^^Mixed<B, A>), {^^int})).size() == 3);
+static_assert(inits(substitute(ctor_template(^^Mixed<B, A>), {^^int}))[0].first == ^^B);
 
 // Templates: members are those of the class the constructor belongs to; a
-// non-dependent base is its type; a dependent base gives the null
-// reflection and the whole mem-initializer.
+// dependent base is the base of that class, with the tokens of the pattern.
+// The constructor's definition does not have to be instantiated.
 template <class T>
 struct Box : Base, TBase<T> {
   T value;
@@ -112,10 +136,24 @@ struct Box : Base, TBase<T> {
 };
 static_assert(inits(ctor(^^Box<long>, ^^void, 0)).size() == 3);
 static_assert(inits(ctor(^^Box<long>, ^^void, 0))[0].first == ^^Base);
-static_assert(inits(ctor(^^Box<long>, ^^void, 0))[1].first == std::meta::info{});
-static_assert(inits(ctor(^^Box<long>, ^^void, 0))[1].second == ^^{ TBase<T>(T()) });
+static_assert(inits(ctor(^^Box<long>, ^^void, 0))[1].first == ^^TBase<long>);
+static_assert(inits(ctor(^^Box<long>, ^^void, 0))[1].second == ^^{ (T()) });
 static_assert(inits(ctor(^^Box<long>, ^^void, 0))[2].first == ^^Box<long>::value);
 static_assert(inits(ctor(^^Box<long>, ^^void, 0))[2].second == ^^{ (T(2)) });
+// A base named through a dependent typedef, a partial specialization.
+template <class T> struct Wrapper : TBase<T> {
+  using base_type = TBase<T>;
+  Wrapper() : base_type{T()} { T::never_instantiated(); }
+};
+template <class T> struct Wrapper<T*> : TBase<T>, Base {
+  Wrapper() : TBase<T>(T()), Base(0) { }
+};
+static_assert(inits(ctor(^^Wrapper<int>, ^^void, 0))[0].first == ^^TBase<int>);
+static_assert(inits(ctor(^^Wrapper<int>, ^^void, 0))[0].second == ^^{ {T()} });
+static_assert(inits(ctor(^^Wrapper<char*>, ^^void, 0)).size() == 2);
+static_assert(inits(ctor(^^Wrapper<char*>, ^^void, 0))[0].first == ^^TBase<char>);
+static_assert(inits(ctor(^^Wrapper<char*>, ^^void, 0))[0].second == ^^{ (T()) });
+static_assert(inits(ctor(^^Wrapper<char*>, ^^void, 0))[1].first == ^^Base);
 // DECIDED: a delegation in a class template gives the class until the
 // constructor's definition has been instantiated, the target after that.
 static_assert(inits(ctor(^^Box<long>, ^^int, 1))[0].first == ^^Box<long>);

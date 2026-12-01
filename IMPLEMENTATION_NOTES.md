@@ -67,8 +67,9 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
   A third map, `token_refl_minit_entries`, has for a constructor one
   `TREE_LIST` node per mem-initializer: purpose = the `FIELD_DECL`, the
   base class type, the constructor itself as a marker for a delegation, or
-  null (pack expansion, dependent type); value = the range of the
-  initializer, or of the whole mem-initializer when the purpose is null.
+  a dependent base type or `TYPE_PACK_EXPANSION` (resolved at the query),
+  or null; value = the range of the initializer, where the whole
+  mem-initializer starts and whether `...` follows.
   A fourth, `token_refl_delegation_targets`, maps a delegating constructor
   to the constructor it calls.
   A `TOKEN_SEQ` is only built when a metafunction asks
@@ -183,11 +184,26 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
      definition has been instantiated. Until then, and for a constructor
      template queried as a template, `first` is the reflection of the
      class (cheapest fallback);
-   - **the null reflection for a pack expansion (`Bs(args)...`) and for a
-     dependent base (`TBase<T>(x)` in a template)**: the entity is not
-     known from the pattern, and nothing is instantiated to find it. In
-     these two cases `second` is the whole mem-initializer as written
-     (`Bs()...`, `TBase<T>(T())`), so that a caller can still re-emit it.
+   - **a dependent base and a pack expansion are resolved when the body
+     is that of a constructor of a class template specialization** (user
+     decision). The parser keeps the dependent type (`TBase<T>`, or the
+     `TYPE_PACK_EXPANSION` of `Bases`) in the entry; the query substitutes
+     the template arguments of the constructor (`DECL_TI_ARGS`, or the
+     class's when the constructor is itself still a template) into it with
+     `tsubst` / `tsubst_pack_expansion`. `TBase<T>(T())` in `Wrapper<int>`
+     gives `(^^TBase<int>, ^^{ (T()) })`; `Bases(args)...` in
+     `Mixed<A, B>` gives `(^^A, ^^{ (args) })`, `(^^B, ^^{ (args) })`, one
+     entry per base in order and none for `Mixed<>`. `second` is the
+     pattern's bracketed tokens, unsubstituted and without the `...`.
+     **The constructor's definition is not instantiated for this**; only
+     the class's template arguments are used.
+   - the null reflection, with the whole mem-initializer as written
+     (`Bs()...`, `TBase<T>(T())`) as `second`, only when there are no
+     arguments to substitute, i.e. the constructor's class is itself
+     dependent (the template pattern). No way to obtain a reflection of
+     such a constructor was found (`members_of` needs a complete class
+     type, and inside the template `^^Self` is dependent until
+     instantiation), so this path has no test.
    An anonymous-union member named directly gives whatever
    `expand_member_init` returned for it (not tested).
 5. **`default_initializer_of`**: only non-static data members (bit-fields

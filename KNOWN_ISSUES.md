@@ -268,13 +268,18 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     of the class); a delegation whose initialization contains no such call
     (never seen) gives the class.
 
-39. **`member_initializers_of`: null `first` for pack expansions and
-    dependent bases.** `template <class... Bs> struct M : Bs... { M() :
-    Bs()... {} };` gives one entry `(info{}, ^^{ Bs()... })` for any
-    `M<B1, B2>`, not one per base; `TBase<T>(x)` in a class template gives
-    `(info{}, ^^{ TBase<T>(x) })` also for a specialization where the base
-    is known. Callers have to test `first == info{}` before using
-    `second` as an initializer.
+39. **`member_initializers_of`: dependent bases and pack expansions are
+    substituted at the query, with the class's template arguments only.**
+    A mem-initializer-id that depends on a template parameter of a
+    constructor template (not of the class) is substituted with the wrong
+    or incomplete arguments when the constructor template is asked as a
+    template; not tested. For a constructor template of a partial
+    specialization asked as a template the class's arguments (those of the
+    primary template) are used, which is wrong; a non-template constructor
+    of a partial specialization is right (tested). If the substitution
+    fails the entry is the null reflection plus the whole mem-initializer.
+    That null form is otherwise only for constructors of a dependent
+    class, which no test reaches.
 
 40. **A function-body reflection is hidden from other metafunctions by
     replacing its handle, per argument.** Only direct `info` arguments are
