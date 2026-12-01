@@ -729,6 +729,15 @@ c_lex_with_flags (tree *value, location_t *loc, unsigned char *cpp_flags,
       {
 	cppchar_t c = tok->val.str.text[0];
 
+	/* With -ftoken-injection a backslash introduces an interpolator
+	   inside a token sequence literal; the C++ lexer diagnoses the
+	   ones outside of a literal.  */
+	if (c == '\\' && flag_token_injection)
+	  {
+	    *value = NULL_TREE;
+	    break;
+	  }
+
 	if (c == '"' || c == '\'')
 	  error_at (*loc, "missing terminating %c character", (int) c);
 	else if (ISGRAPH (c))

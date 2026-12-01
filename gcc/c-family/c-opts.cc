@@ -1281,6 +1281,10 @@ c_common_post_options (const char **pfilename)
   if (flag_immediate_escalation && cxx_dialect < cxx20)
     flag_immediate_escalation = 0;
 
+  /* -ftoken-injection (P3294) is built on reflection.  */
+  if (flag_token_injection)
+    flag_reflection = 1;
+
   if (flag_reflection && cxx_dialect < cxx26)
     error ("%<-freflection%> only supported with %<-std=c++26%> or "
 	   "%<-std=gnu++26%>");
