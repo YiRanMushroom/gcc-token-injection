@@ -5203,6 +5203,7 @@ cp_parser_require_end_of_injection (cp_parser *parser)
 
 static void cp_parser_push_lexer_for_tokens (cp_parser *, cp_token_cache *);
 static void cp_parser_pop_lexer (cp_parser *);
+static void cp_parser_late_parse_class_members (cp_parser *);
 
 /* Parse the injected tokens in CACHE as declarations at namespace scope
    of NS, whatever the current scope is, with a parser of their own.  */
@@ -5364,6 +5365,228 @@ cp_immediate_injection (tree fn, tree seq, location_t site)
   --function_depth;
   input_location = saved_loc;
   return true;
+}
+
+/* M6: injection during template instantiation.
+
+   A consteval block in a template is evaluated by tsubst_stmt when the
+   template is instantiated.  The main parser is somewhere else then, or
+   gone, so what the block queued is parsed by a parser of its own:
+   - in a class template, one parser per instantiation of the class, which
+     parses each sequence as member declarations of the specialization and,
+     when the class is complete, the member function bodies, default
+     arguments and so on that they queued;
+   - in a function template, one parser per injection, which parses
+     statements into the block being instantiated.
+   The injected declarations have no template pattern: they are plain
+   members or locals of the specialization.  */
+
+/* Make the names of the template parameters PARMS mean the arguments ARGS
+   in the current (block) scope: the injected tokens are parsed as
+   non-dependent code.  Packs are not bound.  */
+
+static void
+cp_bind_template_parms (tree parms, tree args)
+{
+  int adepth = TMPL_ARGS_DEPTH (args);
+  for (tree p = parms; p; p = TREE_CHAIN (p))
+    {
+      int level = TMPL_PARMS_DEPTH (p);
+      if (level > adepth)
+	continue;
+      tree v = TREE_VALUE (p);
+      tree largs = TMPL_ARGS_LEVEL (args, level);
+      for (int i = 0; i < TREE_VEC_LENGTH (v); i++)
+	{
+	  if (i >= TREE_VEC_LENGTH (largs))
+	    break;
+	  tree parm = TREE_VALUE (TREE_VEC_ELT (v, i));
+	  tree name = DECL_NAME (parm);
+	  tree arg = TREE_VEC_ELT (largs, i);
+	  if (!name || !arg || arg == error_mark_node)
+	    continue;
+	  tree decl;
+	  if (ARGUMENT_PACK_P (arg))
+	    continue;
+	  else if (TYPE_P (arg))
+	    {
+	      if (uses_template_parms (arg))
+		continue;
+	      decl = build_decl (DECL_SOURCE_LOCATION (parm), TYPE_DECL,
+				 name, arg);
+	      DECL_ARTIFICIAL (decl) = 1;
+	    }
+	  else if (TREE_CODE (arg) == TEMPLATE_DECL)
+	    decl = arg;
+	  else
+	    {
+	      if (uses_template_parms (arg))
+		continue;
+	      decl = build_decl (DECL_SOURCE_LOCATION (parm), CONST_DECL,
+				 name, TREE_TYPE (arg));
+	      DECL_INITIAL (decl) = arg;
+	      TREE_CONSTANT (decl) = 1;
+	      TREE_READONLY (decl) = 1;
+	      retrofit_lang_decl (decl);
+	      SET_DECL_TEMPLATE_PARM_P (decl);
+	    }
+	  /* Already bound to the same thing in an enclosing block?  */
+	  tree old = lookup_name (name);
+	  if (old && TREE_CODE (old) == TREE_CODE (decl)
+	      && (TREE_CODE (decl) == TEMPLATE_DECL
+		  ? old == decl
+		  : TREE_CODE (decl) == TYPE_DECL
+		  ? (DECL_ARTIFICIAL (old) && TREE_TYPE (old) == arg
+		     && (DECL_SOURCE_LOCATION (old)
+			 == DECL_SOURCE_LOCATION (parm)))
+		  : (DECL_TEMPLATE_PARM_P (old) && DECL_INITIAL (old) == arg)))
+	    continue;
+	  push_local_binding (name, decl, /*is_using=*/true);
+	}
+    }
+}
+
+/* instantiate_class_template is about to enter the scope of a
+   specialization whose pattern has a consteval block.  PARMS are the
+   template parameters of the pattern and ARGS the arguments.  Open a scope
+   around the class in which the parameter names are bound, and make the
+   parser for the injections.  */
+
+void
+cp_begin_class_instantiation_injection (tree parms, tree args)
+{
+  begin_scope (sk_block, NULL_TREE);
+  cp_bind_template_parms (parms, args);
+
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  vec_safe_grow_cleared (f->base, 1);
+  cp_token *eof = &(*f->base)[0];
+  eof->type = CPP_EOF;
+  eof->keyword = RID_MAX;
+  eof->location = input_location;
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cp_token_cache_new (eof, eof));
+  f->parser = cp_parser_new (lexer);
+  /* The class of the instantiation: member function bodies wait.  */
+  f->parser->num_classes_being_defined = 1;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+}
+
+/* The class is complete and its scope has been left: parse what the
+   injected member declarations queued, then drop the parser and the scope
+   of the template parameter names.  */
+
+void
+cp_end_class_instantiation_injection (void)
+{
+  injection_parser_frame *f = injection_parser_frames;
+  cp_parser *p = f->parser;
+  location_t saved_loc = input_location;
+  tree saved_ccp = current_class_ptr;
+  tree saved_ccr = current_class_ref;
+
+  /* No garbage collection under our callers.  */
+  ++function_depth;
+  p->num_classes_being_defined = 0;
+  cp_parser_late_parse_class_members (p);
+  --function_depth;
+
+  pop_unparsed_function_queues (p);
+  cp_lexer *lexer = p->lexer;
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+
+  poplevel (0, 0, 0);
+  current_class_ptr = saved_ccp;
+  current_class_ref = saved_ccr;
+  input_location = saved_loc;
+}
+
+/* Parse the injected tokens in CACHE as member declarations of the class
+   template specialization being instantiated.  */
+
+static void
+cp_inject_into_class_instantiation (cp_token_cache *cache)
+{
+  cp_parser *p = injection_parser_frames->parser;
+  location_t saved_loc = input_location;
+  ++function_depth;
+  cp_parser_push_lexer_for_tokens (p, cache);
+  cp_parser_member_specification_opt (p);
+  cp_parser_require_end_of_injection (p);
+  cp_parser_pop_lexer (p);
+  --function_depth;
+  input_location = saved_loc;
+}
+
+/* Parse the injected tokens in CACHE as statements of the block of the
+   function template specialization being instantiated with ARGS.  */
+
+static void
+cp_inject_into_function_instantiation (cp_token_cache *cache, tree args)
+{
+  location_t saved_loc = input_location;
+  ++function_depth;
+
+  /* The template whose parameters ARGS are for.  */
+  tree fn = current_function_decl;
+  while (fn && !DECL_TEMPLATE_INFO (fn))
+    fn = decl_function_context (fn);
+  if (fn)
+    cp_bind_template_parms
+      (DECL_TEMPLATE_PARMS (most_general_template (DECL_TI_TEMPLATE (fn))),
+       args);
+
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
+  cp_lexer_note_injection (lexer);
+  cp_parser *p = cp_parser_new (lexer);
+  p->in_function_body = true;
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+
+  cp_lexer_set_source_position_from_token (lexer->next_token);
+  cp_parser_statement_seq_opt (p, NULL_TREE);
+  cp_parser_require_end_of_injection (p);
+
+  pop_unparsed_function_queues (p);
+  cp_lexer_forget_injection (lexer);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+
+  --function_depth;
+  input_location = saved_loc;
+}
+
+/* Parse the token sequences in QUEUE, which a consteval block evaluated
+   by template instantiation queued.  MEMBER_P is true if the block is a
+   member of the class being instantiated; otherwise it is a statement of
+   the function being instantiated.  ARGS are the template arguments.  */
+
+void
+cp_inject_at_instantiation (tree queue, bool member_p, tree args)
+{
+  draining_injections = tree_cons (NULL_TREE, queue, draining_injections);
+  for (tree q = queue; q; q = TREE_CHAIN (q))
+    {
+      tree e = TREE_VALUE (q);
+      tree ns = TREE_OPERAND (e, 0);
+      tree seq = TREE_OPERAND (e, 1);
+      if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
+	continue;
+      cp_token_cache *cache
+	= cp_materialize_injection (seq, EXPR_LOCATION (e), !ns && member_p);
+      if (ns)
+	cp_inject_into_namespace (ns, cache);
+      else if (member_p)
+	cp_inject_into_class_instantiation (cache);
+      else
+	cp_inject_into_function_instantiation (cache, args);
+    }
+  draining_injections = TREE_CHAIN (draining_injections);
 }
 
 /* M4: raw-token macros (-fproc-macro).
@@ -32442,13 +32665,6 @@ cp_parser_class_specifier (cp_parser* parser)
      there is no need to delay the parsing of `A::B::f'.  */
   if (--parser->num_classes_being_defined == 0)
     {
-      tree decl;
-      tree class_type = NULL_TREE;
-      tree class_type_fields = NULL_TREE;
-      tree pushed_scope = NULL_TREE;
-      unsigned ix;
-      cp_default_arg_entry *e;
-
       if (!type_definition_ok_p || any_erroneous_template_args_p (type))
 	{
 	  /* Skip default arguments, NSDMIs, etc, in order to improve
@@ -32457,187 +32673,7 @@ cp_parser_class_specifier (cp_parser* parser)
 	  vec_safe_truncate (unparsed_nsdmis, 0);
 	  vec_safe_truncate (unparsed_funs_with_definitions, 0);
 	}
-
-      auto switch_to_class = [&] (tree t)
-	{
-	  if (class_type != t)
-	    {
-	      /* cp_parser_late_parsing_default_args etc. could have changed
-		 TYPE_FIELDS (class_type), propagate that to all variants.  */
-	      if (class_type
-		  && RECORD_OR_UNION_TYPE_P (class_type)
-		  && TYPE_FIELDS (class_type) != class_type_fields)
-		for (tree variant = TYPE_NEXT_VARIANT (class_type);
-		     variant; variant = TYPE_NEXT_VARIANT (variant))
-		  TYPE_FIELDS (variant) = TYPE_FIELDS (class_type);
-	      if (pushed_scope)
-		pop_scope (pushed_scope);
-	      class_type = t;
-	      class_type_fields = NULL_TREE;
-	      if (t)
-		{
-		  if (RECORD_OR_UNION_TYPE_P (class_type))
-		    class_type_fields = TYPE_FIELDS (class_type);
-		  pushed_scope = push_scope (class_type);
-		}
-	      else
-		pushed_scope = NULL_TREE;
-	    }
-	};
-
-      /* In a first pass, parse default arguments to the functions.
-	 Then, in a second pass, parse the bodies of the functions.
-	 This two-phased approach handles cases like:
-
-	    struct S {
-	      void f() { g(); }
-	      void g(int i = 3);
-	    };
-
-	 */
-      FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_default_args, ix, e)
-	{
-	  decl = e->decl;
-	  /* If there are default arguments that have not yet been processed,
-	     take care of them now.  */
-	  switch_to_class (e->class_type);
-	  /* Make sure that any template parameters are in scope.  */
-	  maybe_begin_member_template_processing (decl);
-	  /* Parse the default argument expressions.  */
-	  cp_parser_late_parsing_default_args (parser, decl);
-	  /* Remove any template parameters from the symbol table.  */
-	  maybe_end_member_template_processing ();
-	}
-      vec_safe_truncate (unparsed_funs_with_default_args, 0);
-
-      /* If there are noexcept-specifiers that have not yet been processed,
-	 take care of them now.  Do this before processing NSDMIs as they
-	 may depend on noexcept-specifiers already having been processed.  */
-      FOR_EACH_VEC_SAFE_ELT (unparsed_noexcepts, ix, e)
-	{
-	  decl = e->decl;
-	  tree ctx = e->class_type;
-	  switch_to_class (ctx);
-
-	  tree def_parse = TYPE_RAISES_EXCEPTIONS (TREE_TYPE (decl));
-	  def_parse = TREE_PURPOSE (def_parse);
-
-	  /* Make sure that any template parameters are in scope.  */
-	  maybe_begin_member_template_processing (decl);
-
-	  /* Make sure that any member-function parameters are in scope.
-	     This function doesn't expect ccp to be set.  */
-	  current_class_ptr = current_class_ref = NULL_TREE;
-	  inject_parm_decls (decl);
-
-	  /* 'this' is not allowed in static member functions.  */
-	  unsigned char local_variables_forbidden_p
-	    = parser->local_variables_forbidden_p;
-	  if (DECL_THIS_STATIC (decl))
-	    parser->local_variables_forbidden_p |= THIS_FORBIDDEN;
-
-	  /* Now we can parse the noexcept-specifier.  */
-	  tree spec = cp_parser_late_noexcept_specifier (parser, def_parse);
-
-	  if (spec == error_mark_node)
-	    spec = NULL_TREE;
-
-	  /* Update the fn's type directly -- it might have escaped
-	     beyond this decl :(  */
-	  fixup_deferred_exception_variants (TREE_TYPE (decl), spec);
-	  /* Update any instantiations we've already created.  We must
-	     keep the new noexcept-specifier wrapped in a DEFERRED_NOEXCEPT
-	     so that maybe_instantiate_noexcept can tsubst the NOEXCEPT_EXPR
-	     in the pattern.  */
-	  for (tree i : DEFPARSE_INSTANTIATIONS (def_parse))
-	    DEFERRED_NOEXCEPT_PATTERN (TREE_PURPOSE (i))
-	      = spec ? TREE_PURPOSE (spec) : error_mark_node;
-
-	  /* Restore the state of local_variables_forbidden_p.  */
-	  parser->local_variables_forbidden_p = local_variables_forbidden_p;
-
-	  /* The finish_struct call above performed various override checking,
-	     but it skipped unparsed noexcept-specifier operands.  Now that we
-	     have resolved them, check again.  */
-	  noexcept_override_late_checks (decl, ctx);
-
-	  /* Remove any member-function parameters from the symbol table.  */
-	  pop_injected_parms ();
-
-	  /* Remove any template parameters from the symbol table.  */
-	  maybe_end_member_template_processing ();
-
-	  /* [basic.stc.dynamic.deallocation]/3 - A deallocation function
-	     shall not have a potentially throwing exception specification.  */
-	  maybe_diagnose_deallocation_noexcept_false (decl);
-	}
-      vec_safe_truncate (unparsed_noexcepts, 0);
-
-      /* Now parse any NSDMIs.  */
-      FOR_EACH_VEC_SAFE_ELT (unparsed_nsdmis, ix, decl)
-	{
-	  tree ctx = type_context_for_name_lookup (decl);
-	  switch_to_class (ctx);
-	  inject_this_parameter (class_type, TYPE_UNQUALIFIED);
-	  cp_parser_late_parsing_nsdmi (parser, decl);
-	}
-      vec_safe_truncate (unparsed_nsdmis, 0);
-
-      /* Now contract specifiers.  */
-      FOR_EACH_VEC_SAFE_ELT (unparsed_contracts, ix, decl)
-	{
-	  tree ctx = DECL_CONTEXT (decl);
-	  switch_to_class (ctx);
-
-	  temp_override<tree> cfd (current_function_decl, decl);
-
-	  /* Make sure that any template parameters are in scope.  */
-	  maybe_begin_member_template_processing (decl);
-
-	  /* Make sure that any member-function parameters are in scope.
-	     This function doesn't expect ccp to be set.  */
-	  current_class_ptr = current_class_ref = NULL_TREE;
-	  inject_parm_decls (decl);
-
-	  /* 'this' is not allowed in static member functions.  */
-	  unsigned char local_variables_forbidden_p
-	    = parser->local_variables_forbidden_p;
-	  if (DECL_THIS_STATIC (decl))
-	    parser->local_variables_forbidden_p |= THIS_FORBIDDEN;
-
-	  /* Now we can parse contract conditions.  */
-	  cp_parser_late_contracts (parser, decl);
-
-	  /* Restore the state of local_variables_forbidden_p.  */
-	  parser->local_variables_forbidden_p = local_variables_forbidden_p;
-
-	  /* Remove any member-function parameters from the symbol table.  */
-	  pop_injected_parms ();
-
-	  /* Remove any template parameters from the symbol table.  */
-	  maybe_end_member_template_processing ();
-	}
-      vec_safe_truncate (unparsed_contracts, 0);
-
-      current_class_ptr = NULL_TREE;
-      current_class_ref = NULL_TREE;
-      switch_to_class (NULL_TREE);
-
-      /* Now parse the body of the functions.  */
-      if (flag_openmp)
-	{
-	  /* OpenMP UDRs need to be parsed before all other functions.  */
-	  FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_definitions, ix, decl)
-	    if (DECL_OMP_DECLARE_REDUCTION_P (decl))
-	      cp_parser_late_parsing_for_member (parser, decl);
-	  FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_definitions, ix, decl)
-	    if (!DECL_OMP_DECLARE_REDUCTION_P (decl))
-	      cp_parser_late_parsing_for_member (parser, decl);
-	}
-      else
-	FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_definitions, ix, decl)
-	  cp_parser_late_parsing_for_member (parser, decl);
-      vec_safe_truncate (unparsed_funs_with_definitions, 0);
+      cp_parser_late_parse_class_members (parser);
     }
 
   /* Put back any saved access checks.  */
@@ -32659,6 +32695,204 @@ cp_parser_class_specifier (cp_parser* parser)
   current_class_ref = saved_ccr;
 
   return type;
+}
+
+/* Parse what PARSER has queued while classes were being defined: default
+   arguments, noexcept-specifiers, default member initializers, contracts
+   and the bodies of member functions.  Split out of
+   cp_parser_class_specifier for M6, which runs it when the instantiation
+   of a class template into which tokens were injected is complete.  */
+
+static void
+cp_parser_late_parse_class_members (cp_parser *parser)
+{
+  tree decl;
+  tree class_type = NULL_TREE;
+  tree class_type_fields = NULL_TREE;
+  tree pushed_scope = NULL_TREE;
+  unsigned ix;
+  cp_default_arg_entry *e;
+
+  auto switch_to_class = [&] (tree t)
+    {
+      if (class_type != t)
+	{
+	  /* cp_parser_late_parsing_default_args etc. could have changed
+	     TYPE_FIELDS (class_type), propagate that to all variants.  */
+	  if (class_type
+	      && RECORD_OR_UNION_TYPE_P (class_type)
+	      && TYPE_FIELDS (class_type) != class_type_fields)
+	    for (tree variant = TYPE_NEXT_VARIANT (class_type);
+		 variant; variant = TYPE_NEXT_VARIANT (variant))
+	      TYPE_FIELDS (variant) = TYPE_FIELDS (class_type);
+	  if (pushed_scope)
+	    pop_scope (pushed_scope);
+	  class_type = t;
+	  class_type_fields = NULL_TREE;
+	  if (t)
+	    {
+	      if (RECORD_OR_UNION_TYPE_P (class_type))
+		class_type_fields = TYPE_FIELDS (class_type);
+	      pushed_scope = push_scope (class_type);
+	    }
+	  else
+	    pushed_scope = NULL_TREE;
+	}
+    };
+
+  /* In a first pass, parse default arguments to the functions.
+     Then, in a second pass, parse the bodies of the functions.
+     This two-phased approach handles cases like:
+
+	struct S {
+	  void f() { g(); }
+	  void g(int i = 3);
+	};
+
+     */
+  FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_default_args, ix, e)
+    {
+      decl = e->decl;
+      /* If there are default arguments that have not yet been processed,
+	 take care of them now.  */
+      switch_to_class (e->class_type);
+      /* Make sure that any template parameters are in scope.  */
+      maybe_begin_member_template_processing (decl);
+      /* Parse the default argument expressions.  */
+      cp_parser_late_parsing_default_args (parser, decl);
+      /* Remove any template parameters from the symbol table.  */
+      maybe_end_member_template_processing ();
+    }
+  vec_safe_truncate (unparsed_funs_with_default_args, 0);
+
+  /* If there are noexcept-specifiers that have not yet been processed,
+     take care of them now.  Do this before processing NSDMIs as they
+     may depend on noexcept-specifiers already having been processed.  */
+  FOR_EACH_VEC_SAFE_ELT (unparsed_noexcepts, ix, e)
+    {
+      decl = e->decl;
+      tree ctx = e->class_type;
+      switch_to_class (ctx);
+
+      tree def_parse = TYPE_RAISES_EXCEPTIONS (TREE_TYPE (decl));
+      def_parse = TREE_PURPOSE (def_parse);
+
+      /* Make sure that any template parameters are in scope.  */
+      maybe_begin_member_template_processing (decl);
+
+      /* Make sure that any member-function parameters are in scope.
+	 This function doesn't expect ccp to be set.  */
+      current_class_ptr = current_class_ref = NULL_TREE;
+      inject_parm_decls (decl);
+
+      /* 'this' is not allowed in static member functions.  */
+      unsigned char local_variables_forbidden_p
+	= parser->local_variables_forbidden_p;
+      if (DECL_THIS_STATIC (decl))
+	parser->local_variables_forbidden_p |= THIS_FORBIDDEN;
+
+      /* Now we can parse the noexcept-specifier.  */
+      tree spec = cp_parser_late_noexcept_specifier (parser, def_parse);
+
+      if (spec == error_mark_node)
+	spec = NULL_TREE;
+
+      /* Update the fn's type directly -- it might have escaped
+	 beyond this decl :(  */
+      fixup_deferred_exception_variants (TREE_TYPE (decl), spec);
+      /* Update any instantiations we've already created.  We must
+	 keep the new noexcept-specifier wrapped in a DEFERRED_NOEXCEPT
+	 so that maybe_instantiate_noexcept can tsubst the NOEXCEPT_EXPR
+	 in the pattern.  */
+      for (tree i : DEFPARSE_INSTANTIATIONS (def_parse))
+	DEFERRED_NOEXCEPT_PATTERN (TREE_PURPOSE (i))
+	  = spec ? TREE_PURPOSE (spec) : error_mark_node;
+
+      /* Restore the state of local_variables_forbidden_p.  */
+      parser->local_variables_forbidden_p = local_variables_forbidden_p;
+
+      /* The finish_struct call above performed various override checking,
+	 but it skipped unparsed noexcept-specifier operands.  Now that we
+	 have resolved them, check again.  */
+      noexcept_override_late_checks (decl, ctx);
+
+      /* Remove any member-function parameters from the symbol table.  */
+      pop_injected_parms ();
+
+      /* Remove any template parameters from the symbol table.  */
+      maybe_end_member_template_processing ();
+
+      /* [basic.stc.dynamic.deallocation]/3 - A deallocation function
+	 shall not have a potentially throwing exception specification.  */
+      maybe_diagnose_deallocation_noexcept_false (decl);
+    }
+  vec_safe_truncate (unparsed_noexcepts, 0);
+
+  /* Now parse any NSDMIs.  */
+  FOR_EACH_VEC_SAFE_ELT (unparsed_nsdmis, ix, decl)
+    {
+      tree ctx = type_context_for_name_lookup (decl);
+      switch_to_class (ctx);
+      inject_this_parameter (class_type, TYPE_UNQUALIFIED);
+      cp_parser_late_parsing_nsdmi (parser, decl);
+    }
+  vec_safe_truncate (unparsed_nsdmis, 0);
+
+  /* Now contract specifiers.  */
+  FOR_EACH_VEC_SAFE_ELT (unparsed_contracts, ix, decl)
+    {
+      tree ctx = DECL_CONTEXT (decl);
+      switch_to_class (ctx);
+
+      temp_override<tree> cfd (current_function_decl, decl);
+
+      /* Make sure that any template parameters are in scope.  */
+      maybe_begin_member_template_processing (decl);
+
+      /* Make sure that any member-function parameters are in scope.
+	 This function doesn't expect ccp to be set.  */
+      current_class_ptr = current_class_ref = NULL_TREE;
+      inject_parm_decls (decl);
+
+      /* 'this' is not allowed in static member functions.  */
+      unsigned char local_variables_forbidden_p
+	= parser->local_variables_forbidden_p;
+      if (DECL_THIS_STATIC (decl))
+	parser->local_variables_forbidden_p |= THIS_FORBIDDEN;
+
+      /* Now we can parse contract conditions.  */
+      cp_parser_late_contracts (parser, decl);
+
+      /* Restore the state of local_variables_forbidden_p.  */
+      parser->local_variables_forbidden_p = local_variables_forbidden_p;
+
+      /* Remove any member-function parameters from the symbol table.  */
+      pop_injected_parms ();
+
+      /* Remove any template parameters from the symbol table.  */
+      maybe_end_member_template_processing ();
+    }
+  vec_safe_truncate (unparsed_contracts, 0);
+
+  current_class_ptr = NULL_TREE;
+  current_class_ref = NULL_TREE;
+  switch_to_class (NULL_TREE);
+
+  /* Now parse the body of the functions.  */
+  if (flag_openmp)
+    {
+      /* OpenMP UDRs need to be parsed before all other functions.  */
+      FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_definitions, ix, decl)
+	if (DECL_OMP_DECLARE_REDUCTION_P (decl))
+	  cp_parser_late_parsing_for_member (parser, decl);
+      FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_definitions, ix, decl)
+	if (!DECL_OMP_DECLARE_REDUCTION_P (decl))
+	  cp_parser_late_parsing_for_member (parser, decl);
+    }
+  else
+    FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_definitions, ix, decl)
+      cp_parser_late_parsing_for_member (parser, decl);
+  vec_safe_truncate (unparsed_funs_with_definitions, 0);
 }
 
 /* Parse an (optional) class-property-specifier-seq.

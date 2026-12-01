@@ -4746,7 +4746,7 @@ maybe_push_decl (tree decl)
    binding level.  If IS_USING is true, DECL got here through a
    using-declaration.  */
 
-static void
+void
 push_local_binding (tree id, tree decl, bool is_using)
 {
   /* Skip over any local classes.  This makes sense if we call

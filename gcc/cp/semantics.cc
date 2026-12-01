@@ -13780,9 +13780,17 @@ finish_static_assert (tree condition, tree message, location_t location,
       CONSTEVAL_BLOCK_P (assertion) = consteval_block_p;
 
       if (member_p)
-        maybe_add_class_template_decl_list (current_class_type,
-                                            assertion,
-                                            /*friend_p=*/0);
+	{
+	  /* M6: tokens injected by the block at instantiation get the
+	     access in effect here.  */
+	  TREE_PRIVATE (assertion)
+	    = current_access_specifier == access_private_node;
+	  TREE_PROTECTED (assertion)
+	    = current_access_specifier == access_protected_node;
+	  maybe_add_class_template_decl_list (current_class_type,
+					      assertion,
+					      /*friend_p=*/0);
+	}
       else
         add_stmt (assertion);
 

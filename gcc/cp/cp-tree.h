@@ -9631,6 +9631,10 @@ extern void print_token_seq (cxx_pretty_printer *, tree);
 extern tree cxx_take_pending_injections (void);
 extern bool next_token_injection_site (int *, location_t *, tree *);
 extern bool cp_immediate_injection (tree, tree, location_t);
+/* M6: injection during template instantiation.  */
+extern void cp_begin_class_instantiation_injection (tree, tree);
+extern void cp_end_class_instantiation_injection (void);
+extern void cp_inject_at_instantiation (tree, bool, tree);
 extern tree cp_macro_expansion_context (location_t);
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);
