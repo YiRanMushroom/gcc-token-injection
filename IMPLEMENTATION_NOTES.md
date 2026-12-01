@@ -450,7 +450,7 @@ merge with M2" below lists what the merge changed and decided.
 | entity tokens | `\(r)` with a reflection is the entity when the sequence is parsed |
 | note "in token sequence injected here" | on every diagnostic issued while injected tokens are parsed, one per nesting level |
 | `members_of(^^C, ctx)` with `C` being defined | returns the members declared so far (P4380R1 §2.4) |
-| consteval block in a template that queues | `sorry` at instantiation (M6) |
+| consteval block in a template that queues | parsed at instantiation (M6, below) |
 
 The two `queue_injection` functions in `<meta>` have the paper's signatures,
 `queue_injection(token_sequence)` and `queue_injection(info ns,
@@ -550,7 +550,7 @@ also accept a `token_sequence` object if one ever reaches them.
   `parent` links.
 - **Templates.** `tsubst_stmt`, `case STATIC_ASSERT` (`pt.cc`): if a
   consteval block evaluated at instantiation queued something, the queue is
-  taken and a `sorry` is issued.
+  taken and a `sorry` was issued (M6: it is parsed, see the M6 section).
 
 ### Entity tokens
 
@@ -611,7 +611,7 @@ Consequences:
 | Name lookup | Plain identifiers are looked up where the tokens are parsed (not hygienic); entity tokens are not looked up |
 | A token for the class being defined | Is the class name, so it can also name a constructor |
 | `members_of` on a class being defined | Returns what is declared so far, members injected by earlier blocks included; friends are not members. Only `members_of` was relaxed (and `is_accessible` for its members) |
-| consteval block lexically inside a template | GCC defers it to instantiation; a queue there is `sorry` (M6). A template that is never instantiated queues nothing |
+| consteval block lexically inside a template | GCC defers it to instantiation; a queue there is parsed at instantiation (M6). A template that is never instantiated queues nothing |
 
 ### Adaptation of the draft tests
 
@@ -861,3 +861,113 @@ All three are compiler builtins behind `<meta>` functions.
   independent of how the macro was found.
 - `cur_consteval_block` tells any builtin whether it runs inside a
   `consteval` block that is being parsed, and with which parser.
+
+## M6: injection during template instantiation
+
+Branch `m6-templates`, on top of M4/M5 (`c082a3d789d`). An initial
+investigation plus the basic cases; the report for the user is
+`recon/m6-templates.md` in the project folder.
+
+### What exists
+
+| Construct | Status |
+|---|---|
+| `queue_injection(seq)` in a consteval block that is a member of a class template | the tokens are parsed as member declarations of each specialization when it is instantiated |
+| the same in a block in a function template body (member functions of class templates, member templates, generic lambdas included) | the tokens are parsed as statements of the block being instantiated |
+| `queue_injection(ns, seq)` from either | parsed at namespace scope of `ns` when the instantiation happens |
+| `immediate_injection(seq)` from either | parsed during the evaluation, as outside templates |
+| template parameter names in the tokens (type, non-type, template template; every enclosing level; the parameters of a partial specialization) | mean the arguments of the instantiation |
+| template parameter packs, function parameter packs by name | not visible (KNOWN_ISSUES 61) |
+| literals, `\(e)` with a dependent `e`, raw-token macros written in templates | worked before M6 (the literal is an ordinary expression that is substituted; a macro call expands when the template is parsed); tests added |
+
+### Design
+
+GCC defers every consteval block that is lexically inside a template to
+instantiation (`finish_static_assert` builds a `STATIC_ASSERT` because the
+call of the block's lambda is instantiation-dependent), and `tsubst_stmt`
+evaluates it there. The queue and the hand-over of M3 do not involve the
+parser, so `tsubst_stmt` receives the queue exactly as
+`cp_parser_consteval_block` does. What M6 adds is the parsing: the main
+parser is somewhere else (or gone, at end of TU), so the tokens get a
+parser of their own, as `cp_inject_into_namespace` already did (the
+approach of `recon/spike-late-parse.md`, "bind" scheme).
+
+- **Class templates** (`pt.cc:instantiate_class_template`,
+  `parser.cc:cp_begin_class_instantiation_injection`,
+  `cp_inject_into_class_instantiation`,
+  `cp_end_class_instantiation_injection`). If the pattern has a consteval
+  block (a scan of `CLASSTYPE_DECL_LIST`, only with `-ftoken-injection`):
+  1. before `pushclass (type)`: open a block scope and bind each template
+     parameter name to its argument in it (`cp_bind_template_parms`); make
+     one `cp_parser` for this instantiation, with
+     `num_classes_being_defined = 1`, on `injection_parser_frames`;
+  2. each time a member consteval block has been evaluated: push a lexer
+     over the materialized copy on that parser and run
+     `cp_parser_member_specification_opt`. Member function bodies, default
+     arguments, noexcept-specifiers and default member initializers are
+     queued in the parser as for any class;
+  3. after `finish_struct_1` and `popclass`: run the late passes
+     (`cp_parser_late_parse_class_members`, split out of
+     `cp_parser_class_specifier`), then drop the parser and the scope.
+  The scope chain during 2 and 3 is `... enclosing scope > block with the
+  parameter names > class`, the shape GCC has for a class template being
+  parsed, so the names are also found from late-parsed member function
+  bodies (they re-enter the class from the block scope).
+- **Function templates** (`cp_inject_into_function_instantiation`). A new
+  parser per injection, `in_function_body` set; the parameter names are
+  bound in the block being instantiated (once per block); then
+  `cp_parser_statement_seq_opt`. The statements are added to the statement
+  list `tsubst_stmt` is building. Locals, parameters and `this` are found
+  because instantiation re-creates them by name.
+- **Which form**: `instantiate_class_template` sets
+  `consteval_block_member_p` around its call of `tsubst_stmt`; everything
+  else reaching `case STATIC_ASSERT` is a statement.
+- **`immediate_injection`**: `tsubst_stmt` records the block being
+  evaluated (`cp_inst_block_kind`, `cp_inst_block_closure`,
+  `cp_inst_block_args`); `cp_immediate_injection` uses the two functions
+  above when the evaluating block is that one.
+- **No garbage collection** during any of these parses and the late pass
+  (`function_depth` raised), as for the namespace form.
+
+### Decisions
+
+| Point | Choice |
+|---|---|
+| What the injected declarations are | Plain members (or locals) of the specialization, like members of an explicit specialization. They have no template pattern and no `DECL_TEMPLATE_INFO`; nothing is instantiated lazily for them: an injected member function body is parsed and checked when the class is instantiated, whether it is used or not |
+| A member template in injected tokens | A new template of that specialization. `check_explicit_specialization` took any template declared in a class that is an implicit instantiation for a specialization of a member template and silently dropped it; it now does that only when the class is not being defined |
+| How template parameter names are found | Bound to the arguments (a `TYPE_DECL` for a type, the template for a template template parameter, a `CONST_DECL` holding the value for a non-type parameter). The tokens are parsed as non-dependent code: no `typename` / `template` disambiguators are needed, and none of the tokens is ever a template pattern |
+| Partial specializations | The block of the partial specialization runs, with the partial specialization's own parameter names bound to the deduced arguments |
+| Explicit specializations | Not templates: the M3 path at the definition |
+| Access of injected members | The access in effect where the block was written (recorded on the `STATIC_ASSERT` with `TREE_PRIVATE` / `TREE_PROTECTED`; GCC kept no access for it). An access specifier inside injected tokens lasts until the next member of the pattern |
+| When a block that depends on no template parameter runs | Per instantiation, like every block in a template (GCC's deferral; not changed). Its declarations are therefore never visible to the template's own code, which is checked at the definition (`template-function-template-nondependent-block.C`) |
+| Name lookup in the tokens | At the point where GCC instantiates: the scope of the specialization, then the enclosing namespace as it is then. For a function template that is usually the end of the translation unit, so names declared after the template are found, and a namespace-form injection from a function template body happens only then |
+| Errors in the tokens | Hard errors, with the "In instantiation of" chain and the "in token sequence injected here" note. Not a substitution failure in any context |
+| Return type deduction | Works: the injected `return` statements are in the body before the instantiated function is finished (`template-variant-switch-template.C`, `decltype(auto)`), and `-Wreturn-type` is not given for the template whose body has only the block |
+
+### Tests
+
+`template-*.C`: 15 adapted from `tests-draft/m6` (three changed: the
+macro tests expect the error at the literal with a note at the call;
+`template-function-template-nondependent-block.C` asserts the decision
+above instead of the draft's assumption), plus `template-basic.C`
+(replaces `inject-template-sorry.C`), `template-member-templates.C`,
+`template-contexts.C`, `template-immediate.C`, `template-neg.C`,
+`template-variant-switch-concrete.C`, `template-variant-switch-template.C`.
+The paper's §2.1 type erasure example is `template-exit-type-erasure.C`.
+
+### What X2 `class(metafn) Name { }` on class templates can reuse
+
+- `cp_begin_class_instantiation_injection` /
+  `cp_inject_into_class_instantiation` /
+  `cp_end_class_instantiation_injection` are exactly "parse these tokens as
+  the members of this specialization, then the late passes". A transform
+  that runs once per instantiation needs only a place in
+  `instantiate_class_template` that evaluates `metafn` on the reflection of
+  the prototype (instantiated or the pattern, to be decided) and passes the
+  result to the middle function, instead of walking the pattern's members.
+- `cp_bind_template_parms` for the parameter names; the access recording;
+  the `check_explicit_specialization` change for member templates.
+- Open for X2: the prototype's members would be instantiated by the normal
+  walk and the generated members parsed from tokens; if the real class is
+  to have only the generated ones, the walk has to target a hidden
+  prototype specialization.

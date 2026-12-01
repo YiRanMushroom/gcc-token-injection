@@ -170,14 +170,8 @@ by construction, see 19.
 
 ## M3
 
-26. **A consteval block in a template cannot inject** (planned: M6). GCC
-    defers every consteval block lexically inside a template to
-    instantiation, non-dependent ones and those in non-template members of
-    class templates included. If such a block queues anything:
-    `sorry, unimplemented: token injection from a 'consteval' block in a
-    template`, and the queue is discarded.
-    `template <class T> struct M { consteval { queue_injection (^^{ int m; }); } }; M<int> m;`
-    Test: `inject-template-sorry.C`.
+26. **A consteval block in a template cannot inject**: done in M6 (see
+    "M6: templates" below for what remains).
 
 27. **A type token is a `decltype`.** `\(^^int)` is parsed as a
     `CPP_DECLTYPE` token. Visible effects:
@@ -353,9 +347,7 @@ above.
     cannot supply two function arguments, and an expansion cannot be a
     partial expression (`a +`). No way to opt out.
 
-50. **`immediate_injection` in a template** is `sorry, unimplemented`
-    ("during template instantiation"): at instantiation there is no parser
-    position to inject at.
+50. **`immediate_injection` in a template**: done in M6.
 
 51. **`immediate_injection` is not transactional.** When the tokens fail
     to parse, what was declared before the error stays, and the block goes
@@ -397,3 +389,69 @@ above.
     lookup**: with `-fproc-macro`, `x !(y)` where `x` is a variable is now
     the error "'x' is not a macro" (it was never valid C++ in statement
     or expression start, but the message is new).
+
+## M6: templates
+
+61. **Packs are not visible by name in tokens injected at instantiation.**
+    A template parameter pack (`sizeof...(Ts)`, `Ts...`) is "not
+    declared"; a function parameter pack (`ts`) likewise (GCC names the
+    instantiated parameters `ts#0`, ...). Everything else is bound by
+    name. Work around by interpolating: build the tokens from reflections
+    or values in the block (`template-tuple.C` does). Binding packs needs
+    the spike's "retemplate" scheme (parse as a template, substitute at
+    once), which costs `typename`/`template` in the tokens.
+    Test: `template-neg.C`.
+
+62. **Injected members are checked eagerly.** A member function injected
+    into `Box<int>` is an ordinary member of that class: its body is parsed
+    when `Box<int>` is instantiated, used or not, and an error in it is an
+    error of the class instantiation. A member written in the template is
+    only instantiated when used. The tokens are also parsed again for
+    every specialization.
+
+63. **Never a substitution failure.** Errors in injected tokens are hard
+    errors, also when the instantiation was triggered from a SFINAE
+    context or a requires-expression (the parser has no `complain`).
+
+64. **The template's own code cannot name what a block injects**, in
+    class and function templates alike (two-phase lookup; P4380R1 §2.1
+    notes the problem and leaves it). Inject the using code as well.
+    Declarations injected into a function body are visible to later
+    injected tokens of the same block scope only.
+    Tests: `template-template-late-name-lookup.C`,
+    `template-function-template-nondependent-block.C`.
+
+65. **`break`, `continue`, `case` in statements injected at instantiation**
+    are rejected ("break statement not within loop or switch"): the new
+    parser does not know that the block stands in a loop or switch
+    (`tsubst_stmt` does not track it; the spike copied `in_statement` at
+    capture, which a STATIC_ASSERT has no room for). A whole loop or
+    switch inside the tokens is fine. Test: `template-neg.C`.
+
+66. **Where lookup happens is GCC's point of instantiation.** For function
+    templates usually the end of the translation unit: later declarations
+    are found, and `queue_injection(ns, ...)` from a function template
+    body takes effect only then (a `static_assert` right after the first
+    use does not see it). `constexpr` functions needed in a constant
+    expression are instantiated earlier. Same program, different result
+    depending on how the function is first used.
+
+67. **Parameter names are bound, not hygienic.** Any `T` in the tokens
+    that is not a member of the class means the template argument, also in
+    tokens made by a library function that meant some other `T`. A
+    non-type parameter is bound as a constant of the argument's value (a
+    prvalue; for a class-type parameter the template parameter object's
+    identity is lost).
+
+68. **An access specifier in injected tokens** lasts until the next member
+    of the pattern (instantiation sets the access for each member), not to
+    the next access specifier as outside templates.
+
+69. **Not tested**: modules and PCH; `#pragma` in the tokens (segfaulted
+    in the spike); blocks in local classes of function templates; friend
+    declarations and deduction guides in injected tokens; a generic lambda
+    whose block names an enclosing local it captures only implicitly (the
+    spike found that impossible); explicit instantiation definitions were
+    only compiled, not linked across translation units; unions; constraint
+    checking order when an injected member is needed while the class is
+    still being instantiated.
