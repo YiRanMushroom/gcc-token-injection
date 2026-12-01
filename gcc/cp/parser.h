@@ -263,6 +263,9 @@ struct GTY(()) injection_parser_frame {
   /* M6: for the parser of a class template instantiation, the one-token
      buffer its bottom lexer reads.  */
   vec<cp_token, va_gc> *base;
+  /* M6: the template parameters and arguments of that instantiation.  */
+  tree tparms;
+  tree targs;
   struct injection_parser_frame *prev;
 };
 

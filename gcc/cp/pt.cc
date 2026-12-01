@@ -28633,6 +28633,12 @@ do_type_instantiation (tree t, tree storage, tsubst_flags_t complain)
 	 instantiation, provided that the associated constraints, if
 	 any, of that member are satisfied by the template arguments
 	 of the explicit instantiation.  */
+  /* M6: an explicit instantiation definition also needs the bodies of
+     the injected member functions.  */
+  if (flag_token_injection && !extern_p)
+    for (tree fld = TYPE_FIELDS (t); fld; fld = DECL_CHAIN (fld))
+      cp_maybe_parse_injected_body (fld);
+
   for (tree fld = TYPE_FIELDS (t); fld; fld = DECL_CHAIN (fld))
     if ((VAR_P (fld)
 	 || (TREE_CODE (fld) == FUNCTION_DECL

@@ -9649,6 +9649,7 @@ extern void cp_begin_class_instantiation_injection (tree, tree);
 extern void cp_end_class_instantiation_injection (void);
 extern void cp_inject_at_instantiation (tree, bool, tree);
 extern int cp_inst_block_kind;
+extern void cp_maybe_parse_injected_body (tree);
 extern int cp_consteval_block_in_statement;
 extern tree cp_inst_block_closure;
 extern tree cp_inst_block_args;

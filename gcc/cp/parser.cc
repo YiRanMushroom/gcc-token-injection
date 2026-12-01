@@ -5204,6 +5204,7 @@ cp_parser_require_end_of_injection (cp_parser *parser)
 static void cp_parser_push_lexer_for_tokens (cp_parser *, cp_token_cache *);
 static void cp_parser_pop_lexer (cp_parser *);
 static void cp_parser_late_parse_class_members (cp_parser *);
+static void cp_parser_late_parsing_for_member (cp_parser *, tree);
 
 /* Parse the injected tokens in CACHE as declarations at namespace scope
    of NS, whatever the current scope is, with a parser of their own.  */
@@ -5487,6 +5488,8 @@ cp_begin_class_instantiation_injection (tree parms, tree args)
   cp_bind_template_parms (parms, args);
 
   injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  f->tparms = parms;
+  f->targs = args;
   vec_safe_grow_cleared (f->base, 1);
   cp_token *eof = &(*f->base)[0];
   eof->type = CPP_EOF;
@@ -5500,9 +5503,111 @@ cp_begin_class_instantiation_injection (tree parms, tree args)
   injection_parser_frames = f;
 }
 
+/* M6: member functions injected into a class template specialization
+   whose bodies have not been parsed, like the definitions of the members
+   written in the template, which are not instantiated until needed.  Maps
+   the FUNCTION_DECL (which has DECL_PENDING_INLINE_INFO) to a TREE_LIST of
+   the template parameters and arguments of the class instantiation.  */
+static GTY(()) hash_map<tree, tree> *lazy_injected_bodies;
+
+/* DECL is needed (odr-used, needed for constant evaluation or for its
+   deduced return type, or its class is explicitly instantiated).  If it
+   is an injected member function whose body is still tokens, parse the
+   body now, in the scope set-up the class instantiation had.  */
+
+void
+cp_maybe_parse_injected_body (tree decl)
+{
+  if (!lazy_injected_bodies || TREE_CODE (decl) != FUNCTION_DECL)
+    return;
+  if (DECL_CLONED_FUNCTION_P (decl))
+    decl = DECL_CLONED_FUNCTION (decl);
+  tree *slot = lazy_injected_bodies->get (decl);
+  if (!slot)
+    return;
+  tree info = *slot;
+  lazy_injected_bodies->remove (decl);
+
+  location_t saved_loc = input_location;
+  if (!push_tinst_level (decl))
+    return;
+  push_to_top_level ();
+  /* No garbage collection under our callers.  */
+  ++function_depth;
+  cp_evaluated ev;
+  push_deferring_access_checks (dk_no_deferred);
+  tree ns = decl_namespace_context (decl);
+  push_nested_namespace (ns);
+  begin_scope (sk_block, NULL_TREE);
+  cp_bind_template_parms (TREE_PURPOSE (info), TREE_VALUE (info));
+
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  vec_safe_grow_cleared (f->base, 1);
+  cp_token *eof = &(*f->base)[0];
+  eof->type = CPP_EOF;
+  eof->keyword = RID_MAX;
+  eof->location = DECL_SOURCE_LOCATION (decl);
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cp_token_cache_new (eof, eof));
+  cp_parser *p = cp_parser_new (lexer);
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+
+  cp_parser_late_parsing_for_member (p, decl);
+
+  pop_unparsed_function_queues (p);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+
+  poplevel (0, 0, 0);
+  pop_nested_namespace (ns);
+  pop_deferring_access_checks ();
+  --function_depth;
+  pop_from_top_level ();
+  pop_tinst_level ();
+  input_location = saved_loc;
+}
+
+/* Take the member functions whose bodies can wait out of the queue of
+   the parser of the class instantiation F.  */
+
+static void
+cp_defer_injected_bodies (injection_parser_frame *f)
+{
+  cp_parser *parser = f->parser;
+  vec<tree, va_gc> *v = unparsed_funs_with_definitions;
+  unsigned n = 0;
+  for (unsigned i = 0; i < vec_safe_length (v); ++i)
+    {
+      tree fn = (*v)[i];
+      if (TREE_CODE (fn) == FUNCTION_DECL
+	  && DECL_CLASS_SCOPE_P (fn)
+	  && DECL_PENDING_INLINE_P (fn)
+	  /* Not the members of an injected class template: they are
+	     patterns.  */
+	  && !DECL_TEMPLATE_INFO (fn)
+	  && !DECL_OMP_DECLARE_REDUCTION_P (fn)
+	  /* Not for local classes: their scope is gone later.  */
+	  && !decl_function_context (fn)
+	  && !decl_function_context (TYPE_NAME (DECL_CONTEXT (fn))))
+	{
+	  if (!lazy_injected_bodies)
+	    lazy_injected_bodies = hash_map<tree, tree>::create_ggc (37);
+	  lazy_injected_bodies->put (fn, build_tree_list (f->tparms,
+							  f->targs));
+	}
+      else
+	(*v)[n++] = fn;
+    }
+  if (v)
+    v->truncate (n);
+}
+
 /* The class is complete and its scope has been left: parse what the
    injected member declarations queued, then drop the parser and the scope
-   of the template parameter names.  */
+   of the template parameter names.  The bodies of member functions are
+   kept for cp_maybe_parse_injected_body.  */
 
 void
 cp_end_class_instantiation_injection (void)
@@ -5516,6 +5621,7 @@ cp_end_class_instantiation_injection (void)
   /* No garbage collection under our callers.  */
   ++function_depth;
   p->num_classes_being_defined = 0;
+  cp_defer_injected_bodies (f);
   cp_parser_late_parse_class_members (p);
   --function_depth;
 
