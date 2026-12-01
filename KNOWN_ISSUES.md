@@ -76,3 +76,121 @@ was found and a way to reproduce it. All commands assume
     attempt**, interpolator operands included. Harmless today (nothing in
     the lexer buffer is modified by the capture), but each attempt
     allocates a token vector.
+
+## M3
+
+1. **A consteval block in a template cannot inject** (planned: M6). GCC
+   defers every consteval block lexically inside a template to
+   instantiation, non-dependent ones and those in non-template members of
+   class templates included. If such a block queues anything:
+   `sorry, unimplemented: token injection from a 'consteval' block in a
+   template`, and the queue is discarded.
+   `template <class T> struct M { consteval { queue_injection (^^{ int m; }); } }; M<int> m;`
+   Test: `inject-template-sorry.C`.
+
+2. **A type token is a `decltype`.** `\(^^int)` is parsed as a
+   `CPP_DECLTYPE` token. Visible effects:
+   - diagnostics name `decltype`: `^^{ unsigned \(^^int) u; }` gives
+     "'unsigned' specified with 'decltype'";
+   - no out-of-class destructor name: `^^{ \(^^Q)::~\(^^Q) () { } }` is
+     "expected class-name before 'decltype'";
+   - a constructor or destructor can be named only by the token of the
+     class being defined, in a class-scope injection (there the token is
+     turned into the class name); an out-of-class definition
+     `^^{ \(^^Q)::\(^^Q) () { } }` does not work;
+   - `struct \(T)`, `enum \(T)` and `typename \(T)` work because the
+     keyword is dropped when the copy is made, so a sequence that puts a
+     class-key before a type token for another purpose
+     (`^^{ struct \(^^C) { int i; }; }`) gets whatever `decltype` gives
+     there, not a redefinition error;
+   - the token for the class being defined is the plain class name, which a
+     local variable or parameter of the same name in an injected member
+     function body hides.
+
+3. **A class template token cannot be a template template argument.**
+   `^^{ UsesTT<\(^^Box)> x; }` becomes `UsesTT<[: r :]>`, which this GCC
+   rejects ("cannot use template 'Box' in a splice expression"); the
+   hand-written `UsesTT<[: ^^Box :]>`, `template [: ^^Box :]` and
+   `typename [: ^^Box :]` are rejected too.
+
+4. **The keyword put before a template token is a guess from the tokens.**
+   `typename` or `template` is chosen from the kind of template and from
+   whether a balanced `< ... >` followed by `::` comes next, counting
+   `()[]{}` and treating `>>` as two closers. An argument list containing
+   an unparenthesised `>` or `<` operator (`\(tmpl)<(a > b)>::x` is fine,
+   `\(tmpl)<a < b>::x` is not) picks the wrong keyword. A class template
+   token not followed by `<` is a bare `[: r :]`; class template argument
+   deduction with it happened to work in a declaration statement
+   (`^^{ \(^^Box) b{1}; }`), other positions were not tried.
+
+5. **`queue_injection` from a nested constant evaluation inside the block
+   is rejected**, because that evaluation has its own
+   `constexpr_global_ctx`.
+   `consteval { constexpr int z = (queue_injection (^^{ int k; }), 0); }`
+   gives "'queue_injection' not evaluated from 'consteval' block".
+   `define_aggregate` behaves the same way.
+
+6. **The injection site is found by the name of the caller.** The note
+   points at the call of a function named `queue_injection` if the builtin
+   is called from one (the `<meta>` wrappers), otherwise at the builtin
+   call. A user function named `queue_injection` that calls the builtin
+   moves the site to its caller.
+
+7. **The note is printed for every diagnostic** issued while an injection
+   is being parsed, warnings and notes included, also when the diagnostic
+   is about something the injected tokens only triggered (a template
+   instantiation). It is printed by the C++ text starter only: SARIF and
+   JSON output do not have it. The wording is the same for all levels; the
+   consteval block itself is not shown.
+
+8. **Injected buffers are never freed and are searched linearly.** Each
+   injection adds a token vector to `injected_buffers`;
+   `cp_parser_push_lexer_for_tokens` scans all of them, newest first, for
+   every pushed lexer (every late-parsed member function body, default
+   argument, ...). A translation unit with tens of thousands of injections
+   will feel it.
+
+9. **Errors from `std::meta::id` tokens are located in `<meta>`** (M1
+   item 7), so the second case of P4380R1 §2.11 does not point at the `id`
+   call. `inject-diag-location.C` prunes that error.
+
+10. **Adjacent string tokens from different sequences are joined when
+    parsed** (M1, "Adjacent string literals"). `inject-string-no-concat.C`
+    expects the paper's behaviour and is `xfail`.
+
+11. **Only `members_of` works on a class being defined.** The other
+    member queries (`nonstatic_data_members_of`, `bases_of`, ...) still
+    throw for an incomplete class. A defaulted comparison operator that is
+    not yet known to be deleted is returned without being synthesized, and
+    the implicitly declared special members are absent.
+
+12. **Injected `#pragma` tokens** (M1 item 2) reach the parser. In a
+    namespace injection the parser is not `the_parser`, which the pragma
+    code uses. Not tried.
+
+13. **Unreachable error.** "unexpected token in injected token sequence"
+    (tokens left after the nested loop) needs a stray `}` or similar, which
+    a literal cannot contain; no test reaches it.
+
+14. **Namespace injection from a class body and unparsed queues.** The
+    namespace form uses a new parser, so a class it defines is completed at
+    once. Entities it declares are visible to the rest of the open class,
+    but the open class is still incomplete inside the injected
+    declarations (as it would be for a friend defined in place).
+
+15. **Garbage collection under a namespace-scope injection is switched
+    off, not understood.** One pass of the 44 `inject-*.C` tests with
+    `--param ggc-min-expand=0 --param ggc-min-heapsize=0` found two
+    crashes; both are gone, no test crashes now. The first was a type token
+    without `tree_check_p` (fixed). The second: a function definition
+    injected at namespace scope by the one-argument form
+    (`namespace L { consteval { queue_injection (^^{ int f () { return 1; } }); } }`)
+    ran a collection from `expand_or_defer_fn` while
+    `cp_parser_consteval_block` was still on the stack, and a later
+    collection crashed marking a freed `TYPE_ARG_TYPES` list of a member
+    function type. `cp_parser_drain_injections` now raises
+    `function_depth` around the nested declaration loop, so nothing is
+    collected until the next top-level function after the block; the tree
+    that was not rooted was not identified. The pass was run once, on the
+    M3 tests only, and the 43 other tests were not run again after the
+    second change.

@@ -181,3 +181,173 @@ Consequences of how GCC lexes:
   them and calls `finish_token_seq_expr` again. The tokens themselves are
   never substituted into.
 - Mangling a token sequence and streaming one to a module are `sorry`.
+
+## M3: queued injection
+
+Branch `m3-queue-injection`, built on M1 (`b468bddbc67`) in parallel with M2.
+The M2 type model (`std::meta::token`, `std::meta::token_sequence`) is not in
+this tree: a token sequence is still a `std::meta::info`.
+
+### What exists
+
+| Construct | Status |
+|---|---|
+| `std::meta::queue_injection(seq)` | queues `seq` for injection into the context of the enclosing consteval block |
+| `std::meta::queue_injection(ns, seq)` | queues `seq` for injection at namespace scope of `ns` |
+| `__builtin_queue_injection(info seq)`, `__builtin_queue_injection_ns(info ns, info seq)` | the consteval front-end builtins behind them |
+| entity tokens | `\(r)` with a reflection is the entity when the sequence is parsed |
+| note "in token sequence injected here" | on every diagnostic issued while injected tokens are parsed, one per nesting level |
+| `members_of(^^C, ctx)` with `C` being defined | returns the members declared so far (P4380R1 §2.4) |
+| consteval block in a template that queues | `sorry` at instantiation (M6) |
+
+The two `queue_injection` functions in `<meta>` take `info` and are marked
+`// M3 interim`; the merge with M2 replaces them by overloads on
+`token_sequence` that call the same builtins.
+
+### Where things happen
+
+- **Queue.** `constexpr_global_ctx::injection_queue` (`constexpr.cc`), one
+  per outermost constant evaluation. `cxx_eval_queue_injection` appends a
+  `COMPOUND_EXPR` (target namespace or null, `TOKEN_SEQ`) located at the
+  call. It refuses, with an error, when the outermost evaluation is not a
+  consteval block (`global->consteval_block`, the test `define_aggregate`
+  uses), and sets `state_dependent` so that a consteval function calling it
+  is not memoised.
+- **Hand-over.** At the end of `cxx_eval_outermost_constant_expr`, if the
+  evaluation is constant, the queue moves to the static
+  `pending_injections`; otherwise it is dropped.
+  `cxx_take_pending_injections ()` returns and clears it.
+- **Drain.** `cp_parser_consteval_block` (`parser.cc`), right after
+  `finish_static_assert` returns, for all three contexts: the parser is past
+  the block's `}` and the scope is the enclosing one.
+  `cp_parser_drain_injections` handles each entry in order:
+  `cp_materialize_injection` makes the copy; then, with the lexer pushed by
+  `cp_parser_push_lexer_for_tokens`, a nested run of
+  `cp_parser_member_specification_opt` (the block is a member-declaration),
+  `cp_parser_statement_seq_opt` (function scope) or
+  `cp_parser_declaration_seq_opt` (namespace scope); the next token must
+  then be the end of the copy; `cp_parser_pop_lexer`. At block scope the
+  block is reached inside the tentative parse of a declaration-statement,
+  which is committed first. At namespace scope `function_depth` is raised
+  around the nested loop: without that, an injected function definition
+  runs a collection under the consteval block and a later collection
+  crashes (seen only with `--param ggc-min-expand=0 --param
+  ggc-min-heapsize=0`; which tree was unrooted was not looked for).
+- **Namespace form.** `cp_inject_into_namespace`: `push_nested_namespace`,
+  a new `cp_parser` (`cp_parser_new`) over the copy,
+  `cp_parser_declaration_seq_opt`, pop. The new parser has no class being
+  defined and no function body open, so a class injected into a namespace
+  from the middle of another class is complete, member function bodies
+  included, before the outer class goes on. `function_depth` is raised for
+  the duration so that no collection runs under the waiting parser.
+- **Buffers.** Each injection gets a new `vec<cp_token, va_gc>` ending in a
+  `CPP_EOF`, recorded in the GC root `injected_buffers` with its site and
+  the index of the injection it was made under, and never freed: member
+  function bodies, default arguments and default member initializers keep
+  pointers into it until the outermost class is complete.
+- **Notes.** `cp_parser_push_lexer_for_tokens` looks the token range up in
+  `injected_buffers` and, on a hit, pushes an entry on `injection_frames`;
+  `cp_parser_pop_lexer` pops it. Because late parsing of member function
+  bodies goes through the same two functions, their diagnostics get the
+  note too. `maybe_print_injection_context` (`error.cc`, called from
+  `cp_diagnostic_text_starter`) prints one line per level by following the
+  `parent` links.
+- **Templates.** `tsubst_stmt`, `case STATIC_ASSERT` (`pt.cc`): if a
+  consteval block evaluated at instantiation queued something, the queue is
+  taken and a `sorry` is issued.
+
+### Entity tokens
+
+M1 stores `\(r)` for a reflection `r` as one `CPP_PREPARSED_EXPR` token
+holding the `REFLECT_EXPR`, which the parser reads as an expression of type
+`info`. That storage is unchanged. The meaning "the entity itself" is given
+when the copy for an injection is made (`cp_materialize_injection`), by
+rewriting the token into tokens the parser already understands. No grammar
+function was changed.
+
+| The reflection is | It becomes |
+|---|---|
+| the class being defined, in a class-scope injection | the identifier of the class (its injected-class-name), so that `\(cls)(int) { }` declares a constructor |
+| any other type | one `CPP_DECLTYPE` token carrying the type; a `class`/`struct`/`union`/`enum` (not after `using`) or a `typename` not followed by `::` written before it is dropped |
+| a function template | `template [: r :]` |
+| a template followed by `< ... > ::` | `template [: r :]` |
+| a class or alias template followed by `<` | `typename [: r :]` |
+| another template followed by `<` | `template [: r :]` |
+| anything else: variable, function, member, enumerator, namespace, base class, value, ... | `[: r :]` |
+
+Exceptions: after a `typename` written in the sequence no keyword is added;
+`[: \(r) :]` is left as it is, so the P3294R2 way of writing a splice keeps
+working; `^^ \(r)` becomes `r`.
+
+Consequences:
+
+- Everything P2996 splices can do works: `obj.\(member)`,
+  `ptr->\(member)`, `obj.\(base)`, `\(ns)::name`, `\(fn)(args)`,
+  `\(var) + 1`, `&\(cls)::member`.
+- Whether `<` after a template token starts a template-argument-list is
+  decided by GCC's splice rules, which need `template` or `typename`; the
+  keyword is chosen from what the reflection is and, for the
+  nested-name-specifier case, by scanning the copied tokens for the
+  matching `>`.
+- A value token (M1: a number or character token carrying the constant) and
+  a string token (an ordinary string literal token) needed nothing.
+
+### Rules the paper does not state, and what was chosen
+
+| Point | Choice |
+|---|---|
+| When queued sequences are injected | When the evaluation of the consteval block that queued them ends, in the order of the calls; both overloads share the queue |
+| The evaluation is not a constant expression (error, uncaught exception) | The queue is dropped; nothing is injected |
+| `queue_injection` outside a consteval block | Error `'queue_injection' not evaluated from 'consteval' block`, at the call. Also when called from a nested constant evaluation inside the block, such as the initializer of a `constexpr` variable (same rule as `define_aggregate`) |
+| First argument of the two-argument form | Must reflect a namespace; an alias is resolved. Anything else is an error at the call, not an exception |
+| The sequence argument | Must be a token sequence; error at the call otherwise. With the M2 types this becomes overload resolution |
+| Namespace form called inside a class or function body | Allowed. The class or function is left where it is, the declarations are parsed at namespace scope of the target, and parsing resumes. Lookup in the tokens is from the target namespace |
+| Where the "current context" form injects | Class body: member declarations of the class being defined. Namespace scope: declarations. Function body, lambda body included: statements of the innermost enclosing block |
+| Is each injection complete | Yes. Each sequence is parsed on its own and must be whole declarations or statements; a construct cannot be left open for the next injection |
+| Injected access specifier | Stays in effect after the injection |
+| Nested injection | A consteval block inside injected tokens is evaluated when the parser reaches it and its queue is drained right there, before the rest of the outer sequence |
+| The same sequence injected twice | Each injection has its own copy |
+| Empty sequence | Injects nothing |
+| Name lookup | Plain identifiers are looked up where the tokens are parsed (not hygienic); entity tokens are not looked up |
+| A token for the class being defined | Is the class name, so it can also name a constructor |
+| `members_of` on a class being defined | Returns what is declared so far, members injected by earlier blocks included; friends are not members. Only `members_of` was relaxed (and `is_accessible` for its members) |
+| consteval block lexically inside a template | GCC defers it to instantiation; a queue there is `sorry` (M6). A template that is never instantiated queues nothing |
+
+### Adaptation of the draft tests
+
+The 40 drafts in `tests-draft/m3` were written for the M2 library. They are
+in `g++.dg/token-injection/inject-*.C` with these mechanical changes, to be
+reverted after the merge: `std::meta::token_sequence` → `std::meta::info`;
+`a += b` → `a = __builtin_token_concat (a, b)`; `list_builder` → manual
+separators; `tokenize(v, "ul")` → a value token of that type and `stringize`
+→ `str_lit` (in `inject-exit-literal-testing.C`); `constexpr_print_str
+(stringize (x))` → `__report_tokens (x)`. Each such place has an `// M2:`
+comment. Other changes: the template part of `queue-ns-from-class.C` moved
+to `inject-template-sorry.C`; the errors of `queue_injection` outside a
+consteval block are expected at the call; `inject-string-no-concat.C` has
+`xfail`s for the M1 behaviour (adjacent string tokens are joined when
+parsed). Added: `inject-entity-more.C`, `inject-diag-chain.C`,
+`inject-contexts.C`, `inject-template-sorry.C`.
+
+### What later milestones can reuse
+
+- **M4 (raw-token macros).** `cp_materialize_injection (seq, site,
+  class_scope_p)` gives a parse-ready private copy with entity tokens
+  resolved and the site registered for the note chain. Statement and
+  declaration positions are then the body of the `else` branch of
+  `cp_parser_drain_injections`: commit a tentative parse if there is one,
+  `cp_parser_push_lexer_for_tokens`, the nested loop for the scope,
+  `cp_parser_require_end_of_injection`, `cp_parser_pop_lexer`. Expression
+  position needs the same with `cp_parser_expression` between a tentative
+  firewall and a collapse to `CPP_PREPARSED_EXPR` (recon §4); nothing of
+  that exists yet. The note text is fixed ("in token sequence injected
+  here"); a macro wants its own wording, so `injected_buffer` needs a kind.
+- **M6 (class template instantiation).** The queue and the hand-over are
+  independent of the parser: `tsubst_stmt` already receives the queue from
+  `cxx_take_pending_injections ()` where the `sorry` is. A parser of its own
+  over a materialized copy is what `cp_inject_into_namespace` does; M6
+  needs the same with `cp_parser_member_specification_opt`,
+  `num_classes_being_defined = 1`, and the late passes of
+  `cp_parser_class_specifier` run after `finish_struct_1`
+  (`recon/spike-late-parse.md`). `injection_parser_frames` roots such
+  parsers.
