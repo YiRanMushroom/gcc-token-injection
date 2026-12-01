@@ -3352,6 +3352,11 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
       msg = "reflection does not represent a class definition";
       which = 5;
       break;
+    case 7:
+      /* __base_clause_tokens.  */
+      ok = kind == REFLECT_CLASS_DEFINITION;
+      msg = "reflection does not represent a class definition";
+      break;
     default:
       ok = kind == REFLECT_FUNCTION_BODY;
       msg = "reflection does not represent a function body";
@@ -8279,6 +8284,7 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 	    && minfo->code != METAFN_MEMBER_INITIALIZERS
 	    && minfo->code != METAFN_IS_FUNCTION_BODY
 	    && minfo->code != METAFN_MEMBER_SPECIFICATION_TOKENS
+	    && minfo->code != METAFN_BASE_CLAUSE_TOKENS
 	    && minfo->code != METAFN_IS_CLASS_DEFINITION
 	    && minfo->code != METAFN_DISPLAY_STRING_OF
 	    && minfo->code != METAFN_U8DISPLAY_STRING_OF)
@@ -8564,6 +8570,9 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 				    jump_target, fun);
     case METAFN_MEMBER_SPECIFICATION_TOKENS:
       return eval_token_reflection (loc, ctx, h, kind, 6, non_constant_p,
+				    jump_target, fun);
+    case METAFN_BASE_CLAUSE_TOKENS:
+      return eval_token_reflection (loc, ctx, h, kind, 7, non_constant_p,
 				    jump_target, fun);
     case METAFN_IS_CLASS_DEFINITION:
       return (kind == REFLECT_CLASS_DEFINITION

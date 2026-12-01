@@ -10691,8 +10691,8 @@ token_refl_build (location_t loc, unsigned first, unsigned last,
 /* The tokens of a part of DECL as a reflection of kind REFLECT_TOKENS, or
    NULL_TREE if none are recorded.  KIND is 0 for the default argument of
    the PARM_DECL DECL, 1 for the default member initializer of the
-   FIELD_DECL DECL, 3 for the body of the FUNCTION_DECL DECL and 5 for the
-   member-specification of the class type DECL.  */
+   FIELD_DECL DECL, 3 for the body of the FUNCTION_DECL DECL, 5 for the
+   member-specification of the class type DECL and 7 for its base-clause.  */
 
 tree
 token_reflection_of (location_t loc, tree decl, int kind)
@@ -10717,13 +10717,16 @@ token_reflection_of (location_t loc, tree decl, int kind)
 	    r = *v;
 	}
     }
-  else if (kind == 5)
+  else if (kind == 5 || kind == 7)
     {
       /* From a specialization to the class definition it is instantiated
 	 from.  */
       for (; decl && !r; decl = class_definition_pattern (decl))
 	if (tree *v = token_refl_ranges->get (TYPE_MAIN_VARIANT (decl)))
-	  r = *v;
+	  {
+	    r = *v;
+	    where = TYPE_MAIN_VARIANT (decl);
+	  }
     }
   else
     r = token_refl_lookup (token_refl_ranges, decl, &where);
@@ -10731,6 +10734,17 @@ token_reflection_of (location_t loc, tree decl, int kind)
     return NULL_TREE;
   unsigned first = tree_to_uhwi (TREE_PURPOSE (r));
   unsigned last = tree_to_uhwi (TREE_VALUE (r));
+  if (kind == 7)
+    {
+      /* The base-clause of the class definition that was found; it is
+	 kept with the mem-initializer-lists.  */
+      tree *b = (token_refl_minit_ranges
+		 ? token_refl_minit_ranges->get (where) : NULL);
+      if (!b)
+	return token_refl_build (loc, 0, 0);
+      return token_refl_build (loc, tree_to_uhwi (TREE_PURPOSE (*b)),
+			       tree_to_uhwi (TREE_VALUE (*b)));
+    }
   if (kind == 0 || kind == 5)
     return token_refl_build (loc, first, last);
   cp_token *tok = &(*token_refl_pristine)[first];
@@ -32634,7 +32648,12 @@ cp_parser_class_head (cp_parser* parser,
     {
       if (type)
 	pushclass (type);
+      /* For std::meta::base_clause_tokens_of: what follows the colon.  */
+      cp_token *base_clause = parser->lexer->next_token + 1;
       bases = cp_parser_base_clause (parser);
+      if (type)
+	cp_parser_note_tokens (TYPE_MAIN_VARIANT (type), base_clause,
+			       parser->lexer->next_token, /*minit=*/true);
       if (type)
 	popclass ();
     }

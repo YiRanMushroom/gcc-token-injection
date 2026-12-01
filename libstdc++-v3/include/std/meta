@@ -1119,6 +1119,13 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     }
 
     consteval info __member_specification_tokens(info);
+    consteval info __base_clause_tokens(info);
+
+    /// The base-clause of a class definition without its colon; empty if
+    /// there is none.
+    consteval token_sequence
+    base_clause_tokens_of(info __def)
+    { return token_sequence(__token_tag(), __base_clause_tokens(__def)); }
 
     /// A reflection of the definition of a class.
     consteval info class_definition_of(info);
