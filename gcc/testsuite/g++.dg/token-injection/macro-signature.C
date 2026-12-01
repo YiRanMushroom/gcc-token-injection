@@ -77,7 +77,7 @@ consteval std::meta::list_builder built(seq, seq args)
   b += ^^{ 5 };
   return b;
 }
-static_assert(built!(1, 2 +) == 7);
+static_assert((built!(1, 2 +)) == 7);
 
 int main()
 {

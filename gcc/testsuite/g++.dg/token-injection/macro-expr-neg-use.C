@@ -40,7 +40,8 @@ static_assert(s.self!().v == 3);
 constexpr int e = s.value!();
 constexpr S f = s.self();
 
-// --- The expansion must be exactly one expression. ---
+// --- Spliced (2026-12-02): the expansion need not be one expression; it
+// parses or fails in place, together with the tokens after the call. ---
 consteval auto stmt_impl(seq, seq a) -> seq { return ^^{ if (\(a)) { } }; }
 consteval auto decl_impl(seq, seq a) -> seq { return ^^{ int v = \(a); }; }
 consteval auto semi_impl(seq, seq a) -> seq { return ^^{ \(a); }; }
@@ -58,13 +59,13 @@ consteval auto type_impl(seq, seq) -> seq { return ^^{ int }; }
 [[=std::meta::macro_expr(^^tail_impl)]]  decltype(auto) m_tail(int);
 [[=std::meta::macro_expr(^^type_impl)]]  decltype(auto) m_type(int);
 void g() {
-  m_stmt!(true);                                // a statement, even in statement position
+  m_stmt!(true);
   m_decl!(1);
   m_semi!(1);
   int h = m_two!(1);
   int i = m_empty!(1);
-  int j = m_open!(1);                           // cannot borrow the `)` below
-  int k = m_tail!(1) 2;                         // cannot borrow the `2` (a raw-token macro could)
+  int j = m_open!(1);
+  int k = m_tail!(1) 2;
   m_type!(1) l = 0;
 }
 // Not in a position that wants a declaration.
@@ -101,29 +102,15 @@ int t = thrower!(1);
 // { dg-error "'decltype.auto. macro_fn.int.' is an expression macro: write 'macro_fn" "" { target *-*-* } 30 }
 // { dg-error "macro 'value' has not been declared" "" { target *-*-* } 40 }
 // { dg-error "'decltype.auto. S::self.. const' is an expression macro: write 'self!." "" { target *-*-* } 41 }
-// { dg-message "in expansion of macro 'm_stmt'" "" { target *-*-* } 61 }
-// { dg-error "expected primary-expression before 'if'" "" { target *-*-* } 44 }
-// { dg-error "unexpected token in injected token sequence" "" { target *-*-* } 44 }
-// { dg-message "in expansion of macro 'm_decl'" "" { target *-*-* } 62 }
-// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 45 }
-// { dg-error "unexpected token in injected token sequence" "" { target *-*-* } 45 }
-// { dg-message "in expansion of macro 'm_semi'" "" { target *-*-* } 63 }
-// { dg-error "unexpected token in injected token sequence" "" { target *-*-* } 46 }
-// { dg-message "in expansion of macro 'm_two'" "" { target *-*-* } 64 }
-// { dg-error "unexpected token in injected token sequence" "" { target *-*-* } 47 }
-// { dg-error "the expansion of macro 'm_empty' is empty where an expression is expec" "" { target *-*-* } 65 }
-// { dg-message "in expansion of macro 'm_open'" "" { target *-*-* } 66 }
-// { dg-error "expected '.' at end of input" "" { target *-*-* } 66 }
-// { dg-message "in expansion of macro 'm_tail'" "" { target *-*-* } 67 }
-// { dg-error "expected primary-expression at end of input" "" { target *-*-* } 50 }
-// { dg-message "in expansion of macro 'm_type'" "" { target *-*-* } 68 }
-// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 51 }
-// { dg-error "unexpected token in injected token sequence" "" { target *-*-* } 51 }
-// { dg-message "in expansion of macro 'macro_fn'" "" { target *-*-* } 71 }
-// { dg-error "expected unqualified-id before numeric constant" "" { target *-*-* } 71 }
-// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 76 }
-// { dg-error "expected '.' to end the arguments of expression macro 'macro_fn'" "" { target *-*-* } 76 }
-// { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 77 }
-// { dg-error "no matching function for call to 'macro_fn..'" "" { target *-*-* } 78 }
-// { dg-error "no matching function for call to 'macro_fn.int, int.'" "" { target *-*-* } 79 }
-// { dg-error "uncaught exception '.const char...not supported.'" "" { target *-*-* } 91 }
+// { dg-message "in expansion of macro 'm_two'" "" { target *-*-* } 65 }
+// { dg-error "expected ',' or ';' before numeric constant" "" { target *-*-* } 48 }
+// { dg-error "expected primary-expression before ';' token" "" { target *-*-* } 66 }
+// { dg-message "in expansion of macro 'm_open'" "" { target *-*-* } 67 }
+// { dg-error "expected '.' before ';' token" "" { target *-*-* } 67 }
+// { dg-error "expected unqualified-id before numeric constant" "" { target *-*-* } 72 }
+// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 77 }
+// { dg-error "expected '.' to end the arguments of expression macro 'macro_fn'" "" { target *-*-* } 77 }
+// { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 78 }
+// { dg-error "no matching function for call to 'macro_fn..'" "" { target *-*-* } 79 }
+// { dg-error "no matching function for call to 'macro_fn.int, int.'" "" { target *-*-* } 80 }
+// { dg-error "uncaught exception '.const char...not supported.'" "" { target *-*-* } 92 }

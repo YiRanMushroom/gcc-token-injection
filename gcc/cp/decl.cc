@@ -21068,6 +21068,8 @@ finish_function (bool inline_p)
       && !current_function_returns_abnormally
       /* Don't complain if there's an infinite loop.  */
       && !current_function_infinite_loop
+      /* Nor if the end of the body is parsed at instantiation.  */
+      && !(processing_template_decl && cp_function_chain->block_deferred)
       /* Don't complain if we are declared noreturn.  */
       && !TREE_THIS_VOLATILE (fndecl)
       && !DECL_NAME (DECL_RESULT (fndecl))

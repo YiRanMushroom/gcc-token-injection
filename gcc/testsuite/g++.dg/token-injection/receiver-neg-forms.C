@@ -63,13 +63,16 @@ constexpr bool r = s.get_v!=(1);                // `s.get_v != (1)`: no member g
 
 // { dg-error "macro 'undeclared' has not been declared" "" { target *-*-* } 23 }
 // { dg-error "macro 'hidden' has not been declared" "" { target *-*-* } 24 }
+// { dg-message "in expansion of macro 'own'" "" { target *-*-* } 25 }
 // { dg-error "cannot convert 'const S' to 'const int' in initialization" "" { target *-*-* } 25 }
 // { dg-error "macro 'member_fn' has not been declared" "" { target *-*-* } 26 }
 // { dg-error "macro 'v' has not been declared" "" { target *-*-* } 27 }
 // { dg-error "cannot convert 'std::meta::token_sequence' to 'int'" "" { target *-*-* } 30 }
 // { dg-error "'variable' is not a macro" "" { target *-*-* } 31 }
 // { dg-error "'S' is not a macro" "" { target *-*-* } 32 }
+// { dg-message "in expansion of macro 'hidden'" "" { target *-*-* } 36 }
 // { dg-error "cannot convert 'const S' to 'const int' in initialization" "" { target *-*-* } 36 }
+// { dg-message "in expansion of macro 'own'" "" { target *-*-* } 37 }
 // { dg-error "cannot convert 'const S' to 'const int' in initialization" "" { target *-*-* } 37 }
 // { dg-error "cannot convert 'S::.S' from type 'void .S::... noexcept .<uninstantiat" "" { target *-*-* } 38 }
 // { dg-error "'const struct S' has no member named 'operator.'" "" { target *-*-* } 39 }

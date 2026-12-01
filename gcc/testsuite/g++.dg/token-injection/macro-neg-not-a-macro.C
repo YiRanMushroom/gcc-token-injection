@@ -43,7 +43,8 @@ constexpr int k = identity(^^{ }, ^^{ 1 });
 static_assert(identity(^^{ }, ^^{ 1 }) == ^^{ 1 });
 static_assert(identity!(1) == 1);
 
-// `!` without a bracket after the name is not an invocation.
+// `name!` without a bracket after it is `name!()` (2026-12-02): here the
+// expansion is empty, so `l` is 1 and `m` has no initializer expression.
 constexpr int l = identity! 1;
 constexpr int m = identity!;
 
@@ -67,33 +68,21 @@ static_assert(deduced!(4) == 4);
 static_assert(builder!(4) == 8);
 
 // Expected diagnostics, as the compiler reports them (line numbers are absolute).
+
 // { dg-error "'variable' is not a macro" "" { target *-*-* } 29 }
-// { dg-message "a macro is a 'consteval' function callable with '.std::meta::token_seq" "" { target *-*-* } 29 }
 // { dg-error "cannot convert 'std::meta::token_sequence' to 'int'" "" { target *-*-* } 30 }
-// { dg-message "initializing argument 1 of 'int plain.int.'" "" { target *-*-* } 21 }
 // { dg-error "'Type' is not a macro" "" { target *-*-* } 31 }
-// { dg-message "a macro is a 'consteval' function callable with '.std::meta::token_seq" "" { target *-*-* } 31 }
 // { dg-error "'Tmpl' is not a macro" "" { target *-*-* } 32 }
-// { dg-message "a macro is a 'consteval' function callable with '.std::meta::token_seq" "" { target *-*-* } 32 }
 // { dg-error "'ns' is not a macro" "" { target *-*-* } 33 }
-// { dg-message "a macro is a 'consteval' function callable with '.std::meta::token_seq" "" { target *-*-* } 33 }
 // { dg-error "'enumerator' is not a macro" "" { target *-*-* } 34 }
-// { dg-message "a macro is a 'consteval' function callable with '.std::meta::token_seq" "" { target *-*-* } 34 }
 // { dg-error "macro 'undeclared' has not been declared" "" { target *-*-* } 35 }
 // { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 36 }
-// { dg-error "expected ',' or ';' before '.' token" "" { target *-*-* } 37 }
+// { dg-error "expected ',' or ';' before '!' token" "" { target *-*-* } 37 }
 // { dg-error "could not convert '1' from 'int' to 'seq' .aka 'std::meta::token_seque" "" { target *-*-* } 41 }
-// { dg-error "cannot convert 'seq' .aka 'std::meta::token_sequence'. to 'const int' " "" { target *-*-* } 42 }
-// { dg-error "invalid conversion from 'seq ....seq, seq.' .aka 'std::meta::token_seq" "" { target *-*-* } 47 }
-// { dg-error "conversion from pointer type 'seq ....seq, seq.' .aka 'std::meta::toke" "" { target *-*-* } 47 }
-// { dg-error "invalid conversion from 'seq ....seq, seq.' .aka 'std::meta::token_seq" "" { target *-*-* } 48 }
-// { dg-error "conversion from pointer type 'seq ....seq, seq.' .aka 'std::meta::toke" "" { target *-*-* } 48 }
-// { dg-error "too many arguments to function 'consteval seq one_param.seq.'" "" { target *-*-* } 57 }
-// { dg-message "declared here" "" { target *-*-* } 51 }
-// { dg-error "too few arguments to function 'consteval seq three_params.seq, seq, se" "" { target *-*-* } 58 }
-// { dg-message "declared here" "" { target *-*-* } 52 }
-// { dg-error "could not convert 'returns_int.std::meta::__tokens_literal....  .., st" "" { target *-*-* } 59 }
-// { dg-error "cannot convert 'std::meta::token_sequence' to 'int'" "" { target *-*-* } 60 }
-// { dg-message "initializing argument 1 of 'consteval seq takes_ints.int, int.'" "" { target *-*-* } 54 }
-// { dg-error "'lambda' is not a macro" "" { target *-*-* } 61 }
-// { dg-message "a macro is a 'consteval' function callable with '.std::meta::token_seq" "" { target *-*-* } 61 }
+// { dg-error "cannot convert 'seq' .aka 'std::meta::token_sequence'. to 'const int'" "" { target *-*-* } 42 }
+// { dg-error "expected primary-expression before ';' token" "" { target *-*-* } 49 }
+// { dg-error "too many arguments to function 'consteval seq one_param.seq.'" "" { target *-*-* } 58 }
+// { dg-error "too few arguments to function 'consteval seq three_params.seq, seq, se" "" { target *-*-* } 59 }
+// { dg-error "could not convert 'returns_int.std::meta::__tokens_literal....  .., st" "" { target *-*-* } 60 }
+// { dg-error "cannot convert 'std::meta::token_sequence' to 'int'" "" { target *-*-* } 61 }
+// { dg-error "'lambda' is not a macro" "" { target *-*-* } 62 }

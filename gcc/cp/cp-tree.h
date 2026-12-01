@@ -2431,6 +2431,8 @@ struct GTY(()) language_function {
   bool returns_null : 1;
   bool returns_abnormally : 1;
   bool infinite_loop: 1;
+  /* The rest of a block was deferred to the instantiation.  */
+  bool block_deferred : 1;
   bool x_in_function_try_handler : 1;
   bool x_in_base_initializer : 1;
 
@@ -9738,6 +9740,7 @@ extern void cp_dependent_operator_copy (tree, tree);
 extern tree cp_operator_macro_instantiate (tree, tree, tree, tree,
 					   tree = NULL_TREE);
 extern int late_parse_depth;
+extern bool cp_defer_hit_p;
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);
 extern const char *token_seq_to_string (tree);

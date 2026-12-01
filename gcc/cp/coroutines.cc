@@ -3809,6 +3809,30 @@ replace_continue (tree *stmt, int *do_subtree, void *d)
     }
 }
 
+/* Lower the co_return statements left inside a statement that was handled
+   as one expression because it contains an await (a statement expression
+   with both a co_await and a co_return).  */
+
+static tree
+co_return_in_expr_walker (tree *stmt, int *do_subtree, void *d)
+{
+  susp_frame_data *awpts = (susp_frame_data *) d;
+  if (TREE_CODE (*stmt) != CO_RETURN_EXPR)
+    return NULL_TREE;
+  tree expr = TREE_OPERAND (*stmt, 0);
+  tree call = TREE_OPERAND (*stmt, 1);
+  location_t loc = EXPR_LOCATION (*stmt);
+  tree ret_list = push_stmt_list ();
+  if (expr && VOID_TYPE_P (TREE_TYPE (expr)))
+    finish_expr_stmt (expr);
+  finish_expr_stmt (call);
+  TREE_USED (awpts->fs_label) = 1;
+  add_stmt (build_stmt (loc, GOTO_EXPR, awpts->fs_label));
+  *stmt = pop_stmt_list (ret_list);
+  *do_subtree = 0;
+  return NULL_TREE;
+}
+
 /* Tree walk callback to analyze, register and pre-process statements that
    contain await expressions.  */
 
@@ -4168,7 +4192,9 @@ await_statement_walker (tree *stmt, int *do_subtree, void *d)
 	}
       /* Process this statement, which contains at least one await expression
 	 to 'promote' temporary values to a coroutine frame slot.  */
-      return maybe_promote_temps (stmt, d);
+      res = maybe_promote_temps (stmt, d);
+      cp_walk_tree (stmt, co_return_in_expr_walker, d, NULL);
+      return res;
     }
   /* Continue recursion, if needed.  */
   return res;

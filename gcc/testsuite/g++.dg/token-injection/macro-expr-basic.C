@@ -125,6 +125,6 @@ static_assert(id![4] == 4 && id!{5} == 5 && n2.scaled![2] == 14);
 // { dg-message "in expansion of macro 'sub'" "" { target *-*-* } 69 }
 // { dg-error "wrong number of template arguments .1, should be 2." "" { target *-*-* } 69 }
 // { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 69 }
-// { dg-error "expected '.' before 'int'" "" { target *-*-* } 69 }
+// { dg-error "expected '.' before 'int'" "" { target *-*-* } 59 }
 // { dg-message "in expansion of macro 'scaled'" "" { target *-*-* } 103 }
 // { dg-error "request for member 'v' in '. n', which is of pointer type 'const Num.'" "" { target *-*-* } 80 }

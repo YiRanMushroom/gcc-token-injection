@@ -13,7 +13,8 @@ Sections: X1 (token reflections, a project extension with its own flag
 `-ftoken-reflections`) first, then M2, M1, M3, M4, M5, M7, M8, the
 follow-up and the rounds 2026-12-01 b and 2026-12-02 of the mainline, then
 the branches merged into the integration tree in merge order (M6, X5,
-M10, X4) and the integration notes, and last X2 (class(metafn), flag
+M10, X4), the integration notes, the mainline round 2026-12-02 b, and
+last X2 (class(metafn), flag
 `-fmetaclass`). The X1 section was written
 on a tree without injection; see "After the integration merge" at its end.
 
@@ -2772,6 +2773,219 @@ injection at instantiation; one mechanism is kept for each:
   annotated member macro), and the statement form in a loop with
   `continue` in injected tokens.
 
+## Round 2026-12-02 b: splicing, rest-of-block deferral, operator form, bracketless calls
+
+User decisions of 2026-12-02 (`recon/milestones-r1.md`, last sections).
+Tests: `splice-*.C`, `defer-block-*.C`, `bracketless-*.C`.
+
+### 1. Splicing replaces the "complete unit" rule
+
+The expansion of every kind of macro (raw-token macro, plain and receiver
+form; token sequence variable `name!`; expression macro, call form and
+operator form) replaces the tokens of the call in the token stream, and
+parsing goes on from where the replaced tokens began, like a C macro.
+An expansion is no longer one expression, statement or declaration:
+`two! * 3` with `two = ^^{ 1 + 1 }` is 4, `return s.plus!() 1;` and
+`s.ty!() x = 3;` work, an expansion may leave a `(` open or close one of
+the surrounding code. Macro authors parenthesize.
+
+**Jump tokens.** Tokens cannot move inside a lexer buffer, so the splice
+is done with a pseudo token type `CPP_SPLICE_JUMP` and two side tables
+(`splice_next`, `splice_prev`: token to token). The first token `c0` of
+the call becomes a jump to a new injected buffer
+
+    [jump back to before c0] [tokens of the expansion] [jump to c1]
+
+where `c1` is the first token after the call; the tokens of the call
+after `c0` are purged. Invariant: `lexer->next_token` never rests on a
+jump or a purged token (`cp_token_settle`, `cp_token_after`,
+`cp_token_settle_back`). Every walker of the token buffer follows jumps:
+consume, peek_nth, previous_token, purge, rollback, set_token_position,
+`cp_lexer_new_from_tokens`, the bracket scans. `cp_lexer_purge_range`
+neutralizes balanced jumps inside the purged range.
+`cp_pristine_tokens (first, last)` gives the tokens as written when both
+ends are in one buffer, and the tokens the parser saw (following jumps)
+when the range starts or ends inside an expansion.
+
+**A splice is permanent**, also inside a tentative parse: the macro is
+evaluated once and the second parse of the same tokens reads the
+expansion. The tentative "firewall" of the earlier rounds is gone.
+
+**Where a call is recognized** (`cp_parser_splice_macro`): at the start
+of a statement, a declaration, a member-declaration, a
+decl-specifier-seq, a type-specifier-seq, a cast-expression, a
+unary-expression, a postfix-expression, and after an operand in the
+binary-expression loop (`1 op!`). Not elsewhere: `void g(int close!());`
+(after a declarator) is not expanded.
+
+**Receiver form.** `expr.name!(...)` is met by the postfix-expression
+loop after `expr` has been parsed. The tokens from the first token of
+`expr` to the end of the call are replaced, `cp_splice_restart_at` is set
+and the postfix-expression returns; `cp_parser_unary_expression` parses a
+cast-expression again from there. The parse cache still applies: a
+receiver that the expansion pastes whole is one `CPP_PREPARSED_EXPR`
+token holding the expression parsed the first time. Consequences:
+`2 * s.v.radd!(1)` with `\(r) + \(a)` is `2 * s.v + 1`; the receiver of a
+second call in a chain is the expansion of the first
+(`a.same!().nrecv!()` sees `a`); a prefix operator is not part of the
+receiver (`-x.m!()`: the receiver is `x`).
+
+**Expression macros.** The call is parsed as before to select the
+declaration (arguments parsed as expressions and kept for the cache);
+then the tokens of the call, receiver included, are replaced and parsing
+resumes at their start.
+
+**Statement, declaration and member positions** restart the statement /
+declaration / member-declaration. The `;` rule of the earlier rounds is
+kept: a `;` right after the call is dropped if the expansion ends with
+`;` (`s.set!(7);`).
+
+**Diagnostics.** "in expansion of macro" notes come from the buffer of
+the last consumed token (`cp_current_injection_buffer`), else from the
+innermost lexer made for an injection; each such lexer saves and restores
+the enclosing "last consumed token". The chain of notes is capped: the
+innermost six, `[ skipping N macro expansions ]`, the outermost.
+
+**Depth limit.** 256 nested expansions (chain of
+`injected_buffer.parent`): "macro expansions nested more than 256 deep
+in the expansion of %qE" (`splice-operator-depth.C`).
+
+### 2. Operator form
+
+`a + b` selecting a `macro_expr` operator: the selection is made on the
+parse before the expansion and stands. The tokens from the first token of
+the left operand (the operator, for a prefix operator) to the last token
+of the right operand are replaced, and:
+
+- binary: the left operand of the current stack entry of
+  `cp_parser_binary_expression` is parsed again with
+  `cp_parser_cast_expression` and the loop continues with the stack as it
+  is; no redesign of the binary-expression parser was needed. The right
+  operand was parsed at the precedence of the operator, so in
+  `w5 - w3 * 4` the operands are `w5` and `w3 * 4`.
+- compound assignment: tail call of `cp_parser_assignment_expression`;
+- unary: tail call of `cp_parser_cast_expression`;
+- subscript and postfix `++`/`--`: as the receiver form.
+
+Whatever the spliced tokens parse into never revisits a decision already
+made. Operators produced by an expansion select operator macros again;
+an operator macro that expands to itself runs into the depth limit.
+Operands pasted whole are single pre-parsed tokens (parse cache), so a
+chain `a + b + c + ...` is linear; see the measurement below.
+
+Not spliced: an operator-form call with type-dependent operands. It has
+no lexical marker, so it stays a `MACRO_EXPR_CALL` expression and is
+parsed as one expression at instantiation, as before.
+
+### 3. Rest-of-block deferral
+
+In a function template (member functions of class templates and lambdas
+included), a macro call whose lookup or selection depends on a template
+parameter (type-dependent receiver; dependent arguments of an expression
+macro) defers the block-level statement it is in and all following
+tokens of the innermost enclosing block up to its `}`.
+
+How: `cp_parser_statement_seq_opt` parses each statement through
+`cp_parser_statement_or_defer`. When the dependent call is met
+(`cp_splice_defer_hit`), diagnostics are buffered and the statement is
+parsed to its end anyway; then the statement is undone (the statements
+added to `cur_stmt_list` are unlinked, the names it bound are popped), the
+pristine tokens from the start of the statement to the `}` are saved in a
+`late_macro_entry` with `block_p`, and one `MACRO_EXPR_CALL` statement
+stands for the region. `cp_macro_expr_instantiate` parses the tokens as
+statements with the ordinary parser, in the scope of the instantiation
+(`cp_late_parse_expression` mode 1: template parameters bound, loop and
+switch context restored).
+
+Rules of a deferred region:
+
+- Code before the statement of the call is parsed and checked at the
+  definition. Nothing in the region is checked at the definition; a
+  template that is never instantiated gets no diagnostics for it.
+- Names in the region are looked up at instantiation (not two-phase).
+  Exception: a raw-token macro found at namespace scope that is declared
+  after the call is an error, "macro %qE was not declared at the point of
+  definition of the template".
+- `typename` and `template` disambiguators are allowed but not needed:
+  the region is parsed as non-dependent code.
+- Locals declared before the call are visible; declarations made by the
+  region are visible to the rest of the region (which is the rest of the
+  block).
+- The "no return statement" check (constexpr error, -Wreturn-type) is
+  made at instantiation: `language_function::block_deferred` switches it
+  off for the template itself.
+- Non-dependent macro calls in the region are expanded again for each
+  instantiation.
+- Nested block: the rest of the innermost block only. A call inside a
+  larger statement (`if (c) return t.plus!() 1;`): from the start of the
+  block-level statement.
+
+Positions that are not in a block of a function template (default member
+initializers, default arguments, variable templates, ...) keep the
+mechanism of the previous round: the call is one `CPP_PREPARSED_EXPR`
+token holding a `MACRO_EXPR_CALL` and its expansion is parsed as one
+expression at instantiation.
+
+### 4. Bracketless calls
+
+`name!`, `expr.name!`, `expr->name!` not followed by `(`, `[` or `{` are
+the call with empty arguments; lookup and selection are those of
+`name!()` / `expr.name!()`. If, with a receiver, no macro is found and
+the class of the object has a static data member `name` whose constant
+value is a `std::meta::token_sequence`, the tokens of that value replace
+`name !` only; the receiver and the `.` stay (`obj.getter!` with
+`static constexpr auto getter = ^^{ get() };` is `obj.get()`).
+
+Lexing decides: `x.name! != y` is a bracketless call followed by `!=`;
+`x.name!= y` and `x.name!=y` have the token `!=` and are the comparison
+`x.name != y`; `x.name! = y` is a bracketless call followed by `=`;
+`x.name![0]` is the bracket form with arguments `0` (write `(x.name!)[0]`
+for a subscript of the expansion). `1.plus!(2)` is not supported: `1.plus`
+is one pp-number.
+
+For a chain, the expansion of the first call is the receiver text of the
+second: `r.await!.unwrap_or_co_return!()` needs `await` to expand to
+`(co_await (\(receiver)))`; without the outer parentheses the receiver of
+the second call would be `(r)` (`bracketless-coroutine.C`).
+
+### 5. coroutines.cc
+
+`co_return` inside a statement expression that also contains a
+`co_await` (`({ auto&& t = (co_await x); if (!t) co_return {}; *t; })`)
+was an ICE in the gimplifier, also in released GCC: such a statement is
+handled as one expression and its inner statements were never walked.
+`co_return_in_expr_walker` lowers them after `maybe_promote_temps`.
+Needed by `bracketless-coroutine.C`.
+
+### 6. Measurements
+
+Operator chain `(v0 + v1 + ... + vn).v` with
+`operator+` -> `V{(\(r)).v + (\(a)).v}` (`/opt/p3294/scratch/r5/genop.py N`,
+`-fsyntax-only`, -O0 compiler), user time / peak memory, two runs:
+
+    n=0     2.0 - 2.1 s   105.9 MB   (header and declarations only)
+    n=8     1.8 - 2.2 s   106.0 MB
+    n=32    2.1 - 2.3 s   106.4 MB
+    n=64    2.2 - 2.3 s   107.1 MB
+    n=128   2.1 - 2.5 s   109.8 MB
+
+Time is flat (the parse cache makes each left operand one pre-parsed
+token). Memory has a small quadratic term: the implementation is handed
+the token text of the left operand, which is the expansion so far and
+grows with n (about 17 KB per operator up to n=32, 42 KB at n=128).
+
+Receiver chain of the round 2026-12-01 b (`xs.stream!{}` + n times
+`.map!{ v => v + 1 }` + `.collect<std::vector>!{}`), same compiler:
+
+    n=0     3.9 s   155 MB
+    n=8     5.3 s   179 MB
+    n=32   11.0 s   256 MB
+    n=64   19.7 s   366 MB
+
+Still linear (before the round: 179 / 254 / 358 MB; the machine was
+loaded during the run, times of the earlier table were the quietest of
+three).
+
 ## X2: `class(metafn) Name { ... }` (project extension)
 
 Branch `x2-metaclass` on the integration tip `222ff182686`. Plan §3.4,
@@ -2933,3 +3147,27 @@ are ill-formed before X2 is involved; errors in returned tokens are
 expected in the literal with the note at the class; `declaration_of`
 keeps prototype types; two test bugs fixed: a non-`constexpr` getter and
 a non-`constexpr` variable used in `static_assert`).
+
+### After the merge of the mainline round 2026-12-02 b
+
+Merged without code conflicts. X2 walks tokens only with
+`cp_lexer_peek_nth_token`, which follows the splice jumps, and parses the
+prototypes and the real class with the ordinary class-specifier, so
+splicing needed nothing in X2. Checked by `metaclass/integration-macros.C`:
+
+- Spliced macro calls in the written body (also in type position,
+  `int_ty!() a;`) and in the returned tokens. With
+  `member_specification_tokens_of`, the real class gets the body as
+  written (X1's pristine tokens), so the same calls are expanded again
+  there.
+- In a class template the written body is re-parsed per specialization as
+  non-dependent code, so its macro calls are not deferred; a member
+  function template whose body has a type-dependent receiver call defers
+  the rest of its block (rest-of-block deferral), in the prototype and in
+  the real class, for non-template and template `class(metafn)` classes.
+- "Macro declared after the template": copied tokens keep their source
+  locations, so a raw-token macro declared after the `class(metafn)`
+  definition and used in a deferred region of the real class's member
+  template is rejected at its instantiation, as in an ordinary template.
+  The prototype's member templates are never instantiated, so the error
+  appears once.
