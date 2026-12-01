@@ -1,8 +1,9 @@
-// Project design (user decision 2026-12-01): `obj.name!(...)` looks at the object's class first
+// Project design (user decisions 2026-12-01 and 2026-12-02): `obj.name!(...)` looks at the member macros of the object's class first
 //
-//   (a) the class of obj (or a base) has a member `name`: the member path.
-//       An annotated member function is an expression macro (M8); anything
-//       else selected is an error; nothing else is tried.
+//   (a) the class of obj (or a base) has member macros `name` (annotated
+//       member functions, or a static consteval raw-token macro function):
+//       those are used and nothing else is tried.  Members that are not
+//       macros are ignored as if absent.
 //   (b) otherwise a raw-token macro `name` found by unqualified lookup (M7);
 //   (c) otherwise the free annotated functions, as name(obj, args...) (M8).
 //
@@ -46,7 +47,7 @@ static_assert(i.debug!() == 100 and pw.debug!() == 100);
 // the raw-token macro (which takes any tokens) is not tried.
 constexpr int e1 = w.debug!(1, 2);
 constexpr int e2 = w.debug!(int + );
-// (a): a member that is not an expression macro.
+// Members that are not macros are ignored; a raw-token member macro is (a).
 struct Plain {
   int debug;
   int size() const;
@@ -54,10 +55,10 @@ struct Plain {
 };
 consteval auto size(seq, seq) -> seq { return ^^{ 3 }; }
 constexpr Plain p{};
-constexpr int e3 = p.debug!();                  // a data member
-constexpr int e4 = p.size!();                   // an unannotated member function
-constexpr int e5 = p.raw!();                    // also for a member that is a raw-token macro function
-static_assert(Plain::raw!() == 7);              // which is still a macro under its qualified name (M4)
+static_assert(p.debug!() == 100);               // a data member: ignored, (b)
+static_assert(p.size!() == 3);                  // an unannotated member function: ignored, (b)
+static_assert(p.raw!() == 7);                   // a raw-token member macro: (a)
+static_assert(Plain::raw!() == 7);              // and a macro under its qualified name (M4)
 static_assert(n.size!() == 3);
 
 // (c) unchanged: no member, no raw-token macro.
@@ -84,9 +85,8 @@ constexpr int statements() {
 }
 static_assert(statements() == 908);
 
-// In a template the receiver's type may not be known: then a visible
-// raw-token macro is taken at once (KNOWN_ISSUES.md), and without one the
-// decision between (a) and (c) is made at instantiation.
+// In a template the receiver's type may not be known: then everything
+// is decided at instantiation, as for a hand-written call.
 template <class T>
 constexpr int in_template(const T& t) { return t.times_ten!(); }
 struct OwnTimes {
@@ -97,14 +97,12 @@ static_assert(in_template(n) == 10);            // (c)
 static_assert(in_template(OwnTimes{4}) == 5);   // (a)
 template <class T>
 constexpr int raw_in_template(const T& t) { return t.debug!(); }
-static_assert(raw_in_template(w) == 100);       // dependent receiver: (b) although T has a member `debug`
+static_assert(raw_in_template(w) == 2);         // (a)
+static_assert(raw_in_template(n) == 100);       // (b)
 template <class T>
 constexpr int known_in_template(const T&) { return w.debug!(); }
 static_assert(known_in_template(0) == 2);       // not dependent: (a)
 
-// { dg-error "no matching function for call to 'WithMember::debug.int, int. const'" "" { target *-*-* } 47 }
-// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 48 }
-// { dg-error "expected '.' to end the arguments of expression macro 'debug'" "" { target *-*-* } 48 }
-// { dg-error "member 'Plain::debug' is not a macro" "" { target *-*-* } 57 }
-// { dg-error "'size!' selects 'int Plain::size.. const', which is not an expression" "" { target *-*-* } 58 }
-// { dg-error "member 'static consteval seq Plain::raw.seq, seq.' is a raw-token macr" "" { target *-*-* } 59 }
+// { dg-error "no matching function for call to 'WithMember::debug.int, int. const'" "" { target *-*-* } 48 }
+// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 49 }
+// { dg-error "expected '.' to end the arguments of expression macro 'debug'" "" { target *-*-* } 49 }

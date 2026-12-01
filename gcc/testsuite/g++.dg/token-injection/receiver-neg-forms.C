@@ -22,8 +22,8 @@ int variable;
 // The name is not found by ordinary lookup.
 constexpr int a = s.undeclared!();
 constexpr int b = s.hidden!();                  // in namespace lib, not visible
-constexpr int c = s.own!();                     // a member of S comes first, and this one is a raw-token macro function, not an expression macro
-constexpr int d = s.member_fn!();
+constexpr int c = s.own!();                     // a raw-token member macro: expands to `s`, which is the error
+constexpr int d = s.member_fn!();               // members that are not macros are ignored
 constexpr int e = s.v!();
 
 // The name is found but is not a macro.
@@ -32,7 +32,7 @@ constexpr int g = s.variable!();
 constexpr int h = s.S!();
 
 // After the dot: a name, possibly qualified (receiver-qualified.C); a class
-// qualifier keeps member semantics.
+// qualifier means the member macros of that class only.
 constexpr int i = s.lib::hidden!();             // accepted since 2026-12-01; the error is in what it expands to
 constexpr int j = s.S::own!();
 constexpr int k = s.~S!();
@@ -63,14 +63,14 @@ constexpr bool r = s.get_v!=(1);                // `s.get_v != (1)`: no member g
 
 // { dg-error "macro 'undeclared' has not been declared" "" { target *-*-* } 23 }
 // { dg-error "macro 'hidden' has not been declared" "" { target *-*-* } 24 }
-// { dg-error "member 'static consteval seq S::own.seq, seq.' is a raw-token macro: i" "" { target *-*-* } 25 }
-// { dg-error "'member_fn!' selects 'int S::member_fn.. const', which is not an expre" "" { target *-*-* } 26 }
-// { dg-error "member 'S::v' is not a macro" "" { target *-*-* } 27 }
+// { dg-error "cannot convert 'const S' to 'const int' in initialization" "" { target *-*-* } 25 }
+// { dg-error "macro 'member_fn' has not been declared" "" { target *-*-* } 26 }
+// { dg-error "macro 'v' has not been declared" "" { target *-*-* } 27 }
 // { dg-error "cannot convert 'std::meta::token_sequence' to 'int'" "" { target *-*-* } 30 }
 // { dg-error "'variable' is not a macro" "" { target *-*-* } 31 }
-// { dg-error "member 'S::S' is not a macro" "" { target *-*-* } 32 }
+// { dg-error "'S' is not a macro" "" { target *-*-* } 32 }
 // { dg-error "cannot convert 'const S' to 'const int' in initialization" "" { target *-*-* } 36 }
-// { dg-error "no matching function for call to 'S::own.. const'" "" { target *-*-* } 37 }
+// { dg-error "cannot convert 'const S' to 'const int' in initialization" "" { target *-*-* } 37 }
 // { dg-error "cannot convert 'S::.S' from type 'void .S::... noexcept .<uninstantiat" "" { target *-*-* } 38 }
 // { dg-error "'const struct S' has no member named 'operator.'" "" { target *-*-* } 39 }
 // { dg-error "'no_such_object' was not declared in this scope" "" { target *-*-* } 44 }

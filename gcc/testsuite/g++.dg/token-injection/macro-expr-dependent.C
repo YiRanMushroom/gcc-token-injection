@@ -81,30 +81,27 @@ int never_instantiated() {
   return l.no_such!("x");
 }
 
-// At instantiation the selected member is not annotated: an error, because
-// the template was parsed as a macro_expr call (its arguments are
-// expressions, and it cannot become a raw-token invocation afterwards).
+// At instantiation the member `debug` is not a macro, so it is ignored,
+// and no macro `debug` is in scope: an error.
 struct Plain { int total = 0; void debug(std::string_view) {} };
 template <class T>
 constexpr int use2(T t) { t.debug!("hi"); return t.total; }
 constexpr int plain = use2(Plain{});
 
-// `t.name!(...)` with a type-dependent `t`: macro_expr call or M7 receiver macro?
-// M7 says a receiver macro is found by ordinary lookup and expanded at the
-// template definition even for a dependent receiver; M8 says a dependent
-// macro_expr call waits for instantiation.  At the definition the compiler
-// cannot know whether T has an annotated member `name`.  Decided: if
-// ordinary unqualified lookup finds a raw-token macro `name`, it is an M7
-// invocation, expanded now; otherwise it is kept as a dependent macro_expr
-// call.  So a visible raw-token macro hides members of the same name:
+// `t.name!(...)` with a type-dependent `t` (user decision 2026-12-02):
+// nothing is decided at the definition.  At instantiation the member
+// macros of T come first, then the raw-token macro in scope.
 consteval auto debug2(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).total + 1000) }; }
 struct HasDebug2 {
   int total = 0;
+  constexpr int add(int n) { return total += n; }
   [[=std::meta::macro_expr(^^one_impl)]] decltype(auto) debug2();
 };
 template <class T>
 constexpr int which(T t) { return t.debug2!(); }
-static_assert(which(HasDebug2{}) == 1000);      // the raw-token macro, not the member
+struct NoDebug2 { int total = 5; };
+static_assert(which(HasDebug2{}) == 1);         // the member macro
+static_assert(which(NoDebug2{}) == 1005);       // the raw-token macro
 
 // Template parameter names in the tokens are bound at instantiation.
 template <class T, int N> constexpr char a1() { return tag!(T{} + N); }
@@ -150,7 +147,7 @@ template <class... Ts> constexpr int a4(Ts... ts) { return cnt!(ts...); }
 constexpr int packed = a4(1, 2, 3);
 
 // { dg-error "macro 'no_such' has not been declared" "" { target *-*-* } 81 }
-// { dg-error "'debug!' selects 'void Plain::debug.std::string_view.', which is not a" "" { target *-*-* } 89 }
-// { dg-error "'constexpr int use2.T. .with T = Plain.' called in a constant expressi" "" { target *-*-* } 90 }
-// { dg-message "in expansion of macro 'cnt'" "" { target *-*-* } 149 }
-// { dg-error "'ts' was not declared in this scope; did you mean 'tm'." "" { target *-*-* } 149 }
+// { dg-error "macro 'debug' has not been declared" "" { target *-*-* } 88 }
+// { dg-error "'constexpr int use2.T. .with T = Plain.' called in a constant expressi" "" { target *-*-* } 89 }
+// { dg-message "in expansion of macro 'cnt'" "" { target *-*-* } 146 }
+// { dg-error "'ts' was not declared in this scope; did you mean 'tm'." "" { target *-*-* } 146 }
