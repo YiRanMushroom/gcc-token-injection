@@ -9644,7 +9644,8 @@ extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_dependent_operator_site_p (tree);
 extern void cp_dependent_operator_copy (tree, tree);
-extern tree cp_operator_macro_instantiate (tree, tree, tree);
+extern tree cp_operator_macro_instantiate (tree, tree, tree, tree,
+					   tree = NULL_TREE);
 extern int late_parse_depth;
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);

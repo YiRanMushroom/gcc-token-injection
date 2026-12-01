@@ -5039,6 +5039,50 @@ injection_template_args_then_scope_p (vec<cp_token, va_gc> *src, unsigned i)
   return false;
 }
 
+/* Parse cache.  An operand of a macro call that the parser has parsed
+   before the macro was evaluated: its tokens and the expression.  */
+
+struct GTY(()) macro_parsed_piece {
+  vec<cp_token, va_gc> *toks;
+  tree expr;
+};
+
+/* The parsed operands of the macro call whose expansion is materialized
+   next.  */
+static GTY(()) vec<macro_parsed_piece, va_gc> *macro_parsed_pieces;
+
+/* What has to be the same where a cached expression is used as where it
+   was parsed, besides the function.  */
+
+static int
+cp_parse_context_key (void)
+{
+  return (cp_unevaluated_operand != 0) + 2 * (processing_template_decl != 0);
+}
+
+/* Add the tokens TOKS, parsed as EXPR, to PIECES if the expression can
+   stand for the tokens.  */
+
+static void
+cp_macro_note_parsed (vec<macro_parsed_piece, va_gc> **pieces,
+		      vec<cp_token, va_gc> *toks, tree expr)
+{
+  /* One token is as cheap to parse again, and may be meant as a name.  */
+  if (vec_safe_length (toks) < 2
+      || !expr
+      || error_operand_p (expr)
+      || identifier_p (expr)
+      || TREE_CODE (expr) == OFFSET_REF
+      || TREE_CODE (expr) == SCOPE_REF
+      || TREE_CODE (expr) == EXPR_PACK_EXPANSION
+      || BRACE_ENCLOSED_INITIALIZER_P (expr)
+      || is_overloaded_fn (expr)
+      || type_unknown_p (expr))
+    return;
+  macro_parsed_piece p = { toks, expr };
+  vec_safe_push (*pieces, p);
+}
+
 /* Return a fresh copy of the tokens of the TOKEN_SEQ SEQ for an injection
    queued at SITE, as a range that a lexer can be made from.  CLASS_SCOPE_P
    is true if the tokens will be parsed as members of current_class_type.
@@ -5071,8 +5115,65 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
   unsigned n = vec_safe_length (src);
   vec<cp_token, va_gc> *buf = NULL;
   vec_alloc (buf, n + 9);
+
+  /* Parse cache: the first place where the tokens of an operand of the
+     macro call, which has been parsed already, appear whole and in order
+     becomes one token that stands for the parsed expression.  */
+  vec<macro_parsed_piece, va_gc> *pieces = macro_parsed_pieces;
+  macro_parsed_pieces = NULL;
+  struct run { unsigned first, last; tree marker; };
+  auto_vec<run, 4> runs;
+  auto_vec<unsigned> pos;
+  if (pieces)
+    {
+      pos.reserve (n + 1);
+      for (macro_parsed_piece &p : *pieces)
+	{
+	  unsigned len = p.toks->length ();
+	  for (unsigned i = 0; i + len <= n; ++i)
+	    {
+	      if ((*src)[i].location != (*p.toks)[0].location)
+		continue;
+	      unsigned k = 0;
+	      for (; k < len; ++k)
+		if ((*src)[i + k].location != (*p.toks)[k].location
+		    || (*src)[i + k].type != (*p.toks)[k].type
+		    || (*src)[i + k].u.value != (*p.toks)[k].u.value)
+		  break;
+	      if (k < len)
+		continue;
+	      /* Not where the tokens are not an expression of their own.  */
+	      cpp_ttype prev = i > 0 ? (*src)[i - 1].type : CPP_EOF;
+	      cpp_ttype next = i + len < n ? (*src)[i + len].type : CPP_EOF;
+	      if (prev == CPP_DOT || prev == CPP_DEREF || prev == CPP_SCOPE
+		  || prev == CPP_REFLECT_OP || next == CPP_SCOPE
+		  || (prev == CPP_OPEN_PAREN && next == CPP_CLOSE_PAREN
+		      && i > 1 && (*src)[i - 2].type == CPP_KEYWORD
+		      && (*src)[i - 2].keyword == RID_DECLTYPE))
+		break;
+	      bool overlap = false;
+	      for (run &r : runs)
+		if (i < r.last && r.first < i + len)
+		  overlap = true;
+	      if (overlap)
+		break;
+	      tree m = make_tree_vec (4);
+	      TREE_VEC_ELT (m, 0)
+		= REFLECT_EXPR_HANDLE (build_token_seq_reflection (site,
+								   p.toks));
+	      TREE_VEC_ELT (m, 1) = p.expr;
+	      TREE_VEC_ELT (m, 2) = current_function_decl;
+	      TREE_VEC_ELT (m, 3) = size_int (cp_parse_context_key ());
+	      runs.safe_push ({ i, i + len, m });
+	      break;
+	    }
+	}
+    }
+
   for (unsigned i = 0; i < n; ++i)
     {
+      if (pieces)
+	pos.quick_push (buf->length ());
       const cp_token &tok = (*src)[i];
       /* A placeholder for an interpolator does not survive the evaluation
 	 of its literal.  (The backslash of a nested literal's interpolator
@@ -5184,6 +5285,8 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
       vec_safe_push (buf, punct);
     }
 
+  if (pieces)
+    pos.quick_push (buf->length ());
   if (extra && (buf->is_empty () || buf->last ().type != CPP_SEMICOLON))
     vec_safe_push (buf, *extra);
   if (buf->is_empty ())
@@ -5196,10 +5299,22 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
   eof.location = buf->last ().location;
   vec_safe_push (buf, eof);
 
+  vec<cp_token, va_gc> *pristine
+    = flag_proc_macro ? vec_safe_copy (buf) : NULL;
+  for (run &r : runs)
+    {
+      cp_token &t = (*buf)[pos[r.first]];
+      t.type = CPP_PREPARSED_EXPR;
+      t.keyword = RID_MAX;
+      t.tree_check_p = false;
+      t.u.value = r.marker;
+      for (unsigned k = pos[r.first] + 1; k < pos[r.last]; ++k)
+	(*buf)[k].purged_p = true;
+    }
   injected_buffer b
     = { buf, site,
 	injection_frames.is_empty () ? -1 : injection_frames.last ().buffer,
-	macro, flag_proc_macro ? vec_safe_copy (buf) : NULL };
+	macro, pristine };
   vec_safe_push (injected_buffers, b);
   return cp_token_cache_new (buf->address (),
 			     buf->address () + buf->length () - 1);
@@ -5408,10 +5523,13 @@ static vec<macro_context> macro_contexts;
 
 /* M8: T is a name.  If name ! bracket or name < ... > ! bracket starts
    there, return the '!', otherwise NULL.  The template argument list is
-   found by counting brackets.  */
+   found by counting brackets.  If UNQUALIFIED_P, the name is not
+   qualified and does not follow '.' or '->': then, as in a < b > (c), the
+   '<' does not start a template argument list if the name is that of a
+   variable, a parameter, a data member or an enumerator.  */
 
 static cp_token *
-cp_macro_name_bang (cp_token *t)
+cp_macro_name_bang (cp_token *t, bool unqualified_p = false)
 {
   auto next = [] (cp_token *t)
     {
@@ -5430,6 +5548,14 @@ cp_macro_name_bang (cp_token *t)
       b = next (t);
       if (b->type == CPP_LESS)
 	{
+	  if (unqualified_p)
+	    {
+	      tree d = lookup_name (t->u.value);
+	      if (d && (VAR_P (d) || TREE_CODE (d) == PARM_DECL
+			|| TREE_CODE (d) == FIELD_DECL
+			|| TREE_CODE (d) == CONST_DECL))
+		return NULL;
+	    }
 	  int angle = 0, depth = 0;
 	  for (;; b = next (b))
 	    {
@@ -5554,7 +5680,7 @@ cp_macro_call_scope (void)
    tentative parse.  */
 
 static unsigned
-cp_parser_macro_call_p (cp_parser *parser)
+cp_parser_macro_call_p (cp_parser *parser, bool check_template_p = false)
 {
   if (!flag_proc_macro)
     return 0;
@@ -5573,7 +5699,7 @@ cp_parser_macro_call_p (cp_parser *parser)
 	  t = cp_lexer_peek_nth_token (parser->lexer, n);
 	  continue;
 	}
-      cp_token *bang = cp_macro_name_bang (t);
+      cp_token *bang = cp_macro_name_bang (t, n == 1 && check_template_p);
       if (!bang)
 	return 0;
       for (; t != bang; ++t)
@@ -5638,7 +5764,14 @@ cp_parser_macro_args (cp_parser *parser, vec<cp_token, va_gc> **toks,
 	    return ok;
 	}
       if (toks)
-	vec_safe_push (*toks, *t);
+	{
+	  if (t->type == CPP_PREPARSED_EXPR
+	      && TREE_CODE (t->u.value) == TREE_VEC)
+	    vec_safe_splice (*toks,
+			     TOKEN_SEQ_TOKENS (TREE_VEC_ELT (t->u.value, 0)));
+	  else
+	    vec_safe_push (*toks, *t);
+	}
     }
 }
 
@@ -5883,6 +6016,20 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
 				 /*want_type=*/false, tf_warning_or_error);
 	  if (mem == error_mark_node)
 	    return error_mark_node;
+	  if (mem && BASELINK_P (mem)
+	      && cp_macro_name_kind (mem) == MNK_RAW
+	      && TREE_CODE (get_first_fn (mem)) == FUNCTION_DECL
+	      && DECL_STATIC_FUNCTION_P (get_first_fn (mem))
+	      && DECL_IMMEDIATE_FUNCTION_P (get_first_fn (mem)))
+	    {
+	      /* A raw-token macro that is a member has no receiver form.  */
+	      auto_diagnostic_group d;
+	      error_at (loc, "member %qD is a raw-token macro: it cannot be "
+			"called with a receiver", get_first_fn (mem));
+	      inform (loc, "call it as %<%T::%E!(...)%>",
+		      TYPE_MAIN_VARIANT (type), name);
+	      return error_mark_node;
+	    }
 	  if (mem && BASELINK_P (mem))
 	    fns = mem;
 	  else if (mem)
@@ -6103,6 +6250,14 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 {
   late_macro_entry e = (*late_macro_table)[tree_to_uhwi (TREE_OPERAND (t, 0))];
   location_t loc = EXPR_LOCATION (t);
+  vec<macro_parsed_piece, va_gc> *pieces = NULL;
+  cp_macro_note_parsed (&pieces, e.receiver, object);
+  /* Not if a pack expansion changed the number of arguments.  */
+  if ((unsigned) TREE_VEC_LENGTH (e.arg_toks) == vec_safe_length (*argv))
+    for (int i = 0; i < TREE_VEC_LENGTH (e.arg_toks); ++i)
+      cp_macro_note_parsed (&pieces,
+			    TOKEN_SEQ_TOKENS (TREE_VEC_ELT (e.arg_toks, i)),
+			    (**argv)[i]);
   tree etargs = e.targs;
   if (etargs)
     etargs = tsubst_template_args (etargs, targs, tf_warning_or_error,
@@ -6117,6 +6272,7 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 				e.arrow);
   if (!seq)
     return error_mark_node;
+  macro_parsed_pieces = pieces;
   return cp_late_parse_expression (seq, loc, e.name, e.parms, targs);
 }
 
@@ -6190,6 +6346,9 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
   unsigned bang_n = cp_parser_macro_call_p (parser);
   cp_token *bang = cp_lexer_peek_nth_token (parser->lexer, bang_n);
   location_t start_loc = cp_lexer_peek_token (parser->lexer)->location;
+  vec<macro_parsed_piece, va_gc> *pieces = NULL;
+  macro_parsed_pieces = NULL;
+  cp_macro_note_parsed (&pieces, receiver, object);
 
   /* The name, by ordinary lookup.  */
   cp_parser_global_scope_opt (parser, /*current_scope_valid_p=*/false);
@@ -6279,25 +6438,32 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
   bool ok = true;
   if (expr_macro_p)
     {
-      /* M8: the arguments are expressions.  They are parsed here only to
+      /* M8: the arguments are expressions.  They are parsed here to
 	 select the declaration; the macro gets the tokens as written.
-	 Outside of a template that parse is an unevaluated context.  In a
-	 template it is not: if the call is type-dependent, a lambda has to
-	 capture now what the arguments name.  */
+	 Parse cache: where the expansion has the tokens of an argument
+	 whole, the argument parsed here is used, so this is an ordinary,
+	 evaluated parse.  An argument that the expansion does not use
+	 this way has been parsed for nothing; what that parse did
+	 (lambdas, instantiations, captures) stays.  */
       cp_token *open = cp_lexer_consume_token (parser->lexer);
       cpp_ttype closer = (open->type == CPP_OPEN_PAREN ? CPP_CLOSE_PAREN
 			  : open->type == CPP_OPEN_SQUARE ? CPP_CLOSE_SQUARE
 			  : CPP_CLOSE_BRACE);
       cp_token *first = cp_lexer_peek_token (parser->lexer);
       releasing_vec argv;
+      auto_vec<tree, 8> arg_toks;
       {
-	int uneval = !processing_template_decl;
-	cp_unevaluated_operand += uneval;
-	c_inhibit_evaluation_warnings += uneval;
 	if (cp_lexer_next_token_is_not (parser->lexer, closer))
 	  while (true)
 	    {
+	      cp_token *a0 = cp_lexer_peek_token (parser->lexer);
 	      tree e = cp_parser_initializer_clause (parser, NULL);
+	      cp_token *a1 = cp_lexer_peek_token (parser->lexer);
+	      vec<cp_token, va_gc> *at = cp_pristine_tokens (a0, a1);
+	      cp_macro_note_parsed (&pieces, at, e);
+	      arg_toks.safe_push (REFLECT_EXPR_HANDLE
+				    (build_token_seq_reflection (name_loc,
+								 at)));
 	      if (cp_lexer_next_token_is (parser->lexer, CPP_ELLIPSIS))
 		{
 		  cp_lexer_consume_token (parser->lexer);
@@ -6308,8 +6474,6 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 		break;
 	      cp_lexer_consume_token (parser->lexer);
 	    }
-	cp_unevaluated_operand -= uneval;
-	c_inhibit_evaluation_warnings -= uneval;
       }
       cp_token *close = cp_lexer_peek_token (parser->lexer);
       if (close->type != closer)
@@ -6353,9 +6517,12 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 			"where a declaration is expected", *name);
 	      return NULL_TREE;
 	    }
+	  tree at = make_tree_vec (arg_toks.length ());
+	  for (unsigned i = 0; i < arg_toks.length (); ++i)
+	    TREE_VEC_ELT (at, i) = arg_toks[i];
 	  late_macro_entry e
 	    = { *name, fns == error_mark_node ? NULL_TREE : fns, receiver,
-		toks, current_template_parms, targs, qualified_p, arrow };
+		toks, at, current_template_parms, targs, qualified_p, arrow };
 	  vec_safe_push (late_macro_table, e);
 	  tree v = make_tree_vec (vec_safe_length (argv));
 	  for (unsigned i = 0; i < vec_safe_length (argv); ++i)
@@ -6380,8 +6547,11 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 
   /* Evaluate name (receiver, args).  The arguments are constants, so
      this is done now also in a template.  */
-  return cp_macro_evaluate (decl, *name, *site, name_loc, receiver, toks,
-			    arrow);
+  tree seq = cp_macro_evaluate (decl, *name, *site, name_loc, receiver, toks,
+				arrow);
+  if (seq)
+    macro_parsed_pieces = pieces;
+  return seq;
 }
 
 /* M8, operator form: an operator expression at LOC selected FN, an
@@ -6392,26 +6562,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
    replaces the operator expression.  */
 
 static tree subscript_macro_fn;
-
-/* The args of the operator form: the operands' tokens joined by a
-   comma.  */
-
-static vec<cp_token, va_gc> *
-cp_operator_macro_tokens (location_t loc, cp_token *first1, cp_token *last1,
-			  cp_token *first2, cp_token *last2)
-{
-  vec<cp_token, va_gc> *toks = cp_pristine_tokens (first1, last1);
-  if (first2)
-    {
-      cp_token comma = {};
-      comma.type = CPP_COMMA;
-      comma.keyword = RID_MAX;
-      comma.location = loc;
-      vec_safe_push (toks, comma);
-      vec_safe_splice (toks, cp_pristine_tokens (first2, last2));
-    }
-  return toks;
-}
+static tree subscript_macro_index;
 
 /* M8: where the operands of the type-dependent operator expressions of
    templates are in the token buffers, for the operator form at
@@ -6465,36 +6616,48 @@ cp_dependent_operator_copy (tree t, tree r)
    expression macro FN: expand it.  */
 
 tree
-cp_operator_macro_instantiate (tree t, tree fn, tree targs)
+cp_operator_macro_instantiate (tree t, tree fn, tree targs, tree op1,
+			       tree op2)
 {
   late_operator_site s = *late_operator_sites->get (t);
   location_t loc = EXPR_LOCATION (t);
+  vec<cp_token, va_gc> *recv = cp_pristine_tokens (s.first1, s.last1);
   vec<cp_token, va_gc> *toks
-    = cp_operator_macro_tokens (loc, s.first1, s.last1, s.first2, s.last2);
+    = s.first2 ? cp_pristine_tokens (s.first2, s.last2) : NULL;
   tree name = DECL_NAME (fn);
   tree impl = macro_expr_impl (fn);
   if (impl == error_mark_node)
     return error_mark_node;
-  tree seq = cp_macro_evaluate (impl, name, loc, loc, NULL, toks, false);
+  tree seq = cp_macro_evaluate (impl, name, loc, loc, recv, toks, false);
   if (!seq)
     return error_mark_node;
+  macro_parsed_pieces = NULL;
+  cp_macro_note_parsed (&macro_parsed_pieces, recv, op1);
+  cp_macro_note_parsed (&macro_parsed_pieces, toks, op2);
   return cp_late_parse_expression (seq, loc, name, s.parms, targs);
 }
 
 static cp_expr
 cp_parser_operator_macro (cp_parser *parser, tree fn, location_t loc,
-			  cp_token *first1, cp_token *last1,
-			  cp_token *first2 = NULL, cp_token *last2 = NULL)
+			  cp_token *first1, cp_token *last1, tree op1,
+			  cp_token *first2 = NULL, cp_token *last2 = NULL,
+			  tree op2 = NULL_TREE)
 {
+  /* Like a.f!(b): the left (or only) operand is the receiver, the right
+     operand the argument.  */
+  vec<cp_token, va_gc> *recv = cp_pristine_tokens (first1, last1);
   vec<cp_token, va_gc> *toks
-    = cp_operator_macro_tokens (loc, first1, last1, first2, last2);
+    = first2 ? cp_pristine_tokens (first2, last2) : NULL;
   tree name = DECL_NAME (fn);
   tree impl = macro_expr_impl (fn);
   if (impl == error_mark_node)
     return error_mark_node;
-  tree seq = cp_macro_evaluate (impl, name, loc, loc, NULL, toks, false);
+  tree seq = cp_macro_evaluate (impl, name, loc, loc, recv, toks, false);
   if (!seq)
     return error_mark_node;
+  macro_parsed_pieces = NULL;
+  cp_macro_note_parsed (&macro_parsed_pieces, recv, op1);
+  cp_macro_note_parsed (&macro_parsed_pieces, toks, op2);
   cp_token_cache *cache = cp_materialize_injection (seq, loc, false, name);
   if (!cache)
     {
@@ -6521,11 +6684,14 @@ static void cp_parser_expand_in_place (cp_parser *, tree, location_t, tree,
 static void
 cp_parser_macro_call_in_place (cp_parser *parser, int kind,
 			       vec<cp_token, va_gc> *receiver = NULL,
-			       bool arrow = false)
+			       bool arrow = false,
+			       tree parsed_receiver = NULL_TREE)
 {
   location_t site;
   tree name;
   tree seq = cp_parser_macro_call (parser, receiver, arrow, &site, &name);
+  if (seq)
+    cp_macro_note_parsed (&macro_parsed_pieces, receiver, parsed_receiver);
   cp_parser_expand_in_place (parser, seq, site, name, kind);
 }
 
@@ -6900,7 +7066,7 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
       cp_lexer_consume_token (parser->lexer);
       cp_parser_macro_call_in_place (parser, kind,
 				     cp_pristine_tokens (start, dot),
-				     dot->type == CPP_DEREF);
+				     dot->type == CPP_DEREF, object);
       return true;
     }
 }
@@ -8743,6 +8909,28 @@ cp_parser_primary_expression (cp_parser *parser,
     case CPP_UTF8CHAR:
     case CPP_NUMBER:
     case CPP_PREPARSED_EXPR:
+      if (token->type == CPP_PREPARSED_EXPR
+	  && TREE_CODE (token->u.value) == TREE_VEC)
+	{
+	  /* Parse cache: an operand of a macro call that was parsed
+	     before the macro was evaluated.  The expression is used where
+	     it means the same; in another function (a lambda in the
+	     expansion) or kind of context the tokens are parsed again.  */
+	  cp_lexer_consume_token (parser->lexer);
+	  tree c = token->u.value;
+	  if (TREE_VEC_ELT (c, 2) == current_function_decl
+	      && (tree_to_shwi (TREE_VEC_ELT (c, 3))
+		  == cp_parse_context_key ()))
+	    return cp_expr (TREE_VEC_ELT (c, 1), token->location);
+	  cp_token_cache *cache
+	    = cp_materialize_injection (TREE_VEC_ELT (c, 0), token->location,
+					false);
+	  cp_parser_push_lexer_for_tokens (parser, cache);
+	  cp_expr e = cp_parser_expression (parser);
+	  cp_parser_require_end_of_injection (parser);
+	  cp_parser_pop_lexer (parser);
+	  return e;
+	}
       if (TREE_CODE (token->u.value) == USERDEF_LITERAL)
 	return cp_parser_userdef_numeric_literal (parser);
       token = cp_lexer_consume_token (parser->lexer);
@@ -10585,7 +10773,7 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
   if (seq_var)
     keyword = RID_AT_FINALLY;
   /* M4: a macro call name!(...) is a primary-expression.  */
-  else if (flag_proc_macro && cp_parser_macro_call_p (parser))
+  else if (flag_proc_macro && cp_parser_macro_call_p (parser, true))
     keyword = RID_AT_END;
   switch (keyword)
     {
@@ -11148,6 +11336,8 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	      return error_mark_node;
 	    }
 	  {
+	    tree op1 = postfix_expression;
+	    subscript_macro_fn = NULL_TREE;
 	    postfix_expression
 	      = cp_parser_postfix_open_square_expression (parser,
 							  postfix_expression,
@@ -11159,8 +11349,9 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 		 brackets.  */
 	      postfix_expression
 		= cp_parser_operator_macro
-		    (parser, macro_fn, token->location, recv_start, token,
-		     token + 1, cp_lexer_previous_token (parser->lexer));
+		    (parser, macro_fn, token->location, recv_start, token, op1,
+		     token + 1, cp_lexer_previous_token (parser->lexer),
+		     subscript_macro_index);
 	    else
 	      cp_note_dependent_operator
 		(postfix_expression, recv_start, token, token + 1,
@@ -11426,6 +11617,7 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	    tree macro_fn = NULL_TREE;
 	    tree *macro_saved = macro_expr_op_slot;
 	    macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
+	    tree op1 = postfix_expression;
 	    postfix_expression
 	      = finish_increment_expr (postfix_expression,
 				       POSTINCREMENT_EXPR);
@@ -11434,7 +11626,7 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	      /* M8.  */
 	      postfix_expression
 		= cp_parser_operator_macro (parser, macro_fn, token->location,
-					    recv_start, token);
+					    recv_start, token, op1);
 	    else
 	      cp_note_dependent_operator (postfix_expression, recv_start,
 					  token);
@@ -11455,6 +11647,7 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	    tree macro_fn = NULL_TREE;
 	    tree *macro_saved = macro_expr_op_slot;
 	    macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
+	    tree op1 = postfix_expression;
 	    postfix_expression
 	      = finish_increment_expr (postfix_expression,
 				       POSTDECREMENT_EXPR);
@@ -11463,7 +11656,7 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	      /* M8.  */
 	      postfix_expression
 		= cp_parser_operator_macro (parser, macro_fn, token->location,
-					    recv_start, token);
+					    recv_start, token, op1);
 	    else
 	      cp_note_dependent_operator (postfix_expression, recv_start,
 					  token);
@@ -11746,6 +11939,11 @@ post_colon_parsing:
   tree macro_fn = NULL_TREE;
   tree *macro_saved = macro_expr_op_slot;
   macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
+  /* Parse cache: one index is one parsed operand.  */
+  subscript_macro_index
+    = (expression_list.get () == NULL ? index
+       : vec_safe_length (expression_list) == 1 ? (*expression_list)[0]
+       : NULL_TREE);
   postfix_expression = grok_array_decl (loc, postfix_expression,
 					index, &expression_list,
 					tf_warning_or_error
@@ -12960,7 +13158,12 @@ cp_parser_token_sequence (cp_parser *parser)
 
       if (!interp_p)
 	{
-	  vec_safe_push (toks, *token);
+	  if (token->type == CPP_PREPARSED_EXPR
+	      && TREE_CODE (token->u.value) == TREE_VEC)
+	    vec_safe_splice (toks, TOKEN_SEQ_TOKENS
+				     (TREE_VEC_ELT (token->u.value, 0)));
+	  else
+	    vec_safe_push (toks, *token);
 	  cp_lexer_consume_token (parser->lexer);
 	  continue;
 	}
@@ -14251,7 +14454,8 @@ cp_parser_unary_expression (cp_parser *parser, cp_id_kind * pidk,
       if (macro_fn)
 	/* M8.  */
 	return cp_parser_operator_macro (parser, macro_fn, loc, token + 1,
-					 cp_lexer_peek_token (parser->lexer));
+					 cp_lexer_peek_token (parser->lexer),
+					 cast_expression);
       cp_note_dependent_operator (expression, token + 1,
 				  cp_lexer_peek_token (parser->lexer));
 
@@ -15482,6 +15686,7 @@ cp_parser_binary_expression (cp_parser* parser, bool cast_p,
 	  tree macro_fn = NULL_TREE;
 	  tree *macro_saved = macro_expr_op_slot;
 	  macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
+	  tree op1 = current.lhs;
 	  current.lhs = build_x_binary_op (op_loc, current.tree_type,
                                            current.lhs, current.lhs_type,
 					   rhs, rhs_type, NULL_TREE, &overload,
@@ -15492,8 +15697,9 @@ cp_parser_binary_expression (cp_parser* parser, bool cast_p,
 	    current.lhs
 	      = cp_parser_operator_macro (parser, macro_fn, combined_loc,
 					  current.lhs_start, current.op_tok,
-					  rhs_start,
-					  cp_lexer_peek_token (parser->lexer));
+					  op1, rhs_start,
+					  cp_lexer_peek_token (parser->lexer),
+					  rhs);
 	  else
 	    cp_note_dependent_operator (current.lhs, current.lhs_start,
 					current.op_tok, rhs_start,
@@ -15698,6 +15904,7 @@ cp_parser_assignment_expression (cp_parser* parser, cp_id_kind * pidk,
 	      tree macro_fn = NULL_TREE;
 	      tree *macro_saved = macro_expr_op_slot;
 	      macro_expr_op_slot = flag_proc_macro ? &macro_fn : NULL;
+	      tree op1 = expr;
 	      expr = build_x_modify_expr (loc, expr,
 					  assignment_operator,
 					  rhs, NULL_TREE,
@@ -15706,8 +15913,9 @@ cp_parser_assignment_expression (cp_parser* parser, cp_id_kind * pidk,
 	      if (macro_fn)
 		/* M8.  */
 		return cp_parser_operator_macro
-			 (parser, macro_fn, loc, lhs_start, op_tok, op_tok + 1,
-			  cp_lexer_peek_token (parser->lexer));
+			 (parser, macro_fn, loc, lhs_start, op_tok, op1,
+			  op_tok + 1, cp_lexer_peek_token (parser->lexer),
+			  rhs);
 	      cp_note_dependent_operator (expr, lhs_start, op_tok, op_tok + 1,
 					  cp_lexer_peek_token (parser->lexer));
               /* TODO: build_x_modify_expr doesn't honor the location,
@@ -17895,7 +18103,7 @@ cp_parser_statement (cp_parser* parser, tree in_statement_expr,
     }
   /* M4: a macro call name!(...) that is the whole statement.  */
   if (flag_proc_macro && !seq_var)
-    if (unsigned bang = cp_parser_macro_call_p (parser))
+    if (unsigned bang = cp_parser_macro_call_p (parser, true))
       if (!cp_parser_macro_call_continues_expression_p (parser, bang)
 	  && !cp_parser_macro_call_expr_macro_p (parser))
 	{
@@ -21226,7 +21434,7 @@ cp_parser_declaration (cp_parser* parser, tree prefix_attrs)
       return;
     }
   /* M4: a macro call name!(...) in place of declarations.  */
-  if (flag_proc_macro && cp_parser_macro_call_p (parser))
+  if (flag_proc_macro && cp_parser_macro_call_p (parser, true))
     {
       cp_parser_macro_call_in_place (parser, 1);
       return;
@@ -34923,7 +35131,7 @@ cp_parser_member_declaration (cp_parser* parser)
       return;
     }
   /* M4: a macro call name!(...) in place of member-declarations.  */
-  if (flag_proc_macro && cp_parser_macro_call_p (parser))
+  if (flag_proc_macro && cp_parser_macro_call_p (parser, true))
     {
       cp_parser_macro_call_in_place (parser, 2);
       return;

@@ -267,6 +267,8 @@ struct GTY(()) late_macro_entry {
   /* The tokens left of the '.' or '->' and between the brackets.  */
   vec<cp_token, va_gc> *receiver;
   vec<cp_token, va_gc> *toks;
+  /* Parse cache: a TREE_VEC of TOKEN_SEQs, the tokens of each argument.  */
+  tree arg_toks;
   /* current_template_parms at the call.  */
   tree parms;
   /* Explicit template arguments after the name, or null.  */
