@@ -5102,6 +5102,7 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p)
 		buf->pop ();
 	    }
 	  nt.type = CPP_DECLTYPE;
+	  nt.tree_check_p = true;
 	  nt.u.tree_check_value = ggc_cleared_alloc<struct tree_check> ();
 	  nt.u.tree_check_value->value = h;
 	  vec_safe_push (buf, nt);
@@ -5240,7 +5241,13 @@ cp_parser_drain_injections (cp_parser *parser, tree queue, bool member_p)
       else if (at_function_scope_p ())
 	cp_parser_statement_seq_opt (parser, NULL_TREE);
       else
-	cp_parser_declaration_seq_opt (parser);
+	{
+	  /* No garbage collection under the consteval block: the callers
+	     of cp_parser_consteval_block still hold trees.  */
+	  ++function_depth;
+	  cp_parser_declaration_seq_opt (parser);
+	  --function_depth;
+	}
       cp_parser_require_end_of_injection (parser);
       cp_parser_pop_lexer (parser);
     }
