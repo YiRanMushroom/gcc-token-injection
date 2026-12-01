@@ -70,7 +70,7 @@ struct Derived : Base {
 };
 constexpr Derived d{{10}};
 static_assert(d.val!() == 12 and d.Base::val!() == 11 and d.Derived::val!() == 12);
-constexpr int e1 = d.Base::raw!();              // a member: not an expression macro
+static_assert(d.Base::raw!() == 9);             // a raw-token member macro of Base
 constexpr int e2 = p.Base::val!();              // P is not derived from Base
 
 // Statement position.
@@ -101,7 +101,6 @@ constexpr int e6 = p.my::plus!(1.5, 2);         // no viable declaration
 // { dg-error "request for member 'v' in 'pp', which is of pointer type 'const P. con" "" { target *-*-* } 26 }
 // { dg-message "in expansion of macro 'thrice'" "" { target *-*-* } 56 }
 // { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 31 }
-// { dg-error "no matching function for call to 'Derived::raw.. const'" "" { target *-*-* } 73 }
 // { dg-error "'Base' is not a base of 'const P'" "" { target *-*-* } 74 }
 // { dg-error "macro 'nothing' has not been declared" "" { target *-*-* } 94 }
 // { dg-error "'not_a_macro' is not a macro" "" { target *-*-* } 95 }

@@ -1433,15 +1433,31 @@ struct GTY (()) tree_deferred_parse {
   vec<tree, va_gc> *instantiations;
 };
 
-/* The tokens of a TOKEN_SEQ.  The vector is owned by the node and is
-   never modified once the node has been built.  */
-#define TOKEN_SEQ_TOKENS(NODE)   (((struct tree_token_seq *)TOKEN_SEQ_CHECK (NODE))->tokens)
+/* The tokens of a TOKEN_SEQ.  The vector is never modified once built,
+   seen through the node: a TOKEN_SEQ made by appending to another one
+   shares a store with it (token_seq_tokens).  Do not keep the result
+   across the evaluation of a concatenation.  */
+#define TOKEN_SEQ_TOKENS(NODE)   token_seq_tokens (NODE)
+#define TOKEN_SEQ_TOKENS_RAW(NODE)   (((struct tree_token_seq *)TOKEN_SEQ_CHECK (NODE))->tokens)
+#define TOKEN_SEQ_STORE(NODE)   (((struct tree_token_seq *)TOKEN_SEQ_CHECK (NODE))->store)
+#define TOKEN_SEQ_LEN(NODE)   (((struct tree_token_seq *)TOKEN_SEQ_CHECK (NODE))->len)
 
 struct cp_token;
+/* A growable vector of tokens that several TOKEN_SEQs share: each of them
+   is a prefix of it.  */
+struct GTY (()) token_store {
+  vec<cp_token, va_gc> *v;
+};
+
 struct GTY (()) tree_token_seq {
   struct tree_typed typed;
+  /* The tokens, or null if they are the first LEN tokens of STORE.  */
   vec<cp_token, va_gc> *tokens;
+  struct token_store *store;
+  unsigned len;
 };
+extern vec<cp_token, va_gc> *token_seq_tokens (tree);
+extern hashval_t token_seq_hash (tree, hashval_t);
 
 /* The operands of a TOKEN_SEQ_EXPR.  */
 #define TOKEN_SEQ_EXPR_SEQ(NODE)   TREE_OPERAND (TOKEN_SEQ_EXPR_CHECK (NODE), 0)
@@ -9708,7 +9724,7 @@ extern void cp_end_class_instantiation_injection (void);
 extern void cp_inject_at_instantiation (tree, bool, tree);
 extern int cp_inst_block_kind;
 extern void cp_maybe_parse_injected_body (tree);
-extern int cp_consteval_block_in_statement;
+extern int cp_statement_context;
 extern tree cp_inst_block_closure;
 extern tree cp_inst_block_args;
 extern tree cp_macro_expansion_context (location_t);
@@ -9716,7 +9732,8 @@ extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_dependent_operator_site_p (tree);
 extern void cp_dependent_operator_copy (tree, tree);
-extern tree cp_operator_macro_instantiate (tree, tree, tree);
+extern tree cp_operator_macro_instantiate (tree, tree, tree, tree,
+					   tree = NULL_TREE);
 extern int late_parse_depth;
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);

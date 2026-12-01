@@ -735,8 +735,9 @@ void
 break_maybe_infinite_loop (void)
 {
   if (!cfun
-      /* M6: loops are not tracked during instantiation, where injected
-	 tokens can have a break.  */
+      /* Loops are not tracked during instantiation, where tokens parsed
+	 then can have a break: injected statements (M6) and the expansion
+	 of a deferred statement macro (mainline).  */
       || vec_safe_is_empty (cp_function_chain->infinite_loops))
     return;
   cp_function_chain->infinite_loops->last() = NULL_TREE;
@@ -13792,7 +13793,7 @@ finish_static_assert (tree condition, tree message, location_t location,
       CONSTEVAL_BLOCK_P (assertion) = consteval_block_p;
       if (consteval_block_p)
 	STATIC_ASSERT_IN_STATEMENT (assertion)
-	  = cp_consteval_block_in_statement;
+	  = cp_statement_context;
 
       if (member_p)
 	{

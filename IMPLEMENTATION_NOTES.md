@@ -10,9 +10,10 @@ Flag: `-ftoken-injection`. It implies `-freflection` (so it needs
 `-std=c++26`) and defines `__cpp_impl_token_injection=202410L`.
 
 Sections: X1 (token reflections, a project extension with its own flag
-`-ftoken-reflections`) first, then M2, M1, M3, M4, M5, M7, M8 and the
-follow-up of the mainline, then the branches merged into the integration
-tree after it in merge order (M6, X5, M10, X4). The X1 section was written
+`-ftoken-reflections`) first, then M2, M1, M3, M4, M5, M7, M8, the
+follow-up and the rounds 2026-12-01 b and 2026-12-02 of the mainline, then
+the branches merged into the integration tree in merge order (M6, X5,
+M10, X4) and the integration notes. The X1 section was written
 on a tree without injection; see "After the integration merge" at its end.
 
 ## X1: token reflections (project extension)
@@ -177,7 +178,7 @@ Same design as function bodies.
   a declared-only explicit specialization, a class inside its own
   definition (the range is recorded at the closing brace), a class made
   by `define_aggregate` (and, after the merge, by injection: KNOWN_ISSUES
-  item 123 applies). `member_specification_tokens_of` throws "reflection
+  item 141 applies). `member_specification_tokens_of` throws "reflection
   does not represent a class definition" for anything else.
 - **Other metafunctions** see it like a body reflection (handle replaced,
   so predicates are false and `identifier_of` throws); splice is an error
@@ -315,7 +316,7 @@ Same design as function bodies.
 - Tokens are still recorded only for the main buffer (`token_refl_first` /
   `token_refl_last` bounds): declarations parsed from injected tokens,
   from macro expansions and from M6 instantiation-time parsers have no
-  token reflections and the queries throw (KNOWN_ISSUES 123).
+  token reflections and the queries throw (KNOWN_ISSUES 141).
 - `REFLECT_FUNCTION_BODY` and `REFLECT_CLASS_DEFINITION` follow M10's
   `REFLECT_DECL_SPEC` in `reflect_kind` (8 bits, 12 kinds).
 
@@ -1313,7 +1314,7 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
   `cp_parser_operator_macro`, `cp_macro_name_bang` (finds the `!` after a
   name or a template-id), late parse: `cp_macro_expr_instantiate`,
   `cp_operator_macro_instantiate`, `cp_late_parse_expression`,
-  `late_bind_template_parms`.
+  `cp_bind_template_parms` (was `cp_bind_template_parms`).
 - `cp-tree.def`: `MACRO_EXPR_CALL` (table index, object, arguments);
   `pt.cc` `tsubst_expr` handles it and arms the operator slot.
 
@@ -1360,7 +1361,9 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
    an unevaluated operand. Inside templates it is evaluated, so that a
    lambda captures what a type-dependent call's arguments name. Side
    effects of the first parse on the compiler (lambda closure types,
-   instantiations) remain.
+   instantiations) remain. *Superseded 2026-12-01 (round b, parse
+   cache): the selection parse is always evaluated and its result is
+   used where the expansion has the argument's tokens whole.*
 6. **Annotation of the selected specialization.** For a function
    template, the annotation is read from the specialization overload
    resolution selected, i.e. with deduced and explicit template arguments
@@ -1391,7 +1394,7 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
    a fresh parser (spike branch `spike-late-parse`): the template
    parameter names of the enclosing templates are bound to the
    instantiation's arguments in a block scope
-   (`late_bind_template_parms`), local variables are found because the
+   (`cp_bind_template_parms`), local variables are found because the
    instantiated function body is the current scope, and capture proxies
    are accepted by lookup while `late_parse_depth` is set. A non-dependent
    call inside a template is expanded when the template is parsed.
@@ -1400,7 +1403,9 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
     `build_op_subscript` selects an annotated function while the parser
     (or `tsubst_expr`) has armed `macro_expr_op_slot`, the function is
     handed back instead of a call and the operator expression is replaced
-    by the expansion of `impl(receiver, args)` with
+    by the expansion of `impl(receiver, args)`. *Changed 2026-12-01
+    (round b): the left or only operand is the receiver, the right
+    operand is args; the rest of this item describes the first version:*
     **receiver EMPTY and args = the operands' tokens joined by commas**
     (main session's default, open): `a @ b`, `a @= b`, `a = b`: `a , b`;
     `@a`, `a++`, `a--`: `a`; `a[i]`: `a , i`; `a[i, j]`: `a , i , j`. The
@@ -1446,7 +1451,7 @@ per added stage.
 
 - Late parse: `cp_late_parse_expression (seq, loc, name, parms, targs)`
   shows the whole recipe (materialize, fresh `cp_parser` on
-  `injection_parser_frames`, `late_bind_template_parms`,
+  `injection_parser_frames`, `cp_bind_template_parms`,
   `late_parse_depth` for capture proxies). M6 (literals in templates,
   consteval-block injection at class-template instantiation) needs the
   same three pieces with a statement or member parse instead of
@@ -1465,6 +1470,9 @@ Three user decisions on top of M7/M8. Tests: `receiver-member-first.C`,
 `receiver-qualified.C`, `seq-var-basic.C`, `seq-var-neg.C`.
 
 ### 1. Member first for `obj.name!(...)` / `obj->name!(...)`
+
+(Superseded on 2026-12-02 by "macros only": see the round of that date.
+What follows is the rule of 2026-12-01.)
 
 This replaces decision 2 of M8 and the receiver part of decision 1.
 
@@ -1592,6 +1600,320 @@ was taken while other builds were running on the machine; user time here
 is not reproducible to better than a factor of two under load, the memory
 figures are.
 
+## Round 2026-12-01 b: parse cache, operator operands, template-id rule, complexity
+
+Decided by the user on 2026-12-01; code in `cp/parser.cc` unless said.
+
+### 1. Parse cache
+
+Problem: a receiver (`a.f!()` in `a.f!().g!()`), an argument of an
+expression macro and an operand of an operator-form macro are parsed
+before the macro is evaluated, and their tokens are parsed again when
+the expansion pastes them. For chains that is two parses per stage,
+2^n in total.
+
+What happens now:
+
+- The macro still gets plain tokens. `receiver` and `args` are ordinary
+  token sequences: size, indexing, `subseq`, `split_commas`, `stringize`,
+  `source_text_of`, equality are unchanged.
+- The call records "these tokens were parsed as this expression"
+  (`macro_parsed_piece`, list `macro_parsed_pieces`, filled by
+  `cp_macro_note_parsed`): the receiver with the parsed object
+  (`cp_parser_macro_call`, also for raw-token macros; the statement form
+  through `cp_parser_macro_call_in_place`), each argument of an
+  expression macro with its parsed initializer-clause, both operands of
+  the operator form (`cp_parser_operator_macro`; for a subscript the
+  object and, if there is exactly one index, the index), and the same at
+  instantiation for dependent calls (`cp_macro_expr_instantiate` with the
+  substituted object and arguments, `cp_operator_macro_instantiate` with
+  the substituted operands; `late_macro_entry::arg_toks` keeps the
+  tokens of each argument).
+- `cp_materialize_injection` looks in the expansion for the first place
+  where the tokens of such a piece appear whole and in order (same
+  locations, kinds and values). There the first token becomes a
+  `CPP_PREPARSED_EXPR` whose value is a `TREE_VEC` (the piece's tokens as
+  a `TOKEN_SEQ`, the expression, `current_function_decl`, and whether the
+  context was unevaluated / in a template); the other tokens of the run
+  are marked purged. The pristine copy of the buffer keeps the original
+  tokens, so a receiver taken from an expansion is tokens again.
+- `cp_parser_primary_expression` returns the expression for such a token
+  if the function and the kind of context are the same as where it was
+  parsed; otherwise (a lambda in the expansion, `sizeof`, `noexcept`,
+  `requires`) it parses the piece's tokens there.
+- A raw-token macro argument list or a token sequence literal that
+  swallows such a token gets the original tokens
+  (`cp_parser_macro_args`, `cp_parser_token_sequence`).
+
+Identity is by tokens, not by how the macro produced them: a receiver
+taken apart with `subseq` and put together again in the same order is
+the same run and uses the cache; any other arrangement is ordinary
+tokens.
+
+Rules that follow (decided: this is the intended meaning):
+
+- **A piece used whole means what it meant at the call.** It is one
+  operand: `twice_bad!(1 + 2)` with the expansion `\(args) * 2` is
+  `(1 + 2) * 2` (was `1 + 2 * 2`), and names in it are the ones visible
+  at the call even if the expansion declares the same name around it
+  (parse-cache-receiver-1.C `shadow`). An expression macro with one
+  argument that pastes `args` whole therefore needs no parentheses; a
+  raw-token macro (whose arguments are never parsed) still does.
+- **The first parse may do anything** (user decision): the arguments of
+  an expression macro are parsed in an ordinary evaluated context
+  (before: unevaluated outside templates). If the expansion does not use
+  an argument whole, what that parse did stays (lambda closure types,
+  instantiations, captures in an enclosing lambda, odr-uses). The user
+  keeps arguments free of such effects or accepts them.
+- **Used more than once**: the first whole occurrence in the expansion
+  uses the cached expression; each further one is also a single
+  `CPP_PREPARSED_EXPR` token, but without an expression, and its tokens
+  are parsed again where it stands as one operand. So the operand is
+  evaluated once per occurrence, like pasted text, and is one operand
+  everywhere.
+- **In a lambda (or any other function) in the expansion**, in `sizeof`
+  or `noexcept`: the tokens are parsed again there, as one operand, so
+  captures work; names are then looked up there.
+- **Not cached**: a piece of one token (cheap, and it may be meant as a
+  name: `\(obj).\(args)`); an expression that is an overload set, a
+  member function reference, a braced list, a pack expansion or of
+  unknown type; an occurrence right after `.`, `->`, `::` or `^^`, right
+  before `::`, or as the whole operand of `decltype( )` (which
+  distinguishes `x.m` from `(x.m)`); several subscript indices; a
+  dependent call whose argument count changes at instantiation (packs).
+- Templates: a non-dependent call in a template caches the template
+  trees and uses them in the same template; a dependent call is expanded
+  at instantiation with the substituted operands as the cache.
+
+### 2. Operator form: operands as receiver and args
+
+`a @ b`, `a @= b`, `a = b`, `a[i]`: the tokens of `a` are `receiver`,
+the tokens of `b` (or everything between the brackets, commas included)
+are `args`; `@a`, `a++`, `a--`: the operand is `receiver`, `args` is
+empty. The same for member and non-member operators. Prefix and postfix
+`++`/`--` are different declarations and can carry different
+implementations; one implementation shared by both cannot tell which
+was written (there was no such mechanism before either).
+`cp_operator_macro_tokens` is gone.
+
+### 3. `name < ... > ! (` needs a template name
+
+`cp_macro_name_bang (t, unqualified_p)`: for an unqualified name that is
+not after `.` or `->`, `<` starts a template argument list only if
+ordinary lookup does not find a variable, parameter, non-static data
+member or enumerator (anything else, also nothing, keeps the old shape
+rule, as C++ does for `f<int>(x)` with an undeclared `f`). `a < b > !(c)`
+with a variable `a` is `(a < b) > (!c)`. The entry points
+(`cp_parser_macro_call_p (parser, true)`) apply the rule; the calls that
+only locate the `!` of a call already recognised do not.
+
+### 4. Static member raw-token macro after a dot
+
+Was an error with its own message in this round; since 2026-12-02 it is
+a member macro called with the object as the receiver (next round).
+
+### 5. Token sequence stores: appending in a loop
+
+`s += piece` and `s = ^^{ \(s) piece }` copied all of `s` each time. A
+`TOKEN_SEQ` is now either a vector of its own (`TOKEN_SEQ_TOKENS_RAW`)
+or the first `TOKEN_SEQ_LEN` tokens of a shared growable `token_store`
+(`cp-tree.h`). `__builtin_token_concat` and a literal that starts with
+an interpolated sequence append to the store of the left sequence when
+that sequence is all of the store (`token_seq_store_for_append`) and
+return a new node for the longer prefix; the old node stays valid and
+gets a copy of its own when it is read after the store has grown
+(`token_seq_tokens`, which is what `TOKEN_SEQ_TOKENS` now calls). Do
+not keep the vector returned by `TOKEN_SEQ_TOKENS` across a
+concatenation.
+
+### 6. Measurements
+
+Chain (`xs.stream!{}` + n times `.map!{ v => v + 1 }` +
+`.collect<std::vector>!{}`, `-fsyntax-only`, -O0 compiler), user time /
+peak memory. "before" is the same compiler with the cache switched off
+(a temporary environment check, removed again):
+
+           before               after
+    n=0    4.3 s   155 MB       3.0 s  155 MB   (headers and macros only)
+    n=2    4.6 s   164 MB       3.3 s  160 MB
+    n=4    5.2 s   198 MB       3.6 s  167 MB
+    n=6   11.0 s   337 MB       4.0 s  173 MB
+    n=8   54.2 s   893 MB       4.3 s  179 MB
+    n=16      -                 5.8 s  203 MB
+    n=32      -                 8.5 s  254 MB
+    n=64      -                14.4 s  358 MB
+
+Memory is reproducible to the megabyte, user time only to about a factor
+of 1.5 (other builds were running; the "after" column is the quietest of
+three runs, others gave 3.7 to 4.8 s for n=0 and 13.9 to 23.6 s for
+n=64). After the change a stage costs about 3.2 MB and 0.17 s, most of it
+the instantiation of the range adaptors. The whole of
+macro-expr-template-id-stream.C (chains of at most four stages):
+208 MB before, 187 MB after, about 4.8 s.
+
+Complexity audit (scripts in `/opt/p3294/scratch/perf`: `gen.py KIND N`,
+`run.sh`; N = 4000 / 16000 / 64000):
+
+    operation (per N)                    before: 4k / 16k / 64k     after: 4k / 16k / 64k
+    s += piece, N times                  0.4 / 7.6 / killed (>31 GB)   0.2 / 0.7 / 2.6    fixed (store)
+    s = ^^{ \(s) piece }, N times         1.0 / 5.3 / killed           0.2 / 0.6 / 2.3    fixed (store)
+    s[i] for all i                       0.5 / 1.8 / 6.6              0.4 / 1.3 / 5.3    linear
+    for (auto t : s)                     0.7 / 3.2 / 19.6             0.5 / 1.9 / 7.5    fixed (equality)
+    s.subseq(i, 2) for all i             (1.6) / (1.6) / 5.5          0.4 / 1.4 / 5.2    linear
+    split_commas, N/4 pieces             0.6 / 3.8 / 19.9             0.5 / 1.9 / 7.3    fixed (equality)
+    s == t, N tokens                     0 / 0 / 0                    0 / 0 / 0          linear, tiny
+    stringize, N tokens                  0.3 / 1.1 / 5.5              0.3 / 1.1 / 4.6    about linear
+    source_text_of, N tokens             ICE on one long line (KNOWN_ISSUES 98); 0.2 / 1.1 / 4.6 on lines of 40 tokens
+    one expansion of N/3 statements      0 / 0.7 / killed             0.1 / 0.2 / 0.9    fixed (was the += loop)
+    N/8 macro calls in a row             0 / 0.4 / 1.6                0.1 / 0.2 / 1.2    linear
+    N/8 macro calls in one expansion     0.2 / 0.8 / 5.7              0.1 / 0.4 / 1.7    fixed (was the += loop)
+    N/8 queue_injection in one block     0.3 / 0.7 / 1.4              0.1 / 0.3 / 1.1    linear
+    macro call nested N/8 deep in args   0.4 / 1.6 / 14.3             0.2 / 0.9 / 12.8   quadratic, left (KNOWN_ISSUES 99)
+    N/8 expression macro calls           0.4 / 2.0 / 4.8              0.2 / 0.6 / 2.0    linear
+
+Numbers are user seconds above the `#include <meta>` baseline of the
+same run (2.1 s before, 1.9 s after; the first two "before" rows were
+taken under load with a baseline of 5.8 s). They include building the
+input where the test has to (for example the N-token literal). What
+changed:
+
+- `+=` / leading interpolation: the token store of section 5.
+- Range-for and `split_commas`: every call of a consteval function with
+  a token sequence passed by value made the constant evaluator's call
+  cache compare the whole sequence with the argument of the earlier
+  calls (`cp_tree_equal` -> `token_seqs_equal_p`), O(N) per call.
+  `token_seqs_equal_p` now returns at once for the same node or the same
+  vector, and `iterative_hash_template_arg` hashes a token sequence by
+  its length and first eight tokens (`token_seq_hash`) instead of giving
+  every sequence the same hash.
+- Looked at and left: `s[i]`, `subseq` and one `split_commas` piece copy
+  only the tokens they return; `cp_materialize_injection` is one pass
+  (plus, per cached operand, one scan of the expansion for its first
+  token's location); `cp_pristine_tokens` finds the main buffer first
+  and otherwise walks the injected buffers from the newest; a pushed
+  lexer per expansion is O(1); stringize is one pass.
+
+## Round 2026-12-02: `!` matches macros only; dependent receivers wait for instantiation
+
+User decisions of 2026-12-02. They replace "member first" of 2026-12-01
+and the rule that a visible raw-token macro is expanded at the template
+definition. Tests: `receiver-macros-only.C` (run),
+`receiver-macros-only-neg.C`.
+
+### 1. The rule for `obj.name!(...)` / `obj->name!(...)`
+
+`!` only ever matches macros. Ordinary member functions and data members
+named `name` take no part, as if they were not there.
+
+1. The class of `obj` and its bases: the members named `name` that are
+   macros, which are
+   (a) member functions annotated `[[=std::meta::macro_expr(^^impl)]]`,
+   (b) static consteval member functions with the raw-token shape
+       `(token_sequence receiver, token_sequence args, defaulted...)`
+       (`cp_raw_macro_member_p`).
+   If there are any, they are used and nothing else is looked at: a
+   raw-token member macro is evaluated with `receiver` = the tokens of
+   the object (the parse cache applies); annotated members go through
+   overload resolution among the annotated members only, and a failure
+   is an error. Both kinds under one name in one class is an error
+   ("'C' has both a raw-token macro and expression macros named 'm'").
+2. Otherwise the enclosing scopes, as before: a raw-token macro found by
+   unqualified lookup; otherwise the annotated free functions by
+   unqualified lookup and ADL, called as `name(obj, args...)`.
+
+A receiver that is not of class type goes straight to 2. `obj.ns::name!()`
+is unchanged. `obj.Base::name!()` looks only in `Base`, with the same
+filter ("'Base' has no member macro named 'g'"). `C::m!()` is unchanged
+(empty receiver).
+
+Code: `cp_macro_object_macros` (replaces `cp_macro_object_has_member`)
+does the member lookup and returns the annotated functions and the raw
+macro separately; `cp_macro_expr_select` takes the annotated members as
+its candidate set; `cp_parser_receiver_macro_in_place` (statement
+position) parses the receiver tentatively and asks
+`cp_macro_object_macros` before it treats the call as a statement macro.
+
+Consequences: `std::vector<int> v; v.size!()` with a raw-token macro
+`size` in scope expands the macro; a class with an annotated `debug`
+wins over a global raw-token `debug`; `c.m!()` with a static raw-token
+member `m` passes `c` as the receiver. The errors "'name!' selects ...,
+which is not an expression macro" and "member ... is not a macro" no
+longer occur for these calls; they became "macro 'name' has not been
+declared" where no macro is in scope.
+
+### 2. Type-dependent receiver: everything at instantiation
+
+Rule (user): a macro call in a template follows the logic of
+hand-written code; whatever an ordinary call would resolve at
+instantiation, the macro call resolves at instantiation.
+
+With a type-dependent object expression and an unqualified `name`,
+`cp_parser_macro_call` looks nothing up and parses nothing: it collects
+the argument tokens as written and makes a `MACRO_EXPR_CALL` whose
+`late_macro_entry` has `raw_args_p` (receiver tokens, argument tokens,
+the unqualified lookup result of `name` at the definition,
+`current_template_parms`). `cp_macro_expr_instantiate` then applies the
+rule of section 1 to the substituted object:
+
+- raw-token macro (member or of the enclosing scope): evaluate it and
+  parse the result with `cp_late_parse_expression`, the M8 late-parse
+  machinery, as one expression;
+- otherwise parse the argument tokens as initializer-clauses (mode 2 of
+  `cp_late_parse_expression`, noting them for the parse cache), select
+  among the annotated members or free functions, expand.
+
+Statement position: `cp_parser_macro_call_in_place` turns such a call
+into an expression statement (`finish_expr_stmt` of the
+`MACRO_EXPR_CALL`), marked `stmt_p`, with the `;` after it kept as a
+token. At instantiation a raw-token macro's expansion is parsed as
+statements (mode 1: `cp_parser_statement_seq_opt`, with the recorded `;`
+appended, and with the parser's `in_statement` /
+`in_switch_statement_p` of the call so that `break`, `continue` and
+`case` are accepted) and the call's value is `void_node`; an expression
+macro gives an ordinary expression statement.
+
+A receiver that is not type-dependent is decided and expanded at the
+definition, as before, also inside a template. Calls of expression
+macros whose selection depends on template parameters and operator-form
+calls with dependent operands were deferred already (M8).
+
+Works deferred: expression and statement position, lambdas (implicit
+captures named only in the arguments), generic lambdas, members of class
+templates (`held.m!()`, `this->m!()`), `->`, namespace- and
+class-qualified names, `break`/`continue`/`case` in the expansion.
+
+What cannot be deferred (KNOWN_ISSUES 101 to 104): a deferred call is a
+closed unit, one expression or whole statements. Declarations it makes
+are not visible to the rest of the template; an expansion that is only
+part of an expression or the start of a statement is an error; checks
+made on the template definition (missing `return` in a constexpr
+function) do not see the expansion; the raw-token macro of the
+enclosing scopes is found at the definition.
+
+### 3. Tests changed for the rule
+
+- `receiver-member-first.C`: `p.debug!()` (data member), `p.size!()`
+  (unannotated member function), `p.raw!()` (raw-token member) were
+  errors and are now 100, 3 and 7; `raw_in_template(w)` is 2 (member
+  macro at instantiation), was 100.
+- `receiver-lookup.C`: `hm.twice!()` expands the raw-token macro (its
+  expansion `hm * 2` is the error now); `hm.get_v!()` is 5;
+  `(*this).half!()` and `Own{8}.half!()` are 4.
+- `receiver-neg-forms.C`: `s.own!()` and `s.S::own!()` expand the member
+  macro (error in the expansion); `s.member_fn!()`, `s.v!()` are "macro
+  ... has not been declared"; `s.S!()` is "'S' is not a macro".
+- `receiver-qualified.C`: `d.Base::raw!()` is 9.
+- `receiver-in-template.C`: the calls expand at instantiation; nothing
+  is diagnosed in a template that is not instantiated.
+- `macro-expr-dependent.C`: `which(HasDebug2{})` takes the member macro
+  (1), a type without the member the raw-token macro (1005);
+  `t.debug!("hi")` with an ordinary member `debug`: "macro 'debug' has
+  not been declared".
+- `macro-expr-neg-use.C`: `s.value!()`: "macro 'value' has not been
+  declared".
+- `macro-member-raw-neg.C`: removed (the call is valid now).
+- `macro-expr-path-selection.C`: unchanged.
+
 ## M6: injection during template instantiation
 
 Branch `m6-templates`, on top of M4/M5 (`c082a3d789d`). An initial
@@ -1607,7 +1929,7 @@ investigation plus the basic cases; the report for the user is
 | `queue_injection(ns, seq)` from either | parsed at namespace scope of `ns` when the instantiation happens |
 | `immediate_injection(seq)` from either | parsed during the evaluation, as outside templates |
 | template parameter names in the tokens (type, non-type, template template; every enclosing level; the parameters of a partial specialization) | mean the arguments of the instantiation |
-| template parameter packs, function parameter packs by name | not visible (KNOWN_ISSUES 93) |
+| template parameter packs, function parameter packs by name | not visible (KNOWN_ISSUES 111) |
 | literals, `\(e)` with a dependent `e`, raw-token macros written in templates | worked before M6 (the literal is an ordinary expression that is substituted; a macro call expands when the template is parsed); tests added |
 
 ### Design
@@ -1707,11 +2029,12 @@ The paper's §2.1 type erasure example is `template-exit-type-erasure.C`.
 Decided, no change: template parameters stay usable by name in injected
 tokens; an ill-formed injection is a hard error, never a substitution
 failure; a block that depends on no template parameter runs once per
-instantiation (no cache: KNOWN_ISSUES 102).
+instantiation (no cache: KNOWN_ISSUES 120).
 
 - **Loop and switch context.** `cp_parser_consteval_block` records
   `parser->in_statement` and `in_switch_statement_p` of a block-scope
-  consteval block in `cp_consteval_block_in_statement`;
+  consteval block in `cp_statement_context` (was
+  `cp_consteval_block_in_statement`);
   `finish_static_assert` stores it on the deferred `STATIC_ASSERT`
   (`STATIC_ASSERT_IN_STATEMENT`, a new field); `tsubst_stmt` puts it back
   in the global around the evaluation and the injection, and
@@ -2276,7 +2599,7 @@ messages list every conflict and how it was resolved.
 |---|---|---|
 | `__builtin_token_seq` operation 7 | M10 `declaration_of`, X4 `native_call` | M10 keeps 7 (8 and 9 are its other operations); X4's operation is 10 |
 | `reflect_kind` values | M10 `REFLECT_DECL_SPEC`, X1 `REFLECT_FUNCTION_BODY`, `REFLECT_CLASS_DEFINITION` | appended in that order after `REFLECT_TOKENS`; 12 kinds in the 8-bit field |
-| KNOWN_ISSUES numbers | every branch numbered from its own base | 1-92 mainline, 93-102 M6, 103-108 X5, 109-121 M10, 122-143 X1, 144-155 X4, 156- integration |
+| KNOWN_ISSUES numbers | every branch numbered from its own base | 1-110 mainline, 111-120 M6, 121-126 X5, 127-139 M10, 140-161 X1, 162-176 X4 (174-176 Windows hosts), 177- integration |
 
 No other shared numbering collided: X5's `SPLICE_EXPR_CALL_P` is the only
 user of `TREE_LANG_FLAG_5` on `SPLICE_EXPR`; M6's
@@ -2294,8 +2617,9 @@ no other branch; no branch added a tree code; only X1 changed
   expression-macro call (M8's `late_macro_table` /
   `cp_late_parse_expression` path) and also injects at instantiation
   works; the injected member can call the late-expanded one. Difference
-  from code written in the template: member first applies to the
-  receiver, which is no longer dependent (KNOWN_ISSUES 156).
+  from code written in the template at the first integration: member
+  first applied to the receiver, which is no longer dependent; resolved by
+  the mainline round of 2026-12-02 (KNOWN_ISSUES 177).
 - **X1 with M6's split of `cp_parser_class_specifier`.** X1 records the
   member-specification range around `cp_parser_member_specification_opt`,
   which stayed in `cp_parser_class_specifier`; only the late passes moved
@@ -2388,3 +2712,61 @@ Verified on Windows 11 with the package from `/opt/p3294/win/build-win.sh`
   passes; touching `macros.cpp` relinks the DLL and recompiles `main.cpp`.
   build-win.sh ships `contrib/token-injection/{cmake,example}` in
   `<pkg>/share/token-injection/`.
+
+### Merge of the mainline rounds 2026-12-01 b and 2026-12-02 (2026-12-02)
+
+`token-injection` at `8fa63766355` merged into `integration`. What the
+mainline added for deferred macro calls duplicated M6's machinery for
+injection at instantiation; one mechanism is kept for each:
+
+- **Template parameter names**: `late_bind_template_parms` (mainline) and
+  `cp_bind_template_parms` (M6) were the same function, both from the
+  spike; only `cp_bind_template_parms` remains.
+- **Loop and switch context of statements parsed at instantiation**: one
+  global, `cp_statement_context` (M6's `cp_consteval_block_in_statement`
+  renamed; `in_statement`, plus 256 for `in_switch_statement_p`). M6 still
+  records it on the deferred `STATIC_ASSERT` of a consteval block
+  (`STATIC_ASSERT_IN_STATEMENT`) and `tsubst_stmt` sets it; a deferred
+  statement macro still records it in its `late_macro_entry` and
+  `cp_macro_expr_instantiate` sets it (`temp_override`) instead of the
+  former `late_in_statement` / `late_in_switch_p`. Only one place reads
+  it: mode 1 of the parse below.
+- **The parse at instantiation**: `cp_late_parse_cache` (split out of
+  `cp_late_parse_expression`, which now only materializes the expansion
+  and calls it) makes the parser, binds the parameter names, applies the
+  context, parses (mode 0 expression, 1 statements, 2 macro arguments) and
+  tears down. M6's `cp_inject_into_function_instantiation` is now a call
+  of mode 1 with the parameters of the most general template, so injected
+  statements and deferred statement expansions are parsed the same way
+  (also `late_parse_depth`, which makes capture proxies visible in
+  lambdas). Garbage collection is held off during every such parse
+  (`function_depth`, as M6 did); the mainline's deferred parses did not
+  do that before. M6's class-instantiation parser and the lazy bodies are
+  a different shape (member-specification, late passes) and stay.
+- **`break_maybe_infinite_loop`**: both had added the same guard (no loop
+  stack during instantiation); one copy, its comment names both users.
+- **`injection_parser_frame`**: M6 added three GC-marked fields; the
+  mainline and M3 allocated frames with `ggc_alloc`, leaving them
+  uninitialized. All four places now use `ggc_cleared_alloc` (a latent bug
+  since the first integration merge, in the namespace injection too).
+- **Token store** (`TOKEN_SEQ_TOKENS` is now a function): M10's clone name
+  and X4's argument text wrote through it and use `TOKEN_SEQ_TOKENS_RAW`
+  on the fresh node now, as the mainline does; X1 (`token_refl_build`),
+  M10's fragments and X4's result go through `build_token_seq_reflection`.
+  None of them keeps a vector across a concatenation.
+- **Spacing of a literal that starts with an interpolation**: the
+  mainline's append-in-place path for `s = ^^{ \(s) ... }` skipped "the
+  inserted tokens are spaced like the interpolator", so `^^{ \(type) x }`
+  lost the space before its first token and a later `+=` printed
+  `a ,^^int x` (found by two X1 exit tests that compare `stringize`
+  output). Now it appends only when the first token is already spaced
+  like the interpolator and copies otherwise, so the loop still appends
+  from its second round (`seq-leading-interp-space.C`).
+- **Hash of template arguments**: token sequences by `token_seq_hash`
+  (mainline), declaration descriptions (M10) by kind only, as before.
+- KNOWN_ISSUES 177 (receiver macros in injected tokens) is resolved by the
+  macros-only rule and the deferral: `integration-receiver-injected.C`
+  checks that `held.size!()` written in a class template and injected into
+  it give the same result (raw-token macro beside an ordinary member;
+  annotated member macro), and the statement form in a loop with
+  `continue` in injected tokens.

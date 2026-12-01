@@ -266,12 +266,24 @@ struct GTY(()) late_macro_entry {
   /* The tokens left of the '.' or '->' and between the brackets.  */
   vec<cp_token, va_gc> *receiver;
   vec<cp_token, va_gc> *toks;
+  /* Parse cache: a TREE_VEC of TOKEN_SEQs, the tokens of each argument.  */
+  tree arg_toks;
   /* current_template_parms at the call.  */
   tree parms;
   /* Explicit template arguments after the name, or null.  */
   tree targs;
   bool qualified_p;
   bool arrow;
+  /* The call has a type-dependent receiver: nothing was looked up or
+     parsed, TOKS are the arguments as written.  */
+  bool raw_args_p;
+  /* Such a call at the start of a statement, and the ';' after it.  */
+  bool stmt_p;
+  vec<cp_token, va_gc> *semi;
+  /* The in_statement and in_switch_statement_p of the parser at such a
+     statement.  */
+  unsigned char in_statement;
+  bool in_switch_p;
 };
 
 /* M3: GC root chain for the parsers made for namespace injections and

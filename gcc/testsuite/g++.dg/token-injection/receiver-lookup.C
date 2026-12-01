@@ -55,12 +55,12 @@ struct HasMember {
 constexpr HasMember hm{5, 0};
 static_assert(hm.twice() == -1);                // ordinary call
 static_assert(hm.v.twice!() == 10);             // the macro: int has no members
-constexpr int m1 = hm.twice!();                 // the member function, which is not an expression macro
-constexpr int m2 = hm.get_v!();                 // the data member
+constexpr int m1 = hm.twice!();                 // the member function is not a macro: ignored, and `hm * 2` is the error
+static_assert(hm.get_v!() == 5);                // the data member is ignored too
 
 // A static consteval member function with the macro signature is a macro
-// under its own name, where ordinary lookup finds it; after a dot it is a
-// member like any other and so not usable (KNOWN_ISSUES.md 85).
+// under its own name, where ordinary lookup finds it, and a member macro
+// after a dot, with the object as the receiver (user decision 2026-12-02).
 struct Own {
   int v;
   static consteval auto half(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).v / 2) }; }
@@ -69,7 +69,7 @@ struct Own {
   // receiver, whose expansion `(().v / 2)` does not parse.
   constexpr int bad() const { return half!(); }
 };
-constexpr int out4 = Own{8}.half!();            // `half` is not visible at namespace scope
+static_assert(Own{8}.half!() == 4 and Own{8}.use() == 4);
 constexpr int out5 = Own::half!(ignored);       // qualified M4 invocation: empty receiver again
 
 // A qualified name after the dot is looked up as such (receiver-qualified.C).
@@ -91,12 +91,10 @@ constexpr int hidden() {
 // { dg-error "macro 'triple' has not been declared" "" { target *-*-* } 37 }
 // { dg-error "macro 'triple' has not been declared" "" { target *-*-* } 44 }
 // { dg-error "no matching function for call to 'triple.const lib::T..'" "" { target *-*-* } 45 }
-// { dg-error "'twice!' selects 'constexpr int HasMember::twice.. const', which is no" "" { target *-*-* } 58 }
-// { dg-error "member 'HasMember::get_v' is not a macro" "" { target *-*-* } 59 }
-// { dg-error "no matching function for call to 'Own::half.. const'" "" { target *-*-* } 67 }
+// { dg-message "in expansion of macro 'twice'" "" { target *-*-* } 58 }
+// { dg-error "no match for 'operator.' in 'hm . 2' .operand types are 'const HasMemb" "" { target *-*-* } 14 }
 // { dg-message "in expansion of macro 'half'" "" { target *-*-* } 70 }
 // { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 66 }
-// { dg-error "no matching function for call to 'Own::half..'" "" { target *-*-* } 72 }
 // { dg-message "in expansion of macro 'half'" "" { target *-*-* } 73 }
 // { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 81 }
 // { dg-error "request for member 'v' in 'n', which is of non-class type 'const int'" "" { target *-*-* } 15 }

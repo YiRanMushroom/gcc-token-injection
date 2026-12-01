@@ -1,9 +1,9 @@
 // P4380R1 §3.4, project form (macro_expr) — macro_expr on operator[]: `elems[0]` on a tuple-like type expands to std::get<0>(elems)
 // PROJECT DESIGN (milestones-r1.md M8, operator form).  The paper's version
 // is an operator macro taking the index as a constant-expression parameter.
-// DECISION NEEDED: operand passing for the operator form — receiver empty, args = the operands' tokens joined by commas.
-// For `obj[i]`: args is `obj , i`.  For the multi-argument subscript
-// `obj[i, j]`: `obj , i , j`.
+// Operand passing (user decision 2026-12-01): like a.f!(b), the left (or only)
+// operand's tokens are the receiver and the right operand's tokens are args.
+// For `obj[i]`: receiver `obj`, args `i`; for `obj[i, j]`: args `i , j`.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 
@@ -16,10 +16,8 @@
 using seq = std::meta::token_sequence;
 
 consteval auto index_impl(seq receiver, seq args) -> seq {
-  if (not receiver.empty()) throw "operator form passes no receiver";
-  auto p = std::meta::split_commas(args);
-  if (p.size() != 2) throw "one index expected";
-  return ^^{ std::get<\(p[1])>((\(p[0])).elems) };
+  if (std::meta::split_commas(args).size() != 1) throw "one index expected";
+  return ^^{ std::get<\(args)>((\(receiver)).elems) };
 }
 
 template <class... Ts>
@@ -51,9 +49,9 @@ void neg(int i) {
 }
 constexpr auto e3 = t[0, 1];                    // no operator[] with two indices
 
-// { dg-message "in expansion of macro 'operator..'" "" { target *-*-* } 50 }
-// { dg-error "no matching function for call to 'get<i>.const std::tuple<int, char, l" "" { target *-*-* } 22 }
-// { dg-error "'i' is not a constant expression" "" { target *-*-* } 22 }
-// { dg-error "type.value mismatch at argument 1 in template parameter list for 'temp" "" { target *-*-* } 22 }
-// { dg-error "no match for call to 'const Tuple<int, char, long int>::operator.. .in" "" { target *-*-* } 52 }
-// { dg-error "uncaught exception '.const char...one index expected.'" "" { target *-*-* } 52 }
+// { dg-message "in expansion of macro 'operator..'" "" { target *-*-* } 48 }
+// { dg-error "no matching function for call to 'get<i>.const std::tuple<int, char, l" "" { target *-*-* } 20 }
+// { dg-error "'i' is not a constant expression" "" { target *-*-* } 20 }
+// { dg-error "type.value mismatch at argument 1 in template parameter list for 'temp" "" { target *-*-* } 20 }
+// { dg-error "no match for call to 'const Tuple<int, char, long int>::operator.. .in" "" { target *-*-* } 50 }
+// { dg-error "uncaught exception '.const char...one index expected.'" "" { target *-*-* } 50 }

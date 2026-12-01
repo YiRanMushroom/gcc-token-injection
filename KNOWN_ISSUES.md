@@ -395,7 +395,7 @@ above.
 
 61. **A second copy of the main token buffer** is kept for the whole
     compilation under `-fproc-macro` (and one of every injected buffer),
-    never freed. Not measured; X1 (`-ftoken-reflections`, item 122)
+    never freed. Not measured; X1 (`-ftoken-reflections`, item 140)
     reports about 11 MB for a small TU and reuses this copy when both
     flags are given.
 
@@ -496,10 +496,12 @@ above.
     path that does not arm or clear the slot (comma operator, fold
     expression) would hand its annotated operator to the outer
     expression. Not observed.
-78. **`a < b > !(c)` is taken for a macro call with a template-id** when
-    it follows the shape `name < ... > ! bracket` (bracket counting, no
-    lookup): an error "not a macro" or a failed template argument parse
-    instead of the comparison. Write `(a < b) > !(c)`.
+78. **`a < b > !(c)`**: fixed 2026-12-01 for an unqualified name that
+    lookup finds as a variable, parameter, data member or enumerator
+    (then it is the comparison). Still taken for a template-id macro
+    call by shape alone: a qualified name (`ns::a < b > !(c)`), a name
+    after `.` or `->` (`s.a < b > !(c)` with a data member `a`), and a
+    name that lookup does not find. Write `(a < b) > !(c)` there.
 79. **Template arguments on a raw-token macro** (`xs.map<int>!{...}`) are
     sent down the expression macro path and fail there with whatever
     that path says ("expected '(' after template-argument-list", "not an
@@ -508,16 +510,12 @@ above.
     added only for non-dependent splices; a dependent `[:r:]` naming a
     template in a template argument list is still parsed as an
     expression.
-81. **Receiver chains cost exponential compile time.** `x.a!{}.b!{}.c!{}`: the receiver
-    of each stage is the token text of the whole prefix; the parser parses
-    the prefix (expanding its stages), then the stage's expansion contains
-    that text again and it is parsed again. 8 stages of `.map!{...}` take
-    44 to 82 s (depending on machine load) and 0.9 GB against 6.7 s and
-    0.15 GB for none (tables in IMPLEMENTATION_NOTES.md, M8 and the
-    2026-12-01 follow-up; member-first did not change the growth). A fix would pass the
-    already-parsed receiver into the expansion as one pre-parsed token
-    (`CPP_PREPARSED_EXPR`) whenever the impl pastes the receiver whole;
-    not done because the impl is free to take the receiver apart.
+81. **Receiver chains**: fixed 2026-12-01 by the parse cache; the cost
+    is linear in the number of stages as long as each stage pastes its
+    receiver whole (IMPLEMENTATION_NOTES.md, round 2026-12-01 b). A
+    stage that takes the receiver apart, puts it after `.`/`->`/`::`,
+    or uses it only inside a lambda parses it again, and a chain of
+    such stages is exponential as before.
 82. **Comment drift in `parser.cc`**: the block comment in front of
     `cp_parser_macro_call` now stands in front of the M8 helpers inserted
     before the function.
@@ -526,19 +524,11 @@ above.
 
 ## Follow-up 2026-12-01: member first, qualified names, sequence variables
 
-84. **Member first is not applied to a type-dependent receiver when a
-    raw-token macro is visible.** In `template <class T> void f(T& t)
-    { t.debug!(x); }` with a raw-token macro `debug` in scope, the macro
-    is expanded when the template is parsed, even if `T` later turns out
-    to have a member `debug` (non-template code would take the member).
-    Without a visible raw-token macro the choice between member and free
-    annotated function is made at instantiation. Deferring the raw-token
-    path needs late parsing of statements and of non-expression argument
-    tokens (IMPLEMENTATION_NOTES.md, follow-up, 1).
-85. **A member raw-token macro function cannot be used after a dot.**
-    `struct C { static consteval seq m(seq, seq); }; c.m!()` takes the
-    member path and fails ("no matching function" / "not an expression
-    macro"); `C::m!()` works but has no receiver.
+84. Resolved 2026-12-02: with a type-dependent receiver the lookup and the
+    expansion of `t.name!(...)` wait for the instantiation, in expression
+    and in statement position (IMPLEMENTATION_NOTES.md, round 2026-12-02).
+85. Resolved 2026-12-02: a static member raw-token macro is called as
+    `c.m!(...)` with the object as the receiver.
 86. **Statement-position scan and qualified names**: only `::`opt
     (namespace `::`)* name is recognised by the token scan; if an earlier
     tentative parse has already turned the qualifier into one
@@ -570,9 +560,114 @@ above.
     `callee = ^^{ f }` resolves `f` inside the expansion by ordinary
     lookup only.
 
+## Round 2026-12-01 b: parse cache, operator operands
+
+93. **A macro operand pasted whole is one parsed operand** (intended):
+    `\(args) * 2` with the argument `1 + 2` is 6, at every place where
+    the operand's tokens stand whole. The first such place uses the
+    expression parsed at the call, so names in it are those at the call
+    even if the expansion declares the same name around it; the second
+    and later places, and a place inside a lambda or other function,
+    `sizeof` or `noexcept` in the expansion, parse the tokens again
+    where they stand (one operand, but names are looked up there).
+    Plain text pasting remains for: a one-token operand, a place after
+    `.`/`->`/`::`/`^^`, before `::` or as the operand of `decltype( )`,
+    an operand that is an overload set, a braced list or a pack
+    expansion, several subscript indices, a dependent call with a pack
+    among the arguments, and all arguments of raw-token macros.
+94. **The first parse of an expression macro's arguments is an ordinary
+    evaluated parse** and is not undone when the expansion does not use
+    the argument (or uses it only in a place where the cache does not
+    apply): lambdas in the argument get a closure type that is never
+    used, templates are instantiated, an enclosing lambda captures what
+    the argument names, variables count as used. Before, the parse was
+    unevaluated outside templates.
+95. **The cache identifies an operand by its tokens**: a run of the same
+    tokens in the same order in the expansion is the operand, however
+    the macro produced it (pasted whole, or rebuilt token by token).
+    A macro cannot ask for "text only".
+96. **Operator form**: an implementation shared by prefix and postfix
+    `++`/`--` cannot tell which was written (both get the operand as
+    receiver and empty args); declare them with different
+    implementations. For `a[i, j]` args is `i , j`.
+97. **Token sequence stores**: a sequence made by `+=` shares storage
+    with the sequence it was made from; reading the older value later
+    (`t = s; s += x; ... t ...`) copies it once. Appending alternately
+    to two sequences that started from the same value (`a = s + x;
+    b = s + y;` in a loop on `s`) is still quadratic. `x + s` (prepend)
+    and a literal that has the sequence in the middle copy as before.
+98. **ICE on long one-line text lexed at compile time** (found by the
+    complexity audit, not new): `source_text_of(s)` on a sequence whose
+    source text is one line of several hundred tokens (seen from about
+    800 columns), and likely `tokenize` of such a string, dies in
+    `linemap_add` (libcpp/line-map.cc:586) under `lex_text_into_tokens`:
+    the pushed buffer needs a wider column range than the current line
+    map has. The same tokens spread over lines of normal length work.
+99. **Macro calls nested in macro arguments are quadratic in the nesting
+    depth** (`m!(m!(m!(...)))`): each level's arguments are all the
+    tokens of the levels inside it and are copied and parsed again by
+    that level's expansion. Depth 500 / 2000 / 8000 costs about 0.4 /
+    1.6 / 14 s above the baseline with the -O0 compiler. Inherent to
+    raw-token arguments; not changed.
+100. **Token sequence values hash by their length and first eight
+    tokens** for the constant evaluator's cache of calls: a consteval
+    function called with very many sequences that agree in those (same
+    length, same first eight kinds and identifiers) degrades to a
+    linear search per call.
+
+## Round 2026-12-02: macros only after a dot, deferral with a dependent receiver
+
+101. **A deferred statement macro cannot declare names for the rest of
+    the template.** `template <class T> int f(T t) { t.decl!(k); return
+    k; }`: `k` is looked up when the template is parsed, before the
+    macro can run, and is an error there. In non-template code (and in
+    a template with a receiver that is not type-dependent) the same
+    macro declares `k` for the following statements. Cannot be deferred:
+    the rest of the template body would have to stay unparsed too.
+102. **A deferred macro call is one expression or one run of whole
+    statements.** With a type-dependent receiver `t.ty!() x = 3;` (the
+    expansion is the start of a statement) and `return t.half!() 1;`
+    (the expansion is part of an expression) are errors; with a
+    receiver that is not dependent both work, because the tokens are
+    pasted in place. Cannot be deferred for the same reason as 101.
+103. **Checks done on the template definition do not see a deferred
+    expansion**: a constexpr function template whose only `return` comes
+    from a deferred statement macro is an error ("no return statement
+    in 'constexpr' function"), a non-constexpr one gets the
+    -Wreturn-type warning.
+104. **The raw-token macro of the enclosing scopes is looked up at the
+    definition** (it is an unqualified name without argument-dependent
+    lookup, as in hand-written code); only whether it is used, that is,
+    whether the receiver's class has member macros of that name, is
+    decided at instantiation. A macro declared after the template is
+    not found.
+105. **`t.name<targs>!(...)` with a type-dependent receiver** is always
+    an expression macro call (selected at instantiation); a raw-token
+    member macro is not considered. Template arguments on raw-token
+    macros are not supported anyway (item 79).
+106. **Statement position needs an unqualified or namespace-qualified
+    name** (item 86): `x.Base::set!(1);` is parsed as an expression, so a
+    raw-token member macro of `Base` whose expansion is a statement is
+    an error there, in and outside templates.
+107. **What counts as a raw-token member macro**: a static consteval
+    member function (not a member template) whose first two parameters
+    are `std::meta::token_sequence` and whose other parameters have
+    default arguments. A member that is not a macro is ignored
+    completely: it does not hide a macro of a base class or of an
+    enclosing scope either (ordinary name lookup would stop at it).
+108. **One more tentative parse per `x.name!(...)` statement**: at the
+    start of a statement the receiver is parsed once to learn its type
+    (member macros first), also when no member is involved.
+109. **A deferred macro runs once per instantiation**, not once per
+    call in the source; a macro with side effects (`queue_injection`,
+    counters) sees the difference.
+110. **`goto` labels in a deferred statement expansion** were not
+    tried. `break`, `continue` and `case` work (the parser's loop and
+    switch state of the call is recorded).
+
 ## M6: templates
 
-93. **Packs are not visible by name in tokens injected at instantiation.**
+111. **Packs are not visible by name in tokens injected at instantiation.**
     A template parameter pack (`sizeof...(Ts)`, `Ts...`) is "not
     declared"; a function parameter pack (`ts`) likewise (GCC names the
     instantiated parameters `ts#0`, ...). Everything else is bound by
@@ -582,7 +677,7 @@ above.
     once), which costs `typename`/`template` in the tokens.
     Test: `template-neg.C`.
 
-94. **Injected members are checked eagerly**: changed (M6 follow-up).
+112. **Injected members are checked eagerly**: changed (M6 follow-up).
     The body of a member function injected into a class template
     specialization is parsed when the function is first needed. Still
     parsed when the class is instantiated: default arguments,
@@ -602,11 +697,11 @@ above.
       it is not reported (a template member is at least parsed once).
     Tests: `template-lazy-bodies.C`, `template-lazy-bodies-neg.C`.
 
-95. **Never a substitution failure.** Errors in injected tokens are hard
+113. **Never a substitution failure.** Errors in injected tokens are hard
     errors, also when the instantiation was triggered from a SFINAE
     context or a requires-expression (the parser has no `complain`).
 
-96. **The template's own code cannot name what a block injects**, in
+114. **The template's own code cannot name what a block injects**, in
     class and function templates alike (two-phase lookup; P4380R1 §2.1
     notes the problem and leaves it). Inject the using code as well.
     Declarations injected into a function body are visible to later
@@ -614,11 +709,11 @@ above.
     Tests: `template-template-late-name-lookup.C`,
     `template-function-template-nondependent-block.C`.
 
-97. **`break`, `continue`, `case` in statements injected at instantiation**:
+115. **`break`, `continue`, `case` in statements injected at instantiation**:
     fixed (M6 follow-up). The loop and switch context of the block is
     recorded when the template is parsed. Test: `template-loop-context.C`.
 
-98. **Where lookup happens is GCC's point of instantiation.** For function
+116. **Where lookup happens is GCC's point of instantiation.** For function
     templates usually the end of the translation unit: later declarations
     are found, and `queue_injection(ns, ...)` from a function template
     body takes effect only then (a `static_assert` right after the first
@@ -626,14 +721,14 @@ above.
     expression are instantiated earlier. Same program, different result
     depending on how the function is first used.
 
-99. **Parameter names are bound, not hygienic.** Any `T` in the tokens
+117. **Parameter names are bound, not hygienic.** Any `T` in the tokens
     that is not a member of the class means the template argument, also in
     tokens made by a library function that meant some other `T`. A
     non-type parameter is bound as a constant of the argument's value (a
     prvalue; for a class-type parameter the template parameter object's
     identity is lost).
 
-100. **An access specifier in injected tokens**: fixed (M6 follow-up). It
+118. **An access specifier in injected tokens**: fixed (M6 follow-up). It
     lasts until the next access-specifier written in the template, as
     outside templates. Not covered: a member enumeration of the pattern
     that follows keeps its written access. Each access-specifier written
@@ -641,7 +736,7 @@ above.
     `-ftoken-injection` only); module streaming of such a class was not
     tried. Test: `template-access-specifier.C`.
 
-101. **Not tested**: modules and PCH; `#pragma` in the tokens (segfaulted
+119. **Not tested**: modules and PCH; `#pragma` in the tokens (segfaulted
     in the spike); blocks in local classes of function templates; friend
     declarations and deduction guides in injected tokens; a generic lambda
     whose block names an enclosing local it captures only implicitly (the
@@ -650,7 +745,7 @@ above.
     checking order when an injected member is needed while the class is
     still being instantiated.
 
-102. **A block that depends on no template parameter is still evaluated
+120. **A block that depends on no template parameter is still evaluated
     for every instantiation** (the user decided the semantics stay; a
     cache of the queued sequences was considered and not built). GCC has
     no "non-dependent" notion for these blocks: the block is a lambda
@@ -671,13 +766,13 @@ above.
 
 Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
 
-103. **`[:R:]{args}` with a dependent splice is not parsed** ("expected ';'
+121. **`[:R:]{args}` with a dependent splice is not parsed** ("expected ';'
     before '{' token", then "a splice of constructor ... must be followed by
     an argument list" at instantiation). Braces are taken only after a
     splice already known to designate a constructor; see X5 decision 8.
     Use parentheses in templates.
 
-104. **Corners of the braced form** (it is list-initialization with the
+122. **Corners of the braced form** (it is list-initialization with the
     spliced constructor, X5 decision 8). An empty list and a list for an
     aggregate class are passed as plain arguments: `[:il_ctor:]{}` is a call
     with no arguments ("no matching function"; write `[:il_ctor:]({})` for
@@ -687,7 +782,7 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
     'S::S(<brace-enclosed initializer list>)'`). Narrowing of a non-constant is the `-Wnarrowing` warning,
     not an error, as for `T{x}` in GCC.
 
-105. **Access is checked for a destructor splice.** `p->[:private_dtor:]()`
+123. **Access is checked for a destructor splice.** `p->[:private_dtor:]()`
     is "is private within this context", although a constructor splice does
     not check access. This is what member function splices in a class member
     access do in this implementation (`p->[:private_memfn:]()` is rejected
@@ -695,16 +790,16 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
     them. P2996 says a splice does not check access, so the existing
     behaviour may itself be a bug; unresolved which way to go.
 
-106. **A parenthesized callee is rejected**: `([:ctor:])(1)` and
+124. **A parenthesized callee is rejected**: `([:ctor:])(1)` and
     `(p->[:dtor:])()`. The check is "the token after the splice is `(`".
 
-107. **Not tried**: modules and PCH (a `SPLICE_EXPR` with the new flag bit
+125. **Not tried**: modules and PCH (a `SPLICE_EXPR` with the new flag bit
     is streamed like any other lang flag, unverified), coroutines, inherited
     constructors (`using B::B;` and a reflection of the inherited
     candidate), constructors of classes with virtual bases called from
     inside another constructor, `-fno-elide-constructors`, GC stress.
 
-108. **Found while testing, not caused by X5** (same with `-freflection`
+126. **Found while testing, not caused by X5** (same with `-freflection`
     alone): `^^T::~T` with a dependent `T` inside a template is an ICE in
     `tsubst_expr` (pt.cc, `BIT_NOT_EXPR` case, `gcc_checking_assert
     (no_name_lookup_flag)`); use a consteval function that finds the
@@ -715,7 +810,7 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
 
 ## M10: declaration cloning
 
-109. **Dependent expressions and complex dependent types are carried as
+127. **Dependent expressions and complex dependent types are carried as
     trees, valid at one template depth only** (IMPLEMENTATION_NOTES M10,
     "What a dependent tree in a token means"). A clone of a function
     template injected where its template parameter list is deeper or
@@ -725,16 +820,16 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
     checks the depth. Members of a class template *pattern* cannot be
     reached at all (no reflection of them outside the template).
 
-110. **`stringize` of a head does not show the clone's names inside tree
+128. **`stringize` of a head does not show the clone's names inside tree
     tokens**: a constraint prints as `requires(__container_compatible_range<_Rg, int>)`,
     a dependent default as `T()`, with the source's parameter names, and
     names lose their qualification. A string default argument prints
     without quotes. The tokens are right; the text is not re-lexable.
 
-111. **noexcept is always stripped**; `make_noexcept` cannot restore a
+129. **noexcept is always stripped**; `make_noexcept` cannot restore a
     conditional `noexcept(expr)`.
 
-112. **Constraints.** A trailing requires-clause of a non-template member
+130. **Constraints.** A trailing requires-clause of a non-template member
     is dropped (decision 17). A type-constraint on a template parameter
     becomes a requires-clause after the template head, which is
     equivalent for satisfaction but not the same declaration for
@@ -742,7 +837,7 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
     constrained `auto` return type loses its constraint
     (`auto`). `template_parameter_list_for` drops constraints.
 
-113. **Default arguments not cloned or cloned weakly.** A default argument
+131. **Default arguments not cloned or cloned weakly.** A default argument
     of a member function of a class that is still being defined
     (`DEFERRED_PARSE`) is silently left out. Default arguments are the
     source's expression tree: no access check and no name lookup happen
@@ -750,14 +845,14 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
     and a braced-init-list with designators loses them. A lambda in a
     default argument was not tried.
 
-114. **Template parameters.** The parameters of a template template
+132. **Template parameters.** The parameters of a template template
     parameter are written without names and without defaults; a type in
     them that depends on another parameter of the same inner list is a
     tree. The type of a constant template parameter loses its typedef
     name (`std::size_t N` is `long unsigned int T1`). Only the innermost
     template parameter list is cloned.
 
-115. **`forwarding_call_for` limits**: the receiver must be of the source's
+133. **`forwarding_call_for` limits**: the receiver must be of the source's
     class when the member is cv- or ref-qualified (decision 7); a
     template whose non-deducible parameter comes after a pack gets no
     explicit template arguments (the call then fails to deduce); with
@@ -768,31 +863,31 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
     better match among the source class's overloads would win (not seen:
     the clone's parameter types are the source's).
 
-116. **Not cloned**: destructors (error), attributes, `virtual`, `inline`,
+134. **Not cloned**: destructors (error), attributes, `virtual`, `inline`,
     `friend`, `final`, contracts, explicit(bool) conditions (`explicit`
     is all or nothing), deduction guides, lambdas. A function with a
     deduced return type that has not been deduced clones as `auto`; once
     deduced, as the deduced type.
 
-117. **Misuse is a hard error, not `std::meta::exception`** (decision 3),
+135. **Misuse is a hard error, not `std::meta::exception`** (decision 3),
     and several messages name the builtin (`'__builtin_token_seq':
     argument is not a declaration description`). Splicing a description
     says "cannot use a data member specification in a splice expression".
 
-118. **Descriptions are not mangled or streamed** (`sorry` as a template
+136. **Descriptions are not mangled or streamed** (`sorry` as a template
     argument, like token sequences), and are not in `std.cc.in`.
 
-119. **Nothing can precede `\(d)` for a template**, and `constexpr \(d)`
+137. **Nothing can precede `\(d)` for a template**, and `constexpr \(d)`
     is a duplicate-specifier error when the source is already `constexpr`
     (decision 1); there is no way to ask for the head without its
     decl-specifiers or without its template head.
 
-120. **Explicit template arguments of member calls always use
+138. **Explicit template arguments of member calls always use
     `.template`**, and the member is found by the source's name in the
     receiver's class: if the receiver's class is derived and hides the
     name, the hiding function is called.
 
-121. **Not tested**: clones under GC stress, in modules, of functions with
+139. **Not tested**: clones under GC stress, in modules, of functions with
     C linkage, of coroutines, of members of unions or local classes, of
     function templates with a template-head on an outer class (member of
     a member template).
@@ -802,7 +897,7 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
 All commands here assume `-std=c++26 -ftoken-reflections` and
 `#include <meta>`.
 
-122. **Memory: the whole main token buffer is kept twice, and the copy
+140. **Memory: the whole main token buffer is kept twice, and the copy
     lives until the end of compilation.** `-ftoken-reflections` copies every
     token of the translation unit after lexing and never frees the copy; the buffer the parser uses is still freed
     when parsing ends. Measured on a file that includes `<meta>`, `<vector>`,
@@ -816,7 +911,7 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     After the integration merge the copy is shared with M7's when
     `-fproc-macro` is also given (item 61), so it exists at most once.
 
-123. **Only tokens of the main buffer are recorded.** A function, default
+141. **Only tokens of the main buffer are recorded.** A function, default
     argument or initializer whose tokens the parser reads from any other
     buffer has no token reflection and the query throws. No ordinary
     declaration in this tree is parsed from another buffer (not checked
@@ -828,30 +923,30 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     immutable `TOKEN_SEQ`, so the copy can be taken from there). Modules and
     PCH: nothing is streamed; an imported entity throws (not tested).
 
-124. **A defaulted parameter after a function parameter pack is not
+142. **A defaulted parameter after a function parameter pack is not
     found in a specialization.** The parameter is looked up by position in
     the pattern, and a pack shifts positions.
     `template <class... Ts> int f(Ts... ts, int last = 42);`
     `default_argument_of(parameters_of(^^f<int, long>)[2])` throws although
     `has_default_argument` is true.
 
-125. **A function's body is not available inside the function, and a
+143. **A function's body is not available inside the function, and a
     member function's body not inside its class.** The range is recorded
     when the parser has finished the body; bodies of member functions
     defined in the class are parsed at the end of the outermost enclosing
     class. `struct S { void f() {} static constexpr auto b =
     function_body_of(^^f); };` is an uncaught exception.
 
-126. **`#pragma` inside a body** comes back as pragma tokens that print as
+144. **`#pragma` inside a body** comes back as pragma tokens that print as
     `<pragma>` (M1 item 2). `int f() {` / `#pragma GCC diagnostic push` /
     `return 1; }`.
 
-127. **Tokens are GCC's, not the source spelling** (as for every sequence,
+145. **Tokens are GCC's, not the source spelling** (as for every sequence,
     M1 "Equality"): `int f(int a = 0x10)` gives `16`; a floating literal
     prints as `5.0e-1`; `"ab" "cd"` is two tokens. Alternative tokens and
     raw strings keep their spelling.
 
-128. **The contents of a nested token sequence literal are returned raw.**
+146. **The contents of a nested token sequence literal are returned raw.**
     The body tokens of `consteval auto gen(int n) { return ^^{ int v =
     \(n); }; }` are 15 tokens including `^^`, `{`, the backslash (kind
     `unknown`), `(`, `n`, `)`. That is the same as the M2 form of a nested
@@ -860,7 +955,7 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     is taken before the M2 `$` rewriting, item 19). Whether such a body
     parses again as intended needs injection and was not tried.
 
-129. **A friend function defined in a class template has no token
+147. **A friend function defined in a class template has no token
     reflection.** `template <class T> struct F { friend T fr(F f, T t)
     { return t; } };` with a matching namespace-scope
     `template <class T> T fr(F<T>, T);` and `F<int> x;`:
@@ -868,14 +963,14 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     its pattern (`token_refl_more_general`) does not find the friend's
     definition. A friend defined in a non-template class works.
 
-130. **`__transaction_atomic` / `__transaction_relaxed` function bodies**
+148. **`__transaction_atomic` / `__transaction_relaxed` function bodies**
     are returned whole, keyword included; never tested.
 
-131. **Error recovery is not considered.** After a syntax error in a body
+149. **Error recovery is not considered.** After a syntax error in a body
     the recorded range ends wherever the parser stopped, and the
     per-mem-initializer entries are whatever was recorded up to there.
 
-132. **GC rooting** (see items 1 and 25): the pristine buffer and both maps
+150. **GC rooting** (see items 1 and 25): the pristine buffer and both maps
     are GC roots; `token_refl_build` holds a new token vector in a local
     until `build_token_seq_reflection`, with no allocation of anything else
     in between.
@@ -885,21 +980,21 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     `--param ggc-min-expand=0 --param ggc-min-heapsize=0` gave no error and
     no internal compiler error. That is not a review.
 
-133. **No test of `-ftoken-reflections` together with injection**, because
+151. **No test of `-ftoken-reflections` together with injection**, because
     this tree has none. The two exit examples of the milestone (logging
     wrapper, moving initializers to another class) build the token
     sequence of the new declaration and check its text
     (`exit-logging-wrapper.C`, `exit-move-initializers.C`); they do not
     compile the result.
 
-134. **Delegating constructor: `member_initializers_of` gives the class,
+152. **Delegating constructor: `member_initializers_of` gives the class,
     never the target constructor** (user decision). Which constructor a
     delegation selects is not available from the token reflections; a
     caller that re-emits `: \(id(identifier_of(first))) \(second)` gets
     the class name, which is the right mem-initializer-id for a delegation
     only if the new class has that name.
 
-135. **`member_initializers_of`: dependent bases and pack expansions are
+153. **`member_initializers_of`: dependent bases and pack expansions are
     substituted at the query, with the class's template arguments only.**
     A mem-initializer-id that depends on a template parameter of a
     constructor template (not of the class) is substituted with the wrong
@@ -912,7 +1007,7 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     That null form is otherwise only for constructors of a dependent
     class, which no test reaches.
 
-136. **A function-body reflection is hidden from other metafunctions by
+154. **A function-body reflection is hidden from other metafunctions by
     replacing its handle, per argument.** Only direct `info` arguments are
     covered. A body reflection inside a range of `info` (`substitute`,
     `can_substitute`, `reflect_invoke`-like arguments) is not neutralized
@@ -921,31 +1016,31 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     `source_location_of` returns a default location and `can_substitute`
     with a body in the argument range returns without an exception.
 
-137. **Mangling of a body reflection as a template argument** is `fb`
+155. **Mangling of a body reflection as a template argument** is `fb`
     followed by the function's encoding; not demangled by anything, and
     for the body of a function template it is the same as for the
     template's pattern declaration. Only exercised by one variable template
     in `function-body.C`.
 
-138. **Class definitions: what `member_specification_tokens_of` does not
+156. **Class definitions: what `member_specification_tokens_of` does not
     give.** No class name, `final` or class attributes; the base-clause
-    and the class-key are separate (`base_clause_tokens_of`, item 142;
-    `class_key_of`, item 143). The tokens
+    and the class-key are separate (`base_clause_tokens_of`, item 160;
+    `class_key_of`, item 161). The tokens
     are the member-specification as written, so access defaults are
     implicit: the members of a `class` copied into a `struct` change
     access unless the caller uses `class_key_of`. Names are not qualified or resolved (`T`, a typedef of the
-    enclosing class, a macro-expanded name). Items 126-128 apply (pragmas,
+    enclosing class, a macro-expanded name). Items 144-146 apply (pragmas,
     GCC spellings, nested token sequence literals).
 
-139. **`class_definition_of` instantiates the class** (`complete_type`)
+157. **`class_definition_of` instantiates the class** (`complete_type`)
     when the argument is a specialization, and errors of that
     instantiation are hard errors, not exceptions. A specialization asked
     before a later, better matching partial specialization is declared is
     ill-formed in C++ anyway; here it silently keeps the earlier choice.
 
-140. **Not available for**: enums (out of scope), closure types, classes
+158. **Not available for**: enums (out of scope), closure types, classes
     completed by `define_aggregate`, classes that will come from injected
-    code (item 123), a class from inside its own definition (default member
+    code (item 141), a class from inside its own definition (default member
     initializers and static member initializers are inside; member
     function bodies are parsed after the closing brace, not tested).
     Type-only queries such as `is_class_type(def)` throw rather than
@@ -953,11 +1048,11 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     templates and member classes of partial specializations were not
     tested.
 
-141. **Mangling** of a class-definition reflection as a template argument
+159. **Mangling** of a class-definition reflection as a template argument
     is `cd` + the type's mangling (project invention; one variable
     template in `class-definition.C` uses it).
 
-142. **`base_clause_tokens_of` returns the pattern's tokens for a
+160. **`base_clause_tokens_of` returns the pattern's tokens for a
     specialization.** `template <class T, class... Bs> struct Tmpl :
     Mixin<T>, Bs... {};` gives `Mixin<T>, Bs...` for `Tmpl<int, A, B>`;
     pasted into a non-template class it does not compile. Names are not
@@ -968,7 +1063,7 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     template, a member class of a partial specialization, `decltype` /
     splice base-specifiers.
 
-143. **`class_key_of` is derived, not recorded.** It reads
+161. **`class_key_of` is derived, not recorded.** It reads
     `CLASSTYPE_DECLARED_CLASS` / `UNION_TYPE` of the type whose definition
     was found. A union cannot be a specialization of a non-union template
     (GCC rejects it), so the union case is only tested for plain and
@@ -978,58 +1073,77 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
 
 ## X4 native_call
 
-144. **No positive dg test.** A working `native_call` needs a shared
+162. **No positive dg test.** A working `native_call` needs a shared
     library built before the test; only the error paths are in
     `g++.dg/token-injection/native-call-*.C`. The positive path is the
     CMake example in `contrib/token-injection/example` (CTest), run by
     hand.
-145. **An exception leaving a native function kills the compiler**
+163. **An exception leaving a native function kills the compiler**
     (`terminate`, then "internal compiler error: Aborted"). So does a
     crash in it; it runs in the compiler process with no isolation.
-146. **A failing evaluation can call again.** When the constant evaluation
+164. **A failing evaluation can call again.** When the constant evaluation
     around a `native_call` fails for another reason, GCC evaluates the
     expression again to print diagnostics (up to three times), and the
     native function runs each time. Errors of `native_call` itself are
     printed up to three times for the same reason.
-147. **Host only.** The library runs in the compiler: it must be built for
+165. **Host only.** The library runs in the compiler: it must be built for
     the host. Cross compilers need a second, native toolchain for the
     macro library; `NativeMacros.cmake` does not handle that.
-148. **libstdc++ of the macro library.** cc1plus has its own libstdc++
+166. **libstdc++ of the macro library.** cc1plus has its own libstdc++
     linked statically and exports some of its symbols; libraries are
     loaded with `RTLD_DEEPBIND` so that they use the libstdc++.so they
     were linked against, which must be found at load time (rpath or
     `LD_LIBRARY_PATH`). Two libstdc++ copies in one process: fine for
     strings and file streams, untested for `std::cout`/locale use.
-149. **`std::string_view` ABI is assumed**, not taken from the library:
+167. **`std::string_view` ABI is assumed**, not taken from the library:
     `{ size_t len; const char *ptr; }` in registers. Right for libstdc++
     on x86-64 and AArch64; a macro library built against another
     standard library with a different layout would break silently.
-150. **Entity and value tokens lose their identity**: they reach the
+168. **Entity and value tokens lose their identity**: they reach the
     native function as printed text (`^^forty`, `^^int`, `7`), and
     returning that text does not give the entity back (`^^forty` is lexed
     as a reflect-expression of the name).
-151. **Not tracked as a dependency by the compiler.** `-M` output does not
+169. **Not tracked as a dependency by the compiler.** `-M` output does not
     list the macro libraries or the files a native function reads; the
     CMake helper adds the library dependency, the example adds the
     embedded file by hand (`OBJECT_DEPENDS`).
-152. **Libraries are loaded at the first call**, so a wrong path in
+170. **Libraries are loaded at the first call**, so a wrong path in
     `-fnative-macro-lib=` is silent in a translation unit that never
     calls `native_call`. A path without a slash is searched like a system
     library.
-153. **`PUBLIC`/`INTERFACE` in `target_native_macros`** propagate the
+171. **`PUBLIC`/`INTERFACE` in `target_native_macros`** propagate the
     option only; consumers get neither the build-order dependency nor the
     recompile-on-change dependency.
-154. **Speculative folds see a non-constant.** A `native_call` reached from
+172. **Speculative folds see a non-constant.** A `native_call` reached from
     an evaluation that is not manifestly constant-evaluated is treated as
     non-constant so that the function is not run twice; no case was found
     where that is the only evaluation, but if there is one the diagnostic
     will be "call to consteval function is not a constant expression".
-155. **Modules and PCH**: untested. No `invoke.texi` entry for the flags.
+173. **Modules and PCH**: untested. No `invoke.texi` entry for the flags.
+
+174. **Windows: MinGW-built macro DLLs only.** The lookup uses the Itanium
+    mangled name and the call assumes the `std::string_view` of libstdc++;
+    a DLL built by MSVC (or clang-cl) has neither. Item 166
+    (`RTLD_DEEPBIND`) does not apply on Windows; instead the DLL must find
+    its own C++ runtime, hence `-static` (IMPLEMENTATION_NOTES, Windows
+    hosts).
+175. **Windows: ANSI paths.** `LoadLibraryExA` takes the path in the ANSI
+    code page; a path with characters outside it fails to load.
+176. **Windows: the package must be unpacked to a short directory.** Not
+    specific to native_call: the driver reaches the target libstdc++
+    headers as `<pkg>/bin/../lib/gcc/x86_64-w64-mingw32/17.0.0/../../../../include/c++/17.0.0/x86_64-w64-mingw32/bits/...`,
+    which passes MAX_PATH (260) when `<pkg>` is longer than about 145
+    characters ("bits/error_constants.h: No such file or directory").
+    Workaround: unpack higher up, or add
+    `-isystem <8.3 short path of pkg>/include/c++/17.0.0/x86_64-w64-mingw32`.
 
 ## Integration (2026-12-01)
 
-156. **A receiver macro in tokens injected into a template follows member
-    first.** M6 parses injected tokens at instantiation as non-dependent
+177. **A receiver macro in tokens injected into a template followed member
+    first**: resolved by the mainline round of 2026-12-02 (`!` matches
+    macros only; a type-dependent receiver waits for instantiation), so the
+    injected call and the call written in the template now agree
+    (`integration-receiver-injected.C`). What it was: M6 parses injected tokens at instantiation as non-dependent
     code, so for `held.name!()` the member-first rule of the mainline
     follow-up applies: if the receiver's class has a member `name`, that
     member is selected (and is an error unless it is an annotated
@@ -1038,19 +1152,3 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     macro when the template is parsed (item 84). So moving code from a
     template into injected tokens can change which macro a call means.
     `integration-template-macros.C` uses a macro name that is no member.
-
-157. **Windows: MinGW-built macro DLLs only.** The lookup uses the Itanium
-    mangled name and the call assumes the `std::string_view` of libstdc++;
-    a DLL built by MSVC (or clang-cl) has neither. Item 148
-    (`RTLD_DEEPBIND`) does not apply on Windows; instead the DLL must find
-    its own C++ runtime, hence `-static` (IMPLEMENTATION_NOTES, Windows
-    hosts).
-158. **Windows: ANSI paths.** `LoadLibraryExA` takes the path in the ANSI
-    code page; a path with characters outside it fails to load.
-159. **Windows: the package must be unpacked to a short directory.** Not
-    specific to native_call: the driver reaches the target libstdc++
-    headers as `<pkg>/bin/../lib/gcc/x86_64-w64-mingw32/17.0.0/../../../../include/c++/17.0.0/x86_64-w64-mingw32/bits/...`,
-    which passes MAX_PATH (260) when `<pkg>` is longer than about 145
-    characters ("bits/error_constants.h: No such file or directory").
-    Workaround: unpack higher up, or add
-    `-isystem <8.3 short path of pkg>/include/c++/17.0.0/x86_64-w64-mingw32`.

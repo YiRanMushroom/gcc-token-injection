@@ -99,7 +99,7 @@ int t = thrower!(1);
 // { dg-error "'decltype.auto. mixed.int.' is an expression macro: write 'mixed!....." "" { target *-*-* } 27 }
 // { dg-error "'decltype.auto. macro_fn.int.' is an expression macro: write 'macro_fn" "" { target *-*-* } 28 }
 // { dg-error "'decltype.auto. macro_fn.int.' is an expression macro: write 'macro_fn" "" { target *-*-* } 30 }
-// { dg-error "'value!' selects 'constexpr int S::value.. const', which is not an exp" "" { target *-*-* } 40 }
+// { dg-error "macro 'value' has not been declared" "" { target *-*-* } 40 }
 // { dg-error "'decltype.auto. S::self.. const' is an expression macro: write 'self!." "" { target *-*-* } 41 }
 // { dg-message "in expansion of macro 'm_stmt'" "" { target *-*-* } 61 }
 // { dg-error "expected primary-expression before 'if'" "" { target *-*-* } 44 }

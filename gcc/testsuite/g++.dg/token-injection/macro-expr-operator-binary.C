@@ -1,11 +1,8 @@
 // P4380R1 §3.4, project form (macro_expr) — macro_expr on a binary operator declaration: short-circuiting `or` / `and` for a user type; the call site writes the operator, no `!`
 // PROJECT DESIGN (milestones-r1.md M8, operator form).  The paper's version
 // is an operator macro, `__macro operator or(...)`.
-// DECISION NEEDED: operand passing for the operator form — receiver empty, args = the operands' tokens joined by commas.
-// The coordinator's default.  So `a or b` gives args `a , b`; the impl splits
-// with split_commas.  An operand containing a top-level comma cannot occur
-// (it would need parentheses), but one containing `<` `,` `>` can
-// (basic.C has the same question for calls).
+// Operand passing (user decision 2026-12-01): like a.f!(b), the left (or only)
+// operand's tokens are the receiver and the right operand's tokens are args.
 // { dg-do run { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 
@@ -19,13 +16,10 @@ struct Bool {
 };
 
 consteval auto or_impl(seq receiver, seq args) -> seq {
-  if (not receiver.empty()) throw "operator form passes no receiver";
-  auto p = std::meta::split_commas(args);
-  return ^^{ (static_cast<bool>(\(p[0])) ? ::Bool{true} : ::Bool{static_cast<bool>(\(p[1]))}) };
+  return ^^{ (static_cast<bool>(\(receiver)) ? ::Bool{true} : ::Bool{static_cast<bool>(\(args))}) };
 }
-consteval auto and_impl(seq, seq args) -> seq {
-  auto p = std::meta::split_commas(args);
-  return ^^{ (static_cast<bool>(\(p[0])) ? ::Bool{static_cast<bool>(\(p[1]))} : ::Bool{false}) };
+consteval auto and_impl(seq receiver, seq args) -> seq {
+  return ^^{ (static_cast<bool>(\(receiver)) ? ::Bool{static_cast<bool>(\(args))} : ::Bool{false}) };
 }
 
 [[=std::meta::macro_expr(^^or_impl)]]  decltype(auto) operator or(Bool, Bool);

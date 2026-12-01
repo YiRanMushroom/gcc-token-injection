@@ -1,7 +1,8 @@
 // P4380R1 §3.4, project form (macro_expr) — annotated operators take part in ordinary operator overload resolution: selected by operand type, mixed with unannotated and built-in candidates, found by ADL
 // PROJECT DESIGN (milestones-r1.md M8, operator form): the expansion happens
 // "when overload resolution selects the annotated declaration".
-// DECISION NEEDED: operand passing for the operator form — receiver empty, args = the operands' tokens joined by commas.
+// Operand passing (user decision 2026-12-01): like a.f!(b), the left (or only)
+// operand's tokens are the receiver and the right operand's tokens are args.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 
@@ -15,17 +16,14 @@ namespace lib {
   struct Seconds { double v; };
   struct Speed { double v; };
 
-  consteval auto add_impl(seq, seq args) -> seq {
-    auto p = std::meta::split_commas(args);
-    return ^^{ ::lib::Meters{(\(p[0])).v + (\(p[1])).v} };
+  consteval auto add_impl(seq receiver, seq args) -> seq {
+    return ^^{ ::lib::Meters{(\(receiver)).v + (\(args)).v} };
   }
-  consteval auto div_impl(seq, seq args) -> seq {
-    auto p = std::meta::split_commas(args);
-    return ^^{ ::lib::Speed{(\(p[0])).v / (\(p[1])).v} };
+  consteval auto div_impl(seq receiver, seq args) -> seq {
+    return ^^{ ::lib::Speed{(\(receiver)).v / (\(args)).v} };
   }
-  consteval auto scale_impl(seq, seq args) -> seq {
-    auto p = std::meta::split_commas(args);
-    return ^^{ ::lib::Meters{(\(p[0])).v * (\(p[1]))} };
+  consteval auto scale_impl(seq receiver, seq args) -> seq {
+    return ^^{ ::lib::Meters{(\(receiver)).v * (\(args))} };
   }
 
   // Three annotated operators and an ordinary one, by operand type.
@@ -53,9 +51,8 @@ auto e1 = s / m;                                // no match
 auto e2 = m * m;
 
 // Operator templates and constraints.
-consteval auto eq_impl(seq, seq args) -> seq {
-  auto p = std::meta::split_commas(args);
-  return ^^{ ((\(p[0])).v == (\(p[1])).v) };
+consteval auto eq_impl(seq receiver, seq args) -> seq {
+  return ^^{ ((\(receiver)).v == (\(args)).v) };
 }
 template <class T>
 concept quantity = requires (T t) { { t.v } -> std::convertible_to<double>; };
@@ -73,6 +70,6 @@ constexpr bool e3 = m != m;
 static_assert(((m + m) / s).v == 6);            // args of `/`: ( m + m ) , s
 static_assert((m + m + m).v == 18);             // args of the outer `+`: m + m , m
 
-// { dg-error "no match for 'operator.' in 's . m' .operand types are 'const lib::Sec" "" { target *-*-* } 52 }
-// { dg-error "no match for 'operator.' in 'm . m' .operand types are 'const lib::Met" "" { target *-*-* } 53 }
-// { dg-error "expression macro 'decltype.auto. operator==.T, T. .with T = lib::Meter" "" { target *-*-* } 69 }
+// { dg-error "no match for 'operator.' in 's . m' .operand types are 'const lib::Sec" "" { target *-*-* } 50 }
+// { dg-error "no match for 'operator.' in 'm . m' .operand types are 'const lib::Met" "" { target *-*-* } 51 }
+// { dg-error "expression macro 'decltype.auto. operator==.T, T. .with T = lib::Meter" "" { target *-*-* } 66 }

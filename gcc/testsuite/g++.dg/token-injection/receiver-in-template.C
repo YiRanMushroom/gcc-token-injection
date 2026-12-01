@@ -1,8 +1,7 @@
-// P4380R1 §3.10, project form (receiver macro) — t.name!(...) inside a template, with a type-dependent t, is expanded when the template is parsed
-// PROJECT DESIGN (milestones-r1.md M7): the name is found by ordinary lookup
-// and the receiver is passed as tokens, so nothing depends on the receiver's
-// type; the invocation is expanded once, at the template definition, and the
-// expansion is ordinary dependent code (as for M4 macros, m6/macro-in-template.C).
+// P4380R1 §3.10, project form (receiver macro) — t.name!(...) inside a template, with a type-dependent t, is looked up and expanded at instantiation
+// PROJECT DESIGN (user decision 2026-12-02): the member macros of the
+// receiver's class come first, so with a type-dependent receiver nothing
+// is decided at the template definition, as for a hand-written call t.name(...).
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 
@@ -41,14 +40,14 @@ constexpr auto lam = [](auto v, auto w) { return v.plus!(w); };
 static_assert(lam(1, 2) == 3);
 static_assert(lam(1.5, 2) == 3.5);
 
-// The macro runs once per invocation in the source, not per specialization,
-// and sees the tokens `t`, whatever T is.
+// The macro runs once per specialization and sees the tokens `t`,
+// whatever T is.
 template <class T>
 constexpr int tokens(T t) { return t.ntok!(); }
 static_assert(tokens(0) == 1 and tokens(Two{}) == 1);
 
-// An error in the macro call is reported at the definition, without any
-// instantiation; an error in the dependent expansion at instantiation.
+// Nothing is reported without an instantiation; an error in the expansion
+// comes at instantiation.
 template <class T>
 int never_instantiated(T t) {
   return t.no_such_macro!();
@@ -57,13 +56,11 @@ template <class T>
 constexpr int needs_size(T t) { return t.size!(); }
 constexpr int bad = needs_size(0);
 
-// The macro must be declared before the template that uses it; it is not
-// looked up again at instantiation and ADL does not apply.
+// The raw-token macro in scope is looked up by name at the definition (as
+// an unqualified name in hand-written code); ADL does not apply to it.
 template <class T>
 constexpr int early(T t) { return t.later!(); }
 consteval auto later(seq receiver, seq) -> seq { return receiver; }
 
-// Selecting an implementation by the type of `t` at instantiation is not
-// possible for a raw-token macro; that is what m8/dependent.C does.
-
-// { dg-error "request for member 'size' in 't', which is of non-class type 'int'" "" { target *-*-* } 13 }
+// { dg-message "in expansion of macro 'size'" "" { target *-*-* } 56 }
+// { dg-error "request for member 'size' in 't', which is of non-class type 'int'" "" { target *-*-* } 12 }
