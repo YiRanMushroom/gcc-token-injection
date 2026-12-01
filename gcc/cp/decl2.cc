@@ -6784,6 +6784,13 @@ mark_used (tree decl, tsubst_flags_t complain /* = tf_warning_or_error */)
      instantiated for reduction clauses which inline them by hand directly.
      OpenMP declared mappers are used implicitly so must be instantiated
      before they can be detected.  */
+  /* M6: the body of an injected member function is parsed when its
+     return type or its value in a constant expression is needed.  */
+  if (flag_token_injection
+      && TREE_CODE (decl) == FUNCTION_DECL
+      && (undeduced_auto_decl (decl) || DECL_DECLARED_CONSTEXPR_P (decl)))
+    cp_maybe_parse_injected_body (decl);
+
   if (undeduced_auto_decl (decl)
       || (VAR_P (decl)
 	  && VAR_HAD_UNKNOWN_BOUND (decl))
@@ -6825,6 +6832,10 @@ mark_used (tree decl, tsubst_flags_t complain /* = tf_warning_or_error */)
     return true;
 
   DECL_ODR_USED (decl) = 1;
+
+  /* M6: ... or when the function is odr-used.  */
+  if (flag_token_injection)
+    cp_maybe_parse_injected_body (decl);
   if (DECL_CLONED_FUNCTION_P (decl))
     DECL_ODR_USED (DECL_CLONED_FUNCTION (decl)) = 1;
 

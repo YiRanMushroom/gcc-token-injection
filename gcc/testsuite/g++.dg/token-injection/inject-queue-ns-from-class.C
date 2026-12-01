@@ -33,4 +33,4 @@ int f() {
 }
 
 // From a class template (the block runs at instantiation, §2.1): milestone
-// M6; see inject-template-sorry.C.
+// M6; see template-immediate.C.

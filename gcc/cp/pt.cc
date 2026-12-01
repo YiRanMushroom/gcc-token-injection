@@ -3114,7 +3114,10 @@ check_explicit_specialization (tree declarator,
 	ok:;
 	}
 
-      if (ctype && CLASSTYPE_TEMPLATE_INSTANTIATION (ctype))
+      if (ctype && CLASSTYPE_TEMPLATE_INSTANTIATION (ctype)
+	  /* M6: a member template declared by tokens injected into the
+	     instantiation is a new template.  */
+	  && !TYPE_BEING_DEFINED (ctype))
 	/* This is a specialization of a member template, without
 	   specialization the containing class.  Something like:
 
@@ -12888,6 +12891,10 @@ perform_instantiation_time_access_checks (tree tmpl, tree targs)
       }
 }
 
+/* M6: true while instantiate_class_template hands a member consteval
+   block to tsubst_stmt.  */
+static bool consteval_block_member_p;
+
 /* If the template T that we're about to instantiate contained errors at
    parse time that we downgraded into warnings or suppressed, diagnose the
    error now to render the TU ill-formed (if the TU has not already been
@@ -13109,6 +13116,23 @@ instantiate_class_template (tree type)
      correctly.  This is precisely analogous to what we do in
      begin_class_definition when defining an ordinary non-template
      class.  */
+  /* M6: a consteval block of the pattern may inject tokens, which are
+     parsed in the scope of TYPE and name the template parameters.  */
+  bool inject_p = false;
+  if (flag_token_injection)
+    for (member = CLASSTYPE_DECL_LIST (pattern); member;
+	 member = TREE_CHAIN (member))
+      if (TREE_CODE (TREE_VALUE (member)) == STATIC_ASSERT
+	  && CONSTEVAL_BLOCK_P (TREE_VALUE (member)))
+	inject_p = true;
+  /* The access-specifier that injected tokens left in effect; it applies
+     to the members of the pattern up to the next access-specifier written
+     there.  */
+  tree injected_access = NULL_TREE;
+  if (inject_p)
+    cp_begin_class_instantiation_injection
+      (DECL_TEMPLATE_PARMS (t ? TI_TEMPLATE (t) : templ), args);
+
   pushclass (type);
 
   /* Now check accessibility of the types named in its base-clause,
@@ -13151,6 +13175,13 @@ instantiate_class_template (tree type)
 		     because that does too much work -- creating an
 		     implicit typedef, which we've already done.  */
 		  set_identifier_type_value (name, TYPE_NAME (newtag));
+		  if (injected_access)
+		    {
+		      TREE_PRIVATE (TYPE_NAME (newtag))
+			= injected_access == access_private_node;
+		      TREE_PROTECTED (TYPE_NAME (newtag))
+			= injected_access == access_protected_node;
+		    }
 		  maybe_add_class_template_decl_list (type, newtag, false);
 		  TREE_PUBLIC (TYPE_NAME (newtag)) = true;
 		  determine_visibility (TYPE_NAME (newtag));
@@ -13167,6 +13198,8 @@ instantiate_class_template (tree type)
 		--processing_template_decl;
 
 	      set_current_access_from_decl (r);
+	      if (injected_access)
+		current_access_specifier = injected_access;
 	      finish_member_declaration (r);
 	      /* Instantiate members marked with attribute used.  */
 	      if (r != error_mark_node && DECL_PRESERVE_P (r))
@@ -13182,8 +13215,28 @@ instantiate_class_template (tree type)
 	  else
 	    {
 	      /* Build new TYPE_FIELDS.  */
-              if (TREE_CODE (t) == STATIC_ASSERT)
-		tsubst_stmt (t, args, tf_warning_or_error, NULL_TREE);
+              if (TREE_CODE (t) == STATIC_ASSERT
+		  && STATIC_ASSERT_ACCESS_MARKER_P (t))
+		/* M6: an access-specifier of the pattern.  */
+		injected_access = NULL_TREE;
+	      else if (TREE_CODE (t) == STATIC_ASSERT)
+		{
+		  tree access = NULL_TREE;
+		  if (CONSTEVAL_BLOCK_P (t))
+		    {
+		      access = (injected_access ? injected_access
+				: TREE_PRIVATE (t) ? access_private_node
+				: TREE_PROTECTED (t) ? access_protected_node
+				: access_public_node);
+		      current_access_specifier = access;
+		    }
+		  {
+		    temp_override<bool> ovr (consteval_block_member_p, true);
+		    tsubst_stmt (t, args, tf_warning_or_error, NULL_TREE);
+		  }
+		  if (access && current_access_specifier != access)
+		    injected_access = current_access_specifier;
+		}
 	      else if (TREE_CODE (t) != CONST_DECL)
 		{
 		  tree r;
@@ -13277,6 +13330,8 @@ instantiate_class_template (tree type)
 			    && DECL_ARTIFICIAL (r)))
 			{
 			  set_current_access_from_decl (r);
+			  if (injected_access)
+			    current_access_specifier = injected_access;
 			  finish_member_declaration (r);
 			}
 		    }
@@ -13424,6 +13479,8 @@ instantiate_class_template (tree type)
     mark_used (x);
 
   popclass ();
+  if (inject_p)
+    cp_end_class_instantiation_injection ();
   pop_scope (pushed_scope);
   maximum_field_alignment = saved_maximum_field_alignment;
   maybe_pop_from_top_level (push_to_top);
@@ -20486,6 +20543,8 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
     case STATIC_ASSERT:
       {
 	tree condition, message;
+	bool member_p = consteval_block_member_p;
+	consteval_block_member_p = false;
 
 	++c_inhibit_evaluation_warnings;
 	condition = tsubst_expr (STATIC_ASSERT_CONDITION (t), args,
@@ -20498,15 +20557,34 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 				PAREN_EXPR, TREE_TYPE (message), message);
 	--c_inhibit_evaluation_warnings;
 
-	finish_static_assert (condition, message,
-                              STATIC_ASSERT_SOURCE_LOCATION (t),
-			      /*member_p=*/false, /*show_expr_p=*/true,
-			      CONSTEVAL_BLOCK_P (t));
-	/* M3: injection from a consteval block in a template is M6.  */
-	if (CONSTEVAL_BLOCK_P (t) && cxx_take_pending_injections ())
-	  sorry_at (STATIC_ASSERT_SOURCE_LOCATION (t),
-		    "token injection from a %<consteval%> block in a "
-		    "template");
+	{
+	  /* M6: immediate_injection parses during the evaluation.  */
+	  tree fn = NULL_TREE;
+	  if (CONSTEVAL_BLOCK_P (t))
+	    if (tree call = extract_call_expr (condition))
+	      if (call != error_mark_node)
+		fn = cp_get_callee_fndecl_nofold (call);
+	  temp_override<int> ovk (cp_inst_block_kind,
+				  fn ? 1 + member_p : 0);
+	  temp_override<tree> ovc (cp_inst_block_closure,
+				   fn ? DECL_CONTEXT (fn) : NULL_TREE);
+	  temp_override<tree> ova (cp_inst_block_args, args);
+	  temp_override<int> ovs (cp_consteval_block_in_statement,
+				  CONSTEVAL_BLOCK_P (t)
+				  ? STATIC_ASSERT_IN_STATEMENT (t) : 0);
+	  finish_static_assert (condition, message,
+				STATIC_ASSERT_SOURCE_LOCATION (t),
+				/*member_p=*/false, /*show_expr_p=*/true,
+				CONSTEVAL_BLOCK_P (t));
+	}
+	/* M6: parse what the block queued, here in the instantiation.  */
+	if (CONSTEVAL_BLOCK_P (t))
+	  if (tree queue = cxx_take_pending_injections ())
+	    {
+	      temp_override<int> ovs (cp_consteval_block_in_statement,
+				      STATIC_ASSERT_IN_STATEMENT (t));
+	      cp_inject_at_instantiation (queue, member_p, args);
+	    }
       }
       break;
 
@@ -28675,6 +28753,12 @@ do_type_instantiation (tree t, tree storage, tsubst_flags_t complain)
 	 instantiation, provided that the associated constraints, if
 	 any, of that member are satisfied by the template arguments
 	 of the explicit instantiation.  */
+  /* M6: an explicit instantiation definition also needs the bodies of
+     the injected member functions.  */
+  if (flag_token_injection && !extern_p)
+    for (tree fld = TYPE_FIELDS (t); fld; fld = DECL_CHAIN (fld))
+      cp_maybe_parse_injected_body (fld);
+
   for (tree fld = TYPE_FIELDS (t); fld; fld = DECL_CHAIN (fld))
     if ((VAR_P (fld)
 	 || (TREE_CODE (fld) == FUNCTION_DECL

@@ -258,7 +258,6 @@ struct GTY(()) omp_begin_declare_variant_map_entry {
 /* The cp_parser structure represents the C++ parser.  */
 
 struct cp_parser;
-/* M3: GC root chain for the parsers made for namespace injections.  */
 /* M8: what a MACRO_EXPR_CALL needs at instantiation.  */
 struct GTY(()) late_macro_entry {
   /* The name of the macro and what its lookup found (or null).  */
@@ -275,8 +274,16 @@ struct GTY(()) late_macro_entry {
   bool arrow;
 };
 
+/* M3: GC root chain for the parsers made for namespace injections and
+   (M6) for injections during template instantiation.  */
 struct GTY(()) injection_parser_frame {
   struct cp_parser *parser;
+  /* M6: for the parser of a class template instantiation, the one-token
+     buffer its bottom lexer reads.  */
+  vec<cp_token, va_gc> *base;
+  /* M6: the template parameters and arguments of that instantiation.  */
+  tree tparms;
+  tree targs;
   struct injection_parser_frame *prev;
 };
 

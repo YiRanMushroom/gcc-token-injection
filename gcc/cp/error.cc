@@ -4261,6 +4261,10 @@ print_instantiation_full_context (diagnostics::text_sink &text_output)
 			"iteration %E:\n")
 		   : p->list_p ()
 		   ? G_("%s%s%sIn substitution of %qS:\n")
+		   : (TREE_CODE (p->tldcl) == FUNCTION_DECL
+		      && !DECL_TEMPLATE_INFO (p->tldcl))
+		   /* M6: the lazily parsed body of an injected member.  */
+		   ? G_("%s%s%sIn injected member %q#D:\n")
 		   : G_("%s%s%sIn instantiation of %q#D:\n"),
 		   indent,
 		   show_file ? LOCATION_FILE (location) : "",
