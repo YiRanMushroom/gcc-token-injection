@@ -62,11 +62,12 @@ static_assert(a.b.nrecv!() == 3);
 
 // The result of one invocation can be the receiver of the next; the receiver
 // tokens then contain the first invocation, unexpanded.
-consteval auto self(seq receiver, seq) -> seq { return receiver; }
-static_assert(a.self!().value!() == 1);
-static_assert(a.self!().nrecv!() == 6);                 // a . self ! ( )
+// (Not named `self`: S has a member of that name, and a member comes first.)
+consteval auto same(seq receiver, seq) -> seq { return receiver; }
+static_assert(a.same!().value!() == 1);
+static_assert(a.same!().nrecv!() == 6);                 // a . same ! ( )
 // Decided as drafted: the compiler parses the receiver to find its extent,
-// which expands `a.self!()`; the macro still receives the tokens as written
+// which expands `a.same!()`; the macro still receives the tokens as written
 // (unexpanded), and they are expanded again when the outer expansion is
 // parsed.
 

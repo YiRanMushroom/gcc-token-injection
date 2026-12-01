@@ -44,7 +44,9 @@ constexpr lib::T t{1};
 constexpr int out2 = t.v.triple!();
 constexpr int out3 = t.triple!();
 
-// A member with the same name is irrelevant: it is not looked for.
+// A member of the receiver's class with the same name comes first (user
+// decision 2026-12-01, receiver-member-first.C); only an annotated member
+// function is a macro there.
 struct HasMember {
   int v;
   constexpr int twice() const { return -1; }    // ordinary member function
@@ -52,24 +54,25 @@ struct HasMember {
 };
 constexpr HasMember hm{5, 0};
 static_assert(hm.twice() == -1);                // ordinary call
-static_assert(hm.v.twice!() == 10);             // the macro
-static_assert(hm.get_v!() == 5);                // the macro get_v, receiver `hm`
+static_assert(hm.v.twice!() == 10);             // the macro: int has no members
+constexpr int m1 = hm.twice!();                 // the member function, which is not an expression macro
+constexpr int m2 = hm.get_v!();                 // the data member
 
-// A static consteval member function with the macro signature is found only
-// where ordinary lookup finds it: inside the class.
+// A static consteval member function with the macro signature is a macro
+// under its own name, where ordinary lookup finds it; after a dot it is a
+// member like any other and so not usable (KNOWN_ISSUES.md 85).
 struct Own {
   int v;
   static consteval auto half(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).v / 2) }; }
-  constexpr int use() const { return (*this).half!(); }       // found by class-scope lookup
+  constexpr int use() const { return (*this).half!(); }
   // No implicit `*this`: `half!()` is a plain M4 invocation with an empty
   // receiver, whose expansion `(().v / 2)` does not parse.
   constexpr int bad() const { return half!(); }
 };
-static_assert(Own{8}.use() == 4);
 constexpr int out4 = Own{8}.half!();            // `half` is not visible at namespace scope
 constexpr int out5 = Own::half!(ignored);       // qualified M4 invocation: empty receiver again
 
-// The name after the dot must be a simple identifier.
+// A qualified name after the dot is looked up as such (receiver-qualified.C).
 constexpr int q1 = n.lib::triple!();
 constexpr int q2 = n.::twice!();
 constexpr int q3 = n.template twice!();         // M8: the keyword is skipped; this is n.twice!()
@@ -88,12 +91,13 @@ constexpr int hidden() {
 // { dg-error "macro 'triple' has not been declared" "" { target *-*-* } 37 }
 // { dg-error "macro 'triple' has not been declared" "" { target *-*-* } 44 }
 // { dg-error "no matching function for call to 'triple.const lib::T..'" "" { target *-*-* } 45 }
-// { dg-message "in expansion of macro 'half'" "" { target *-*-* } 66 }
-// { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 62 }
-// { dg-error "no matching function for call to 'Own::half..'" "" { target *-*-* } 69 }
+// { dg-error "'twice!' selects 'constexpr int HasMember::twice.. const', which is no" "" { target *-*-* } 58 }
+// { dg-error "member 'HasMember::get_v' is not a macro" "" { target *-*-* } 59 }
+// { dg-error "no matching function for call to 'Own::half.. const'" "" { target *-*-* } 67 }
 // { dg-message "in expansion of macro 'half'" "" { target *-*-* } 70 }
-// { dg-error "'lib::triple' is not a class member" "" { target *-*-* } 73 }
-// { dg-error "'::::twice' is not a class member" "" { target *-*-* } 74 }
-// { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 78 }
+// { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 66 }
+// { dg-error "no matching function for call to 'Own::half..'" "" { target *-*-* } 72 }
+// { dg-message "in expansion of macro 'half'" "" { target *-*-* } 73 }
+// { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 81 }
 // { dg-error "request for member 'v' in 'n', which is of non-class type 'const int'" "" { target *-*-* } 15 }
-// { dg-error "'twice' is not a macro" "" { target *-*-* } 84 }
+// { dg-error "'twice' is not a macro" "" { target *-*-* } 87 }

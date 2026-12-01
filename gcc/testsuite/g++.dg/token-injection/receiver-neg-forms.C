@@ -22,7 +22,7 @@ int variable;
 // The name is not found by ordinary lookup.
 constexpr int a = s.undeclared!();
 constexpr int b = s.hidden!();                  // in namespace lib, not visible
-constexpr int c = s.own!();                     // a member of S: members are not searched
+constexpr int c = s.own!();                     // a member of S comes first, and this one is a raw-token macro function, not an expression macro
 constexpr int d = s.member_fn!();
 constexpr int e = s.v!();
 
@@ -31,8 +31,9 @@ constexpr int f = s.plain!();
 constexpr int g = s.variable!();
 constexpr int h = s.S!();
 
-// Only a simple identifier may follow the dot or arrow.
-constexpr int i = s.lib::hidden!();
+// After the dot: a name, possibly qualified (receiver-qualified.C); a class
+// qualifier keeps member semantics.
+constexpr int i = s.lib::hidden!();             // accepted since 2026-12-01; the error is in what it expands to
 constexpr int j = s.S::own!();
 constexpr int k = s.~S!();
 constexpr int l = s.operator+!();
@@ -64,19 +65,18 @@ constexpr bool r = s.get_v!=(1);                // `s.get_v != (1)`: no member g
 // { dg-error "macro 'hidden' has not been declared" "" { target *-*-* } 24 }
 // { dg-error "no matching function for call to 'S::own.. const'" "" { target *-*-* } 25 }
 // { dg-error "'member_fn!' selects 'int S::member_fn.. const', which is not an expre" "" { target *-*-* } 26 }
-// { dg-error "macro 'v' has not been declared" "" { target *-*-* } 27 }
+// { dg-error "member 'S::v' is not a macro" "" { target *-*-* } 27 }
 // { dg-error "cannot convert 'std::meta::token_sequence' to 'int'" "" { target *-*-* } 30 }
 // { dg-error "'variable' is not a macro" "" { target *-*-* } 31 }
-// { dg-error "'S' is not a macro" "" { target *-*-* } 32 }
-// { dg-error "'lib::hidden' is not a class member" "" { target *-*-* } 35 }
-// { dg-error "invalid conversion from 'seq ....seq, seq.' .aka 'std::meta::token_seq" "" { target *-*-* } 36 }
-// { dg-error "conversion from pointer type 'seq ....seq, seq.' .aka 'std::meta::toke" "" { target *-*-* } 36 }
-// { dg-error "cannot convert 'S::.S' from type 'void .S::... noexcept .<uninstantiat" "" { target *-*-* } 37 }
-// { dg-error "'const struct S' has no member named 'operator.'" "" { target *-*-* } 38 }
-// { dg-error "'no_such_object' was not declared in this scope" "" { target *-*-* } 43 }
-// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 44 }
-// { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 45 }
-// { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 49 }
+// { dg-error "member 'S::S' is not a macro" "" { target *-*-* } 32 }
+// { dg-error "cannot convert 'const S' to 'const int' in initialization" "" { target *-*-* } 36 }
+// { dg-error "no matching function for call to 'S::own.. const'" "" { target *-*-* } 37 }
+// { dg-error "cannot convert 'S::.S' from type 'void .S::... noexcept .<uninstantiat" "" { target *-*-* } 38 }
+// { dg-error "'const struct S' has no member named 'operator.'" "" { target *-*-* } 39 }
+// { dg-error "'no_such_object' was not declared in this scope" "" { target *-*-* } 44 }
+// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 45 }
+// { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 46 }
+// { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 50 }
 // { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 10 }
-// { dg-error "uncaught exception '.const char...needs_receiver! must be written obj." "" { target *-*-* } 56 }
-// { dg-error "'const struct S' has no member named 'get_v'" "" { target *-*-* } 61 }
+// { dg-error "uncaught exception '.const char...needs_receiver! must be written obj." "" { target *-*-* } 57 }
+// { dg-error "'const struct S' has no member named 'get_v'" "" { target *-*-* } 62 }

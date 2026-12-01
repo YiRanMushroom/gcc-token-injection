@@ -4,11 +4,12 @@
 //                   annotated macro_expr: expression macro.  Finds anything
 //                   else: raw-token macro (M4).  Finds nothing (unqualified):
 //                   expression macro, argument-dependent lookup may find it.
-//   obj.name!(...)  unqualified lookup of `name` finds functions none of
-//                   which is annotated: raw-token macro with a receiver (M7).
-//                   Otherwise: expression macro selected as obj.name(...),
-//                   or, if obj has no member functions `name`, as
-//                   name(obj, ...).
+//   obj.name!(...)  (user decision 2026-12-01, receiver-member-first.C)
+//                   the class of obj has a member `name`: expression macro
+//                   selected as obj.name(...).  Otherwise unqualified lookup
+//                   of `name` finds functions none of which is annotated:
+//                   raw-token macro with a receiver (M7).  Otherwise:
+//                   expression macro selected as name(obj, ...).
 //
 // The drafts chose by "do the arguments parse as expressions"; that is not
 // done: an expression macro's arguments must be expressions.
@@ -61,12 +62,14 @@ struct S {
   [[=std::meta::macro_expr(^^member_val_impl)]] decltype(auto) val() const;
   [[=std::meta::macro_expr(^^member_val_impl)]] decltype(auto) only_member() const;
 };
+struct S2 { int v; };
 constexpr S s{1};
-static_assert(s.val!() == 1001);                // the visible raw-token macro wins
+static_assert(s.val!() == 1);                   // the member comes first, not the visible raw-token macro
+static_assert(S2{1}.val!() == 1001);            // no such member: the raw-token macro
 static_assert(s.only_member!() == 1);           // no raw-token macro of that name: the member
 namespace no_raw {
   int val;                                      // hides ::val here
-  static_assert(s.val!() == 1);                 // lookup finds a non-function: the member
+  static_assert(s.val!() == 1);                 // the member, whatever unqualified lookup finds
 }
 
 // `name!(...)` without a receiver finds members only where ordinary lookup
@@ -88,13 +91,13 @@ consteval auto free_ptr_impl(seq receiver, seq args) -> seq {
 static_assert(ps->pplus!(41) == 42);            // selected with `*ps` as first argument; receiver is `ps`
 constexpr int e6 = s.plus!("x");
 
-// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 28 }
-// { dg-error "expected '.' to end the arguments of expression macro 'expr_id'" "" { target *-*-* } 28 }
-// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 36 }
-// { dg-error "expected '.' to end the arguments of expression macro 'both'" "" { target *-*-* } 36 }
-// { dg-error "no matching function for call to 'both.const char .5..'" "" { target *-*-* } 37 }
-// { dg-error "invalid conversion from 'const char.' to 'int' .-fpermissive." "" { target *-*-* } 37 }
-// { dg-error "'both!' selects 'consteval seq both.seq, seq.', which is not an expres" "" { target *-*-* } 38 }
-// { dg-error "macro 'only_member' has not been declared" "" { target *-*-* } 74 }
-// { dg-error "no matching function for call to 'plus.const S., const char .2..'" "" { target *-*-* } 89 }
-// { dg-error "invalid conversion from 'const char.' to 'int' .-fpermissive." "" { target *-*-* } 89 }
+// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 29 }
+// { dg-error "expected '.' to end the arguments of expression macro 'expr_id'" "" { target *-*-* } 29 }
+// { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 37 }
+// { dg-error "expected '.' to end the arguments of expression macro 'both'" "" { target *-*-* } 37 }
+// { dg-error "no matching function for call to 'both.const char .5..'" "" { target *-*-* } 38 }
+// { dg-error "invalid conversion from 'const char.' to 'int' .-fpermissive." "" { target *-*-* } 38 }
+// { dg-error "'both!' selects 'consteval seq both.seq, seq.', which is not an expres" "" { target *-*-* } 39 }
+// { dg-error "macro 'only_member' has not been declared" "" { target *-*-* } 77 }
+// { dg-error "no matching function for call to 'plus.const S., const char .2..'" "" { target *-*-* } 92 }
+// { dg-error "invalid conversion from 'const char.' to 'int' .-fpermissive." "" { target *-*-* } 92 }
