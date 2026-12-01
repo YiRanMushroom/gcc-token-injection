@@ -9552,6 +9552,7 @@ extern tree cxx_eval_constant_expression	(const constexpr_ctx *, tree,
 						 tree *);
 extern bool cxx_constexpr_quiet_p		(const constexpr_ctx *);
 extern mce_value cxx_constexpr_manifestly_const_eval (const constexpr_ctx *);
+extern bool cxx_constexpr_begin_native_call (const constexpr_ctx *);
 extern tree cxx_constexpr_caller		(const constexpr_ctx *);
 extern tree cxx_constexpr_consteval_block	(const constexpr_ctx *);
 extern bool cxx_constexpr_in_eval_lifetime_p	(const constexpr_ctx *, tree);

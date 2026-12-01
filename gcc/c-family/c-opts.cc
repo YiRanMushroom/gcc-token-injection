@@ -46,6 +46,9 @@ along with GCC; see the file COPYING3.  If not see
 #include "context.h"
 #include "diagnostics/text-sink.h"
 
+/* The arguments of -fnative-macro-lib=, in order.  */
+vec<const char *> native_macro_libs;
+
 #ifndef DOLLARS_IN_IDENTIFIERS
 # define DOLLARS_IN_IDENTIFIERS true
 #endif
@@ -568,6 +571,11 @@ c_common_handle_option (size_t scode, const char *arg, HOST_WIDE_INT value,
 
     case OPT_ftemplate_depth_:
       max_tinst_depth = value;
+      break;
+
+    case OPT_fnative_macro_lib_:
+      native_macro_libs.safe_push (arg);
+      flag_native_call = 1;
       break;
 
     case OPT_fvisibility_inlines_hidden:
@@ -1281,8 +1289,9 @@ c_common_post_options (const char **pfilename)
   if (flag_immediate_escalation && cxx_dialect < cxx20)
     flag_immediate_escalation = 0;
 
-  /* -fproc-macro (name!(...)) is built on token injection.  */
-  if (flag_proc_macro)
+  /* -fproc-macro (name!(...)) and -fnative-call (std::meta::native_call)
+     are built on token injection.  */
+  if (flag_proc_macro || flag_native_call)
     flag_token_injection = 1;
 
   /* -ftoken-injection (P3294) is built on reflection.  */

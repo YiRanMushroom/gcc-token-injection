@@ -2116,6 +2116,14 @@ fimplicit-templates
 C++ ObjC++ Var(flag_implicit_templates) Init(1)
 Emit implicit instantiations of templates.
 
+fnative-call
+C++ ObjC++ Var(flag_native_call) Init(0)
+Enable experimental std::meta::native_call.  Implies -ftoken-injection.
+
+fnative-macro-lib=
+C++ ObjC++ Joined RejectNegative
+-fnative-macro-lib=<path>	Load a library of native metafunctions for std::meta::native_call.  Implies -fnative-call.
+
 fnew-inheriting-ctors
 C++ ObjC++ Var(flag_new_inheriting_ctors) Init(1)
 Implement C++17 inheriting constructor semantics.
