@@ -3181,6 +3181,27 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
 	return cxx_eval_immediate_injection (ctx, t, non_constant_p,
 					     overflow_p, jump_target);
 
+      case CP_BUILT_IN_MACRO_RECEIVER_ARROW:
+	{
+	  if (ctx->manifestly_const_eval == mce_unknown)
+	    {
+	      *non_constant_p = true;
+	      return t;
+	    }
+	  ctx->global->state_dependent = true;
+	  int r = cp_macro_receiver_is_arrow ();
+	  if (r < 0)
+	    {
+	      if (!ctx->quiet)
+		error_at (cx_user_call_location (EXPR_LOCATION (t)),
+			  "%<macro_receiver_is_arrow%> called outside of a "
+			  "macro expansion");
+	      *non_constant_p = true;
+	      return t;
+	    }
+	  return r ? boolean_true_node : boolean_false_node;
+	}
+
       case CP_BUILT_IN_MACRO_CONTEXT:
 	{
 	  if (ctx->manifestly_const_eval == mce_unknown)

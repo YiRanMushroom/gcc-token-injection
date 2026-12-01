@@ -5977,6 +5977,13 @@ cxx_init_decl_processing (void)
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      /* M7: consteval bool __builtin_macro_receiver_is_arrow ();  */
+      ftype = build_function_type_list (boolean_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_macro_receiver_is_arrow", ftype,
+				 CP_BUILT_IN_MACRO_RECEIVER_ARROW,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
       ftype = build_function_type_list (const_string_type_node,
 					meta_info_type_node, NULL_TREE);
       fn = add_builtin_function ("__builtin_token_source_text", ftype,

@@ -1133,6 +1133,12 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     consteval info
     macro_expansion_context()
     { return __builtin_macro_expansion_context(); }
+
+    /// Whether the macro call being evaluated was written expr->name!(...)
+    /// (false for expr.name!(...) and for name!(...)).
+    consteval bool
+    macro_receiver_is_arrow()
+    { return __builtin_macro_receiver_is_arrow(); }
   } // namespace meta
 
   // P2758 is not in this library; this is what P4380R1 prints and reports

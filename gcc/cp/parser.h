@@ -155,6 +155,8 @@ struct GTY(()) injected_buffer {
   int parent;
   /* For the expansion of a macro call name!(...), the name.  */
   tree macro;
+  /* M7: a copy of TOKENS made before they are parsed (-fproc-macro).  */
+  vec<cp_token, va_gc> *pristine;
 };
 
 struct cp_token_ident
