@@ -1072,6 +1072,36 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       operator token_sequence() const
       { return _M_seq; }
     };
+
+#ifdef __cpp_impl_token_reflections
+    // Token reflections (project extension, -ftoken-reflections): parts of
+    // a declaration as the tokens that were written.
+    consteval info __default_argument_tokens(info);
+    consteval info __default_initializer_tokens(info);
+    consteval info __member_initializer_tokens(info);
+    consteval info __function_body_tokens(info);
+
+    /// The default argument of a function parameter, without the =.
+    consteval token_sequence
+    default_argument_of(info __r)
+    { return token_sequence(__token_tag(), __default_argument_tokens(__r)); }
+
+    /// The default member initializer of a non-static data member: what
+    /// follows the =, or the braced-init-list with its braces.
+    consteval token_sequence
+    default_initializer_of(info __r)
+    { return token_sequence(__token_tag(), __default_initializer_tokens(__r)); }
+
+    /// The mem-initializer-list of a constructor, without the colon.
+    consteval token_sequence
+    member_initializers_of(info __r)
+    { return token_sequence(__token_tag(), __member_initializer_tokens(__r)); }
+
+    /// The statements of a function body, without the outer braces.
+    consteval token_sequence
+    function_body_of(info __r)
+    { return token_sequence(__token_tag(), __function_body_tokens(__r)); }
+#endif
   } // namespace meta
 
   // P2758 is not in this library; this is what P4380R1 prints and reports
