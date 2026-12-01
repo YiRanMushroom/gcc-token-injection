@@ -8285,6 +8285,7 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 	    && minfo->code != METAFN_IS_FUNCTION_BODY
 	    && minfo->code != METAFN_MEMBER_SPECIFICATION_TOKENS
 	    && minfo->code != METAFN_BASE_CLAUSE_TOKENS
+	    && minfo->code != METAFN_CLASS_KEY
 	    && minfo->code != METAFN_IS_CLASS_DEFINITION
 	    && minfo->code != METAFN_DISPLAY_STRING_OF
 	    && minfo->code != METAFN_U8DISPLAY_STRING_OF)
@@ -8574,6 +8575,17 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
     case METAFN_BASE_CLAUSE_TOKENS:
       return eval_token_reflection (loc, ctx, h, kind, 7, non_constant_p,
 				    jump_target, fun);
+    case METAFN_CLASS_KEY:
+      {
+	/* 0 class, 1 struct, 2 union: std::meta::class_key.  */
+	int key = (kind == REFLECT_CLASS_DEFINITION
+		   ? token_reflection_class_key (h) : -1);
+	if (key < 0)
+	  return throw_exception (loc, ctx, "reflection does not represent "
+				  "a class definition", fun, non_constant_p,
+				  jump_target);
+	return build_int_cst (rettype, key);
+      }
     case METAFN_IS_CLASS_DEFINITION:
       return (kind == REFLECT_CLASS_DEFINITION
 	      ? boolean_true_node : boolean_false_node);

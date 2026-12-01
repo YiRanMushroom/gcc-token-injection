@@ -10765,6 +10765,25 @@ token_reflection_of (location_t loc, tree decl, int kind)
   return token_refl_build (loc, first, last);
 }
 
+/* The class-key of the definition of the class TYPE (the one its
+   member-specification tokens come from): 0 class, 1 struct, 2 union; -1
+   if no definition is recorded.  */
+
+int
+token_reflection_class_key (tree type)
+{
+  if (!token_refl_ranges)
+    return -1;
+  for (; type; type = class_definition_pattern (type))
+    if (token_refl_ranges->get (TYPE_MAIN_VARIANT (type)))
+      {
+	if (TREE_CODE (type) == UNION_TYPE)
+	  return 2;
+	return CLASSTYPE_DECLARED_CLASS (type) ? 0 : 1;
+      }
+  return -1;
+}
+
 /* The mem-initializers of the constructor FN for
    std::meta::member_initializers_of: a TREE_LIST chain in source order.
    TREE_PURPOSE is the initialized FIELD_DECL or base class type, a

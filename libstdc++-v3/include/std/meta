@@ -1120,6 +1120,15 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 
     consteval info __member_specification_tokens(info);
     consteval info __base_clause_tokens(info);
+    consteval size_t __class_key(info);
+
+    /// The class-key of a class definition.
+    enum class class_key { class_, struct_, union_ };
+
+    /// The class-key that a class definition was written with.
+    consteval class_key
+    class_key_of(info __def)
+    { return static_cast<class_key>(__class_key(__def)); }
 
     /// The base-clause of a class definition without its colon; empty if
     /// there is none.
