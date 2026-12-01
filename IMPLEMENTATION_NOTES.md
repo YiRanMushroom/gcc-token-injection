@@ -29,6 +29,9 @@ the flag the names below do not exist in `<meta>`.
 | `function_body_of(info)` -> `info` | function, function template, constructor, destructor, lambda call operator | a reflection of the function-body (a new kind of reflection, see below) |
 | `is_function_body(info)` -> `bool` | anything | whether it is such a reflection |
 | `body_tokens_of(info)` -> `token_sequence` | function-body reflection | the compound-statement with its outer braces; for a function-try-block `try { ... } catch ... { ... }` whole, without the ctor-initializer |
+| `class_definition_of(info)` -> `info` | class type, class template, specialization, union | a reflection of the class definition (a second new kind of reflection) |
+| `is_class_definition(info)` -> `bool` | anything | whether it is such a reflection |
+| `member_specification_tokens_of(info)` -> `token_sequence` | class-definition reflection | the tokens between the braces of the class definition, without the braces; empty for `struct E {};` |
 | `member_initializers_of(info)` -> `vector<pair<info, token_sequence>>` | function-body reflection | one entry per mem-initializer in source order: what is initialized, and the initializer tokens with their `( )` or `{ }`; empty when there is no ctor-initializer |
 
 Example: for `int compute(int x, int y = 10) { int r = x * y; return r + 1; }`,
@@ -145,6 +148,52 @@ use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
   ("cannot splice a reflection of a function body"). It can be a template
   argument; it mangles as `fb` + the encoding of the function (project
   invention, like everything here).
+
+### Class definitions
+
+Same design as function bodies.
+
+- **Recording**: `cp_parser_class_specifier` notes `lexer->next_token`
+  before and after `cp_parser_member_specification_opt` and records the
+  pair in `token_refl_ranges` under the class type (main variant). Member
+  function bodies, default arguments and NSDMIs inside are late-parsed
+  from caches that point into the same buffer, so the range is simply
+  everything between the braces. Nested, local, out-of-line
+  (`struct A::B { }`) classes, unions, partial and explicit
+  specializations all come through this one place.
+- **Reflection**: kind `REFLECT_CLASS_DEFINITION`, handle = the class
+  type that was asked (for a class template, the type of its pattern).
+  Equality is per class: `Box<int>`, `Box<long>` and `Box` have three
+  different definition reflections with equal tokens, as for bodies.
+  An alias of a class gives the definition of the class.
+- **From a specialization to the definition** (`class_definition_pattern`
+  in `pt.cc`, used by `token_reflection_of` kind 5): a type with its own
+  recorded range (explicit specialization, the partial specialization
+  type) is used directly; otherwise the selected partial specialization
+  (`most_specialized_partial_spec`, the function `instantiate_class_template`
+  uses) or else the template's pattern; for a member class or member class
+  template of a specialization one step further to the general template.
+  `class_definition_of` calls `complete_type` on a non-dependent argument
+  first, so the class is instantiated (as most type queries of `<meta>`
+  do) and the choice of partial specialization is the one the
+  instantiation made.
+- **Throws** ("reflection does not represent a class" / "class has no
+  definition written in this translation unit"): non-classes, enums,
+  alias templates, closure types, declared-only classes and templates,
+  a declared-only explicit specialization, a class inside its own
+  definition (the range is recorded at the closing brace), a class made
+  by `define_aggregate` (and, after the merge, by injection: KNOWN_ISSUES
+  item 27 applies). `member_specification_tokens_of` throws "reflection
+  does not represent a class definition" for anything else.
+- **Other metafunctions** see it like a body reflection (handle replaced,
+  so predicates are false and `identifier_of` throws); splice is an error
+  ("cannot splice a reflection of a class definition");
+  `display_string_of` is `<class-definition of Plain>`; as a template
+  argument it mangles as `cd` + the type.
+- **Unions work** (same parser path, nothing extra). Enums are out of
+  scope.
+- The class-head (class-key, name, `final`, base-clause, attributes) is
+  not part of the result and not available as tokens.
 
 ### Decisions
 

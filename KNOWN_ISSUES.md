@@ -295,3 +295,31 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     for the body of a function template it is the same as for the
     template's pattern declaration. Only exercised by one variable template
     in `function-body.C`.
+
+42. **Class definitions: what `member_specification_tokens_of` does not
+    give.** No class-head (base-clause, `final`, attributes). The tokens
+    are the member-specification as written, so access defaults are
+    implicit: the members of a `class` copied into a `struct` change
+    access. Names are not qualified or resolved (`T`, a typedef of the
+    enclosing class, a macro-expanded name). Items 30-32 apply (pragmas,
+    GCC spellings, nested token sequence literals).
+
+43. **`class_definition_of` instantiates the class** (`complete_type`)
+    when the argument is a specialization, and errors of that
+    instantiation are hard errors, not exceptions. A specialization asked
+    before a later, better matching partial specialization is declared is
+    ill-formed in C++ anyway; here it silently keeps the earlier choice.
+
+44. **Not available for**: enums (out of scope), closure types, classes
+    completed by `define_aggregate`, classes that will come from injected
+    code (item 27), a class from inside its own definition (default member
+    initializers and static member initializers are inside; member
+    function bodies are parsed after the closing brace, not tested).
+    Type-only queries such as `is_class_type(def)` throw rather than
+    return false. Local classes of function
+    templates and member classes of partial specializations were not
+    tested.
+
+45. **Mangling** of a class-definition reflection as a template argument
+    is `cd` + the type's mangling (project invention; one variable
+    template in `class-definition.C` uses it).
