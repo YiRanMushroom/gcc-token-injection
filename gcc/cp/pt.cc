@@ -13125,6 +13125,10 @@ instantiate_class_template (tree type)
       if (TREE_CODE (TREE_VALUE (member)) == STATIC_ASSERT
 	  && CONSTEVAL_BLOCK_P (TREE_VALUE (member)))
 	inject_p = true;
+  /* The access-specifier that injected tokens left in effect; it applies
+     to the members of the pattern up to the next access-specifier written
+     there.  */
+  tree injected_access = NULL_TREE;
   if (inject_p)
     cp_begin_class_instantiation_injection
       (DECL_TEMPLATE_PARMS (t ? TI_TEMPLATE (t) : templ), args);
@@ -13171,6 +13175,13 @@ instantiate_class_template (tree type)
 		     because that does too much work -- creating an
 		     implicit typedef, which we've already done.  */
 		  set_identifier_type_value (name, TYPE_NAME (newtag));
+		  if (injected_access)
+		    {
+		      TREE_PRIVATE (TYPE_NAME (newtag))
+			= injected_access == access_private_node;
+		      TREE_PROTECTED (TYPE_NAME (newtag))
+			= injected_access == access_protected_node;
+		    }
 		  maybe_add_class_template_decl_list (type, newtag, false);
 		  TREE_PUBLIC (TYPE_NAME (newtag)) = true;
 		  determine_visibility (TYPE_NAME (newtag));
@@ -13187,6 +13198,8 @@ instantiate_class_template (tree type)
 		--processing_template_decl;
 
 	      set_current_access_from_decl (r);
+	      if (injected_access)
+		current_access_specifier = injected_access;
 	      finish_member_declaration (r);
 	      /* Instantiate members marked with attribute used.  */
 	      if (r != error_mark_node && DECL_PRESERVE_P (r))
@@ -13202,15 +13215,27 @@ instantiate_class_template (tree type)
 	  else
 	    {
 	      /* Build new TYPE_FIELDS.  */
-              if (TREE_CODE (t) == STATIC_ASSERT)
+              if (TREE_CODE (t) == STATIC_ASSERT
+		  && STATIC_ASSERT_ACCESS_MARKER_P (t))
+		/* M6: an access-specifier of the pattern.  */
+		injected_access = NULL_TREE;
+	      else if (TREE_CODE (t) == STATIC_ASSERT)
 		{
+		  tree access = NULL_TREE;
 		  if (CONSTEVAL_BLOCK_P (t))
-		    current_access_specifier
-		      = (TREE_PRIVATE (t) ? access_private_node
-			 : TREE_PROTECTED (t) ? access_protected_node
-			 : access_public_node);
-		  temp_override<bool> ovr (consteval_block_member_p, true);
-		  tsubst_stmt (t, args, tf_warning_or_error, NULL_TREE);
+		    {
+		      access = (injected_access ? injected_access
+				: TREE_PRIVATE (t) ? access_private_node
+				: TREE_PROTECTED (t) ? access_protected_node
+				: access_public_node);
+		      current_access_specifier = access;
+		    }
+		  {
+		    temp_override<bool> ovr (consteval_block_member_p, true);
+		    tsubst_stmt (t, args, tf_warning_or_error, NULL_TREE);
+		  }
+		  if (access && current_access_specifier != access)
+		    injected_access = current_access_specifier;
 		}
 	      else if (TREE_CODE (t) != CONST_DECL)
 		{
@@ -13305,6 +13330,8 @@ instantiate_class_template (tree type)
 			    && DECL_ARTIFICIAL (r)))
 			{
 			  set_current_access_from_decl (r);
+			  if (injected_access)
+			    current_access_specifier = injected_access;
 			  finish_member_declaration (r);
 			}
 		    }
@@ -20542,6 +20569,9 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	  temp_override<tree> ovc (cp_inst_block_closure,
 				   fn ? DECL_CONTEXT (fn) : NULL_TREE);
 	  temp_override<tree> ova (cp_inst_block_args, args);
+	  temp_override<int> ovs (cp_consteval_block_in_statement,
+				  CONSTEVAL_BLOCK_P (t)
+				  ? STATIC_ASSERT_IN_STATEMENT (t) : 0);
 	  finish_static_assert (condition, message,
 				STATIC_ASSERT_SOURCE_LOCATION (t),
 				/*member_p=*/false, /*show_expr_p=*/true,
@@ -20550,7 +20580,11 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	/* M6: parse what the block queued, here in the instantiation.  */
 	if (CONSTEVAL_BLOCK_P (t))
 	  if (tree queue = cxx_take_pending_injections ())
-	    cp_inject_at_instantiation (queue, member_p, args);
+	    {
+	      temp_override<int> ovs (cp_consteval_block_in_statement,
+				      STATIC_ASSERT_IN_STATEMENT (t));
+	      cp_inject_at_instantiation (queue, member_p, args);
+	    }
       }
       break;
 

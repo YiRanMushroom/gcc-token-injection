@@ -5339,6 +5339,9 @@ static consteval_block_frame cur_consteval_block;
    statement of a function, 2 a member of a class; the closure type of the
    block and the template arguments of the instantiation.  */
 int cp_inst_block_kind;
+/* The loop and switch context of the consteval block being handled:
+   cp_parser::in_statement, plus 256 if in_switch_statement_p.  */
+int cp_consteval_block_in_statement;
 tree cp_inst_block_closure;
 tree cp_inst_block_args;
 
@@ -5567,6 +5570,10 @@ cp_inject_into_function_instantiation (cp_token_cache *cache, tree args)
   cp_lexer_note_injection (lexer);
   cp_parser *p = cp_parser_new (lexer);
   p->in_function_body = true;
+  /* break, continue and case labels are valid where they were in the
+     template.  */
+  p->in_statement = cp_consteval_block_in_statement & 255;
+  p->in_switch_statement_p = (cp_consteval_block_in_statement & 256) != 0;
   injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
   f->parser = p;
   f->prev = injection_parser_frames;
@@ -20414,6 +20421,11 @@ cp_parser_consteval_block (cp_parser *parser, bool member_p)
 	/* M4: immediate_injection parses during the evaluation.  */
 	consteval_block_frame frame
 	  = { parser, TREE_TYPE (lam), member_p };
+	/* M6: for the tokens the block injects at instantiation.  */
+	temp_override<int> ovs
+	  (cp_consteval_block_in_statement,
+	   member_p ? 0 : (parser->in_statement
+			   | (parser->in_switch_statement_p ? 256 : 0)));
 	temp_override<consteval_block_frame> ovr (cur_consteval_block, frame);
 	finish_static_assert (call, build_empty_string (), loc, member_p,
 			      /*show_expr_p=*/false,
@@ -33643,6 +33655,12 @@ cp_parser_member_specification_opt (cp_parser* parser)
 	  cp_lexer_consume_token (parser->lexer);
 	  /* Remember which access-specifier is active.  */
 	  current_access_specifier = token->u.value;
+	  /* M6: an access-specifier injected at instantiation lasts until
+	     the next one written in the template; mark where that is.  */
+	  if (flag_token_injection && processing_template_decl)
+	    maybe_add_class_template_decl_list (current_class_type,
+						make_node (STATIC_ASSERT),
+						/*friend_p=*/0);
 	  /* Look for the `:'.  */
 	  cp_parser_require (parser, CPP_COLON, RT_COLON);
 	  break;
