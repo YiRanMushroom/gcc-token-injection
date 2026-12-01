@@ -13764,6 +13764,670 @@ eval_token_piece (const constexpr_ctx *ctx, location_t loc, tree arg,
   return 2;
 }
 
+/* M10: declaration cloning (P4380R1 2.7 to 2.9).
+
+   A declaration description is a REFLECT_EXPR of kind REFLECT_DECL_SPEC
+   whose handle is a TREE_VEC (DECL_SPEC_DECL and so on).  Nothing is
+   cloned when the description is made: the tokens of the declaration
+   head, of the lists and of the forwarding call are built from the trees
+   of the source declaration each time they are asked for.  */
+
+/* Return true if the handles A and B of two declaration descriptions
+   describe the same clone.  */
+
+bool
+decl_specs_equal_p (tree a, tree b)
+{
+  if (a == b)
+    return true;
+  tree na = DECL_SPEC_NAME (a), nb = DECL_SPEC_NAME (b);
+  return (DECL_SPEC_DECL (a) == DECL_SPEC_DECL (b)
+	  && (na == nb || (na && nb && token_seqs_equal_p (na, nb)))
+	  && DECL_SPEC_TPREFIX (a) == DECL_SPEC_TPREFIX (b)
+	  && DECL_SPEC_PPREFIX (a) == DECL_SPEC_PPREFIX (b)
+	  && tree_int_cst_equal (DECL_SPEC_FLAGS (a), DECL_SPEC_FLAGS (b)));
+}
+
+/* Builds the tokens of the fragments of a declaration description.  */
+
+struct decl_cloner
+{
+  location_t loc;
+  /* The handle of the description.  */
+  tree spec;
+  /* The tokens made so far.  */
+  vec<cp_token, va_gc> *dst = NULL;
+  /* The template cloned, or null.  */
+  tree tmpl = NULL_TREE;
+  /* The function cloned (the pattern of TMPL), or null for a template
+     that is not a function template.  */
+  tree fn = NULL_TREE;
+  /* The innermost template parameters of TMPL and their level.  */
+  tree tparms = NULL_TREE;
+  int level = 0;
+
+  decl_cloner (location_t l, tree s) : loc (l), spec (s)
+  {
+    tree d = DECL_SPEC_DECL (s);
+    if (TREE_CODE (d) == TEMPLATE_DECL)
+      {
+	tmpl = d;
+	tparms = INNERMOST_TEMPLATE_PARMS (DECL_TEMPLATE_PARMS (d));
+	level = TMPL_PARMS_DEPTH (DECL_TEMPLATE_PARMS (d));
+	d = DECL_TEMPLATE_RESULT (d);
+      }
+    if (TREE_CODE (d) == FUNCTION_DECL)
+      fn = d;
+  }
+
+  HOST_WIDE_INT flags () { return tree_to_shwi (DECL_SPEC_FLAGS (spec)); }
+
+  void punct (cpp_ttype t)
+  {
+    cp_token k = make_blank_token (loc);
+    k.type = t;
+    if (t == CPP_GREATER)
+      k.flags |= PREV_WHITE;
+    vec_safe_push (dst, k);
+  }
+
+  void kw (enum rid r)
+  {
+    cp_token k = make_blank_token (loc);
+    k.type = CPP_KEYWORD;
+    k.keyword = r;
+    k.u.value = ridpointers[r];
+    vec_safe_push (dst, k);
+  }
+
+  void ident (tree id)
+  {
+    cp_token k = make_blank_token (loc);
+    k.type = CPP_NAME;
+    k.u.value = id;
+    vec_safe_push (dst, k);
+  }
+
+  /* The name PREFIX followed by I.  */
+  void numbered (tree prefix, int i)
+  {
+    std::string s = IDENTIFIER_POINTER (prefix);
+    s += std::to_string (i);
+    ident (get_identifier (s.c_str ()));
+  }
+
+  void tparm_name (int i) { numbered (DECL_SPEC_TPREFIX (spec), i); }
+  void parm_name (int i) { numbered (DECL_SPEC_PPREFIX (spec), i); }
+
+  /* One token that stands for the entity T.  */
+  void entity (tree t)
+  {
+    cp_token k = make_blank_token (loc);
+    k.type = CPP_PREPARSED_EXPR;
+    k.u.value = build1_loc (loc, REFLECT_EXPR, meta_info_type_node, t);
+    SET_REFLECT_EXPR_KIND (k.u.value, REFLECT_UNDEF);
+    TREE_CONSTANT (k.u.value) = true;
+    TREE_READONLY (k.u.value) = true;
+    vec_safe_push (dst, k);
+  }
+
+  /* The expression E.  A constant template parameter of the clone is its
+     name; a braced-init-list is written out; anything else is one token
+     holding the tree, which means the same wherever it is parsed if it
+     is not dependent, and otherwise only in a template whose parameter
+     lists have the depth of the source's.  */
+  void expr (tree e)
+  {
+    tree s = e;
+    STRIP_ANY_LOCATION_WRAPPER (s);
+    if (TREE_CODE (s) == TEMPLATE_PARM_INDEX
+	&& TEMPLATE_PARM_LEVEL (s) == level)
+      {
+	tparm_name (TEMPLATE_PARM_IDX (s));
+	return;
+      }
+    if (BRACE_ENCLOSED_INITIALIZER_P (s))
+      {
+	punct (CPP_OPEN_BRACE);
+	unsigned i;
+	tree v;
+	FOR_EACH_CONSTRUCTOR_VALUE (CONSTRUCTOR_ELTS (s), i, v)
+	  {
+	    if (i)
+	      punct (CPP_COMMA);
+	    expr (v);
+	  }
+	punct (CPP_CLOSE_BRACE);
+	return;
+      }
+    cp_token k = make_blank_token (loc);
+    k.type = CPP_PREPARSED_EXPR;
+    k.u.value = e;
+    vec_safe_push (dst, k);
+  }
+
+  void quals (int q)
+  {
+    if (q & TYPE_QUAL_CONST)
+      kw (RID_CONST);
+    if (q & TYPE_QUAL_VOLATILE)
+      kw (RID_VOLATILE);
+  }
+
+  /* The nested-name-specifier (without the ::) that names the type T.  */
+  void scope (tree t)
+  {
+    if (TREE_CODE (t) == TYPENAME_TYPE
+	&& identifier_p (TYPENAME_TYPE_FULLNAME (t)))
+      {
+	scope (TYPE_CONTEXT (t));
+	punct (CPP_SCOPE);
+	ident (TYPENAME_TYPE_FULLNAME (t));
+      }
+    else
+      type (t);
+  }
+
+  /* The type T.  A type that does not depend on a template parameter is
+     one entity token.  A dependent type is spelled with the names of the
+     clone's template parameters where its structure is simple; otherwise
+     it is one entity token, too (see expr for what that means).  */
+  void type (tree t)
+  {
+    if (!uses_template_parms (t))
+      {
+	entity (t);
+	return;
+      }
+    int q = cp_type_quals (t);
+    if (is_auto (t))
+      {
+	if (AUTO_IS_DECLTYPE (t))
+	  {
+	    kw (RID_DECLTYPE);
+	    punct (CPP_OPEN_PAREN);
+	    kw (RID_AUTO);
+	    punct (CPP_CLOSE_PAREN);
+	  }
+	else
+	  kw (RID_AUTO);
+	quals (q);
+	return;
+      }
+    if (tree a = alias_template_specialization_p (t, nt_opaque))
+      {
+	tree ti = TYPE_ALIAS_TEMPLATE_INFO (a);
+	if (TMPL_ARGS_DEPTH (TI_ARGS (ti)) == 1
+	    || !uses_template_parms (outer_template_args (TI_TEMPLATE (ti))))
+	  {
+	    entity (TI_TEMPLATE (ti));
+	    targs (INNERMOST_TEMPLATE_ARGS (TI_ARGS (ti)));
+	    return;
+	  }
+      }
+    switch (TREE_CODE (t))
+      {
+      case TEMPLATE_TYPE_PARM:
+      case TEMPLATE_TEMPLATE_PARM:
+	if (TEMPLATE_TYPE_LEVEL (t) == level)
+	  {
+	    tparm_name (TEMPLATE_TYPE_IDX (t));
+	    quals (q);
+	    return;
+	  }
+	break;
+
+      case BOUND_TEMPLATE_TEMPLATE_PARM:
+	if (TEMPLATE_TYPE_LEVEL (t) == level)
+	  {
+	    tparm_name (TEMPLATE_TYPE_IDX (t));
+	    targs (TYPE_TI_ARGS (t));
+	    quals (q);
+	    return;
+	  }
+	break;
+
+      case POINTER_TYPE:
+      case REFERENCE_TYPE:
+	if (TREE_CODE (TREE_TYPE (t)) == FUNCTION_TYPE
+	    || TREE_CODE (TREE_TYPE (t)) == METHOD_TYPE
+	    || TREE_CODE (TREE_TYPE (t)) == ARRAY_TYPE)
+	  break;
+	type (TREE_TYPE (t));
+	if (TREE_CODE (t) == POINTER_TYPE)
+	  punct (CPP_MULT);
+	else
+	  punct (TYPE_REF_IS_RVALUE (t) ? CPP_AND_AND : CPP_AND);
+	quals (q);
+	return;
+
+      case TYPE_PACK_EXPANSION:
+	type (PACK_EXPANSION_PATTERN (t));
+	punct (CPP_ELLIPSIS);
+	return;
+
+      case TYPENAME_TYPE:
+	if (identifier_p (TYPENAME_TYPE_FULLNAME (t)))
+	  {
+	    kw (RID_TYPENAME);
+	    scope (t);
+	    quals (q);
+	    return;
+	  }
+	break;
+
+      case RECORD_TYPE:
+      case UNION_TYPE:
+	if (CLASSTYPE_TEMPLATE_INFO (t)
+	    && PRIMARY_TEMPLATE_P (CLASSTYPE_TI_TEMPLATE (t))
+	    && TMPL_ARGS_DEPTH (CLASSTYPE_TI_ARGS (t)) == 1)
+	  {
+	    entity (CLASSTYPE_TI_TEMPLATE (t));
+	    targs (CLASSTYPE_TI_ARGS (t));
+	    quals (q);
+	    return;
+	  }
+	break;
+
+      default:
+	break;
+      }
+    entity (t);
+  }
+
+  /* The template argument A; FIRST is false if a comma is needed.  */
+  void targ (tree a, bool &first)
+  {
+    if (ARGUMENT_PACK_P (a))
+      {
+	tree v = ARGUMENT_PACK_ARGS (a);
+	for (int i = 0; i < TREE_VEC_LENGTH (v); ++i)
+	  targ (TREE_VEC_ELT (v, i), first);
+	return;
+      }
+    if (!first)
+      punct (CPP_COMMA);
+    first = false;
+    if (TYPE_P (a))
+      type (a);
+    else if (TREE_CODE (a) == TEMPLATE_DECL)
+      {
+	if (DECL_TEMPLATE_TEMPLATE_PARM_P (a))
+	  type (TREE_TYPE (a));
+	else
+	  entity (a);
+      }
+    else if (TREE_CODE (a) == EXPR_PACK_EXPANSION)
+      {
+	expr (PACK_EXPANSION_PATTERN (a));
+	punct (CPP_ELLIPSIS);
+      }
+    else
+      expr (a);
+  }
+
+  /* < ARGS >  */
+  void targs (tree args)
+  {
+    punct (CPP_LESS);
+    bool first = true;
+    for (int i = 0; i < TREE_VEC_LENGTH (args); ++i)
+      targ (TREE_VEC_ELT (args, i), first);
+    punct (CPP_GREATER);
+  }
+
+  static bool tparm_pack_p (tree parm)
+  {
+    if (TREE_CODE (parm) == PARM_DECL)
+      return TEMPLATE_PARM_PARAMETER_PACK (DECL_INITIAL (parm));
+    return TEMPLATE_TYPE_PARAMETER_PACK (TREE_TYPE (parm));
+  }
+
+  /* The template parameters PARMS, without the angle brackets.  */
+  void tparm_list (tree parms, bool named, bool defaults)
+  {
+    for (int i = 0; i < TREE_VEC_LENGTH (parms); ++i)
+      {
+	if (i)
+	  punct (CPP_COMMA);
+	tree parm = TREE_VALUE (TREE_VEC_ELT (parms, i));
+	tree def = TREE_PURPOSE (TREE_VEC_ELT (parms, i));
+	bool pack = tparm_pack_p (parm);
+	if (TREE_CODE (parm) == PARM_DECL)
+	  {
+	    tree t = TREE_TYPE (parm);
+	    if (TREE_CODE (t) == TYPE_PACK_EXPANSION)
+	      t = PACK_EXPANSION_PATTERN (t);
+	    type (t);
+	  }
+	else
+	  {
+	    if (TREE_CODE (parm) == TEMPLATE_DECL)
+	      {
+		kw (RID_TEMPLATE);
+		punct (CPP_LESS);
+		tparm_list (DECL_INNERMOST_TEMPLATE_PARMS (parm), false,
+			    false);
+		punct (CPP_GREATER);
+	      }
+	    kw (RID_CLASS);
+	  }
+	if (pack)
+	  punct (CPP_ELLIPSIS);
+	if (named)
+	  tparm_name (i);
+	if (defaults && def)
+	  {
+	    punct (CPP_EQ);
+	    bool first = true;
+	    targ (def, first);
+	  }
+      }
+  }
+
+  /* T0, T1, T2... for the first N template parameters.  Returns false if
+     a pack is not the last of them.  */
+  bool targ_list (int n)
+  {
+    for (int i = 0; i < n; ++i)
+      {
+	if (i)
+	  punct (CPP_COMMA);
+	tparm_name (i);
+	if (tparm_pack_p (TREE_VALUE (TREE_VEC_ELT (tparms, i))))
+	  {
+	    if (i + 1 < n)
+	      return false;
+	    punct (CPP_ELLIPSIS);
+	  }
+      }
+    return true;
+  }
+
+  struct deducible_data
+  {
+    int level;
+    auto_vec<bool> seen;
+  };
+
+  /* Called via for_each_template_parm for a template parameter T that
+     deduction from the function parameters reaches.  */
+  static int mark_deducible (tree t, void *data)
+  {
+    deducible_data *d = (deducible_data *) data;
+    int level, idx;
+    template_parm_level_and_index (t, &level, &idx);
+    if (level == d->level && idx < (int) d->seen.length ())
+      d->seen[idx] = true;
+    return 0;
+  }
+
+  /* The number of leading template arguments that a call of the source
+     has to give explicitly: up to the last template parameter that cannot
+     be deduced from the function arguments (one with a default argument
+     too: the clone may have been given another argument).
+     Zero also if those cannot be written (a pack before the last).  */
+  int explicit_targs ()
+  {
+    if (!tmpl || DECL_CONV_FN_P (fn))
+      return 0;
+    int n = TREE_VEC_LENGTH (tparms);
+    deducible_data d;
+    d.level = level;
+    d.seen.safe_grow_cleared (n);
+    for (tree args = FUNCTION_FIRST_USER_PARMTYPE (fn);
+	 args && args != void_list_node; args = TREE_CHAIN (args))
+      for_each_template_parm (TREE_VALUE (args), mark_deducible, &d, NULL,
+			      /*include_nondeduced_p=*/false);
+    int k = 0;
+    for (int i = 0; i < n; ++i)
+      if (!d.seen[i]
+	  && !tparm_pack_p (TREE_VALUE (TREE_VEC_ELT (tparms, i))))
+	k = i + 1;
+    for (int i = 0; i < k; ++i)
+      if (tparm_pack_p (TREE_VALUE (TREE_VEC_ELT (tparms, i))))
+	return 0;
+    return k;
+  }
+
+  /* E is written in terms of the most general template of the source;
+     return it in terms of the source: fully substituted for a member of
+     a class template specialization, with the enclosing templates'
+     arguments substituted for a member template of one.  */
+  tree subst (tree e)
+  {
+    if (!tmpl)
+      {
+	if (DECL_TEMPLATE_INFO (fn))
+	  e = tsubst_expr (e, DECL_TI_ARGS (fn), tf_warning_or_error, fn);
+	return e;
+      }
+    if (tree outer = outer_template_args (tmpl))
+      {
+	++processing_template_decl;
+	e = tsubst_expr (e, outer, tf_warning_or_error, tmpl);
+	--processing_template_decl;
+      }
+    return e;
+  }
+
+  /* The same for the constraint-expression C of a template.  The result
+     shares no expression with C: atomic constraints are identified by
+     the address of their expression, and those of the clone are not
+     those of the source.  */
+  tree subst_reqs (tree c)
+  {
+    if (tree outer = outer_template_args (tmpl))
+      {
+	++processing_template_decl;
+	c = tsubst_constraint (c, outer, tf_warning_or_error, NULL_TREE);
+	--processing_template_decl;
+      }
+    return unshare_expr (c);
+  }
+
+  /* requires (C)  */
+  void requires_clause (tree c)
+  {
+    kw (RID_REQUIRES);
+    punct (CPP_OPEN_PAREN);
+    expr (c);
+    punct (CPP_CLOSE_PAREN);
+  }
+
+  /* The name the source function is declared with.  */
+  void source_name ()
+  {
+    if (DECL_CONV_FN_P (fn))
+      {
+	kw (RID_OPERATOR);
+	type (TREE_TYPE (TREE_TYPE (fn)));
+      }
+    else if (DECL_OVERLOADED_OPERATOR_P (fn))
+      lex_text_into_tokens (loc, IDENTIFIER_POINTER (DECL_NAME (fn)), dst);
+    else
+      ident (DECL_NAME (fn));
+  }
+
+  /* The declaration head.  Returns a message if there is none.  */
+  const char *head ()
+  {
+    if (!fn)
+      return "the description of a template that is not a function "
+	     "template has no declaration to interpolate";
+    tree name = DECL_SPEC_NAME (spec);
+    if (name && vec_safe_is_empty (TOKEN_SEQ_TOKENS (name)))
+      name = NULL_TREE;
+    if (DECL_CONSTRUCTOR_P (fn) && !name)
+      return "the clone of a constructor needs a name";
+
+    if (tmpl)
+      {
+	kw (RID_TEMPLATE);
+	punct (CPP_LESS);
+	tparm_list (tparms, true, true);
+	punct (CPP_GREATER);
+	if (tree c = TEMPLATE_PARMS_CONSTRAINTS (DECL_TEMPLATE_PARMS (tmpl)))
+	  requires_clause (subst_reqs (c));
+      }
+    if (DECL_STATIC_FUNCTION_P (fn))
+      kw (RID_STATIC);
+    if (DECL_IMMEDIATE_FUNCTION_P (fn))
+      kw (RID_CONSTEVAL);
+    else if (DECL_DECLARED_CONSTEXPR_P (fn))
+      kw (RID_CONSTEXPR);
+    if (DECL_NONCONVERTING_P (fn))
+      kw (RID_EXPLICIT);
+
+    tree fntype = TREE_TYPE (fn);
+    if (!DECL_CONSTRUCTOR_P (fn) && !DECL_CONV_FN_P (fn))
+      type (TREE_TYPE (fntype));
+    if (name)
+      vec_safe_splice (dst, TOKEN_SEQ_TOKENS (name));
+    else
+      source_name ();
+
+    punct (CPP_OPEN_PAREN);
+    tree args = FUNCTION_FIRST_USER_PARMTYPE (fn);
+    int i = 0;
+    for (; args && args != void_list_node; args = TREE_CHAIN (args), ++i)
+      {
+	if (i)
+	  punct (CPP_COMMA);
+	if (i == 0 && DECL_XOBJ_MEMBER_FUNCTION_P (fn))
+	  kw (RID_THIS);
+	tree t = TREE_VALUE (args);
+	if (TREE_CODE (t) == TYPE_PACK_EXPANSION)
+	  {
+	    type (PACK_EXPANSION_PATTERN (t));
+	    punct (CPP_ELLIPSIS);
+	  }
+	else
+	  type (t);
+	parm_name (i);
+	tree d = TREE_PURPOSE (args);
+	if (d && TREE_CODE (d) != DEFERRED_PARSE)
+	  {
+	    if (!tmpl && DECL_TEMPLATE_INFO (fn))
+	      d = tsubst_default_argument (fn, i, t, d, tf_warning_or_error);
+	    else if (tmpl)
+	      d = subst (d);
+	    punct (CPP_EQ);
+	    expr (d);
+	  }
+      }
+    if (!args)
+      {
+	if (i)
+	  punct (CPP_COMMA);
+	punct (CPP_ELLIPSIS);
+      }
+    punct (CPP_CLOSE_PAREN);
+
+    if (TREE_CODE (fntype) == METHOD_TYPE)
+      quals (type_memfn_quals (fntype));
+    cp_ref_qualifier rq = type_memfn_rqual (fntype);
+    if (rq == REF_QUAL_LVALUE)
+      punct (CPP_AND);
+    else if (rq == REF_QUAL_RVALUE)
+      punct (CPP_AND_AND);
+    if (flags () & 2)
+      kw (RID_NOEXCEPT);
+    if (flags () & 1)
+      ident (get_identifier ("override"));
+    if (tmpl)
+      if (tree c = get_trailing_function_requirements (fn))
+	requires_clause (subst_reqs (c));
+    return NULL;
+  }
+
+  /* The clone's parameters as arguments of a call.  */
+  void arg_list (bool forward)
+  {
+    tree args = FUNCTION_FIRST_USER_PARMTYPE (fn);
+    bool first = true;
+    for (int i = 0; args && args != void_list_node;
+	 args = TREE_CHAIN (args), ++i)
+      {
+	if (i == 0 && DECL_XOBJ_MEMBER_FUNCTION_P (fn))
+	  continue;
+	if (!first)
+	  punct (CPP_COMMA);
+	first = false;
+	if (forward)
+	  {
+	    /* static_cast<decltype(p)&&>(p)  */
+	    kw (RID_STATCAST);
+	    punct (CPP_LESS);
+	    kw (RID_DECLTYPE);
+	    punct (CPP_OPEN_PAREN);
+	    parm_name (i);
+	    punct (CPP_CLOSE_PAREN);
+	    punct (CPP_AND_AND);
+	    punct (CPP_GREATER);
+	    punct (CPP_OPEN_PAREN);
+	    parm_name (i);
+	    punct (CPP_CLOSE_PAREN);
+	  }
+	else
+	  parm_name (i);
+	if (TREE_CODE (TREE_VALUE (args)) == TYPE_PACK_EXPANSION)
+	  punct (CPP_ELLIPSIS);
+      }
+  }
+
+  /* The call of the source function with the clone's parameters, on the
+     object RECEIVER if it is a member function.  */
+  void forwarding_call (vec<cp_token, va_gc> *receiver, bool forward)
+  {
+    int n_explicit = explicit_targs ();
+    if (DECL_STATIC_FUNCTION_P (fn))
+      {
+	entity (DECL_CONTEXT (fn));
+	punct (CPP_SCOPE);
+	if (n_explicit)
+	  kw (RID_TEMPLATE);
+	source_name ();
+      }
+    else if (!DECL_CLASS_SCOPE_P (fn))
+      entity (tmpl ? tmpl : fn);
+    else
+      {
+	tree fntype = TREE_TYPE (fn);
+	int q = (TREE_CODE (fntype) == METHOD_TYPE
+		 ? type_memfn_quals (fntype) : TYPE_UNQUALIFIED);
+	cp_ref_qualifier rq = type_memfn_rqual (fntype);
+	bool cast = (DECL_IOBJ_MEMBER_FUNCTION_P (fn)
+		     && (q != TYPE_UNQUALIFIED || rq != REF_QUAL_NONE));
+	if (cast)
+	  {
+	    /* static_cast<cv C ref>(receiver)  */
+	    kw (RID_STATCAST);
+	    punct (CPP_LESS);
+	    tree c = cp_build_qualified_type (DECL_CONTEXT (fn), (cv_qualifier) q);
+	    entity (cp_build_reference_type (c, rq == REF_QUAL_RVALUE));
+	    punct (CPP_GREATER);
+	  }
+	punct (CPP_OPEN_PAREN);
+	vec_safe_splice (dst, receiver);
+	punct (CPP_CLOSE_PAREN);
+	punct (CPP_DOT);
+	if (n_explicit)
+	  kw (RID_TEMPLATE);
+	source_name ();
+      }
+    if (n_explicit)
+      {
+	punct (CPP_LESS);
+	targ_list (n_explicit);
+	punct (CPP_GREATER);
+      }
+    punct (CPP_OPEN_PAREN);
+    arg_list (forward);
+    punct (CPP_CLOSE_PAREN);
+  }
+};
+
 /* Constant-evaluate the call T to one of the token builtins, CODE.  A
    token sequence argument or result is a reflection of kind
    REFLECT_TOKENS; a token is a sequence of one.  <meta> wraps them in
@@ -13787,11 +14451,24 @@ eval_token_piece (const constexpr_ctx *ctx, location_t loc, tree arg,
        3, pieces...: the pieces concatenated and lexed
        4, int: the token(s) of that std::meta::operators
        5, int: the token of that std::meta::punctuator
+       7, info, info, string, string: the declaration description of the
+	  function or template, with the replacement name (a token
+	  sequence) and the prefixes of template parameter and parameter
+	  names
+       8, info, int: the description with a transformation added
+	  (1 override, 2 noexcept)
+       9, info, which, opt, info: a fragment of the description: 1 the
+	  template parameter list (opt: with defaults), 2 the template
+	  argument list, 3 the argument list (opt: forwarded), 4 the
+	  forwarding call on the receiver (the last argument, a token
+	  sequence; opt: forwarded)
+       1 with a declaration description gives the declaration head.
      long __builtin_token_query (int op, info)
        0: the number of tokens
        1: the std::meta::token_kind of the first token
        2: its std::meta::operators, or 0
        3: its std::meta::punctuator, or -1
+       4: whether the reflection is a declaration description
      const char *__builtin_token_stringize (info)
        The tokens as text.  */
 
@@ -13878,6 +14555,157 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       TOKEN_SEQ_TOKENS (seq) = v;
       const char *s = token_seq_to_string (seq);
       return build_string_literal (strlen (s) + 1, s);
+    }
+
+  /* Evaluate argument I, a reflection.  */
+  auto info_arg = [&] (int i) -> tree
+    {
+      tree arg = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, i),
+					       vc_prvalue, non_constant_p,
+					       overflow_p, jump_target);
+      if (*jump_target || *non_constant_p)
+	return NULL_TREE;
+      if (!REFLECT_EXPR_P (arg))
+	{
+	  fail ("argument is not a reflection");
+	  return NULL_TREE;
+	}
+      return arg;
+    };
+
+  /* Evaluate argument I, a declaration description; return its handle.  */
+  auto spec_arg = [&] (int i) -> tree
+    {
+      tree arg = info_arg (i);
+      if (!arg)
+	return NULL_TREE;
+      if (!REFLECT_DECL_SPEC_P (arg))
+	{
+	  fail ("argument is not a declaration description");
+	  return NULL_TREE;
+	}
+      return REFLECT_EXPR_HANDLE (arg);
+    };
+
+  auto build_spec = [&] (tree v) -> tree
+    {
+      tree r = build1_loc (loc, REFLECT_EXPR, meta_info_type_node, v);
+      SET_REFLECT_EXPR_KIND (r, REFLECT_DECL_SPEC);
+      TREE_CONSTANT (r) = true;
+      TREE_READONLY (r) = true;
+      TREE_SIDE_EFFECTS (r) = false;
+      return r;
+    };
+
+  if (code == CP_BUILT_IN_TOKEN_QUERY && op == 4)
+    {
+      tree a = info_arg (1);
+      RETURN_IF_FAILED;
+      return build_int_cst (long_integer_type_node, REFLECT_DECL_SPEC_P (a));
+    }
+
+  if (code == CP_BUILT_IN_TOKEN_SEQ && op == 7)
+    {
+      /* declaration_of  */
+      tree r = info_arg (1);
+      RETURN_IF_FAILED;
+      vec<cp_token, va_gc> *nm = seq_arg (2);
+      RETURN_IF_FAILED;
+      std::string prefix[2];
+      for (int i = 0; i < 2; ++i)
+	{
+	  tree val = NULL_TREE;
+	  int k = eval_token_piece (ctx, loc, CALL_EXPR_ARG (t, 3 + i), &val,
+				    prefix[i], non_constant_p, overflow_p,
+				    jump_target);
+	  RETURN_IF_FAILED;
+	  if (k != 2)
+	    return fail ("a prefix must be a string");
+	}
+      tree d = REFLECT_EXPR_HANDLE (r);
+      if (BASELINK_P (d))
+	d = BASELINK_FUNCTIONS (d);
+      if (TREE_CODE (d) == OVERLOAD && OVL_SINGLE_P (d))
+	d = OVL_FIRST (d);
+      if (REFLECT_EXPR_KIND (r) != REFLECT_UNDEF
+	  || (TREE_CODE (d) != FUNCTION_DECL && TREE_CODE (d) != TEMPLATE_DECL)
+	  || (TREE_CODE (STRIP_TEMPLATE (d)) == FUNCTION_DECL
+	      && DECL_DESTRUCTOR_P (STRIP_TEMPLATE (d))))
+	{
+	  if (!cxx_constexpr_quiet_p (ctx))
+	    error_at (loc, "%<declaration_of%> needs a reflection of a "
+		      "function that is not a destructor, or of a template");
+	  *non_constant_p = true;
+	  return t;
+	}
+      tree v = make_tree_vec (5);
+      DECL_SPEC_DECL (v) = d;
+      if (!nm->is_empty ())
+	{
+	  DECL_SPEC_NAME (v) = make_node (TOKEN_SEQ);
+	  TOKEN_SEQ_TOKENS (DECL_SPEC_NAME (v)) = nm;
+	}
+      DECL_SPEC_TPREFIX (v) = get_identifier (prefix[0].c_str ());
+      DECL_SPEC_PPREFIX (v) = get_identifier (prefix[1].c_str ());
+      DECL_SPEC_FLAGS (v) = integer_zero_node;
+      return build_spec (v);
+    }
+
+  if (code == CP_BUILT_IN_TOKEN_SEQ && op == 8)
+    {
+      /* make_override, make_noexcept  */
+      tree s = spec_arg (1);
+      RETURN_IF_FAILED;
+      HOST_WIDE_INT f;
+      if (!int_arg (2, &f))
+	RETURN_IF_FAILED;
+      tree d = DECL_SPEC_DECL (s);
+      if (TREE_CODE (STRIP_TEMPLATE (d)) != FUNCTION_DECL)
+	return fail ("the description is not of a function");
+      if (f == 1
+	  && (TREE_CODE (d) != FUNCTION_DECL
+	      || !DECL_IOBJ_MEMBER_FUNCTION_P (d)))
+	{
+	  if (!cxx_constexpr_quiet_p (ctx))
+	    error_at (loc, "%<make_override%> needs the description of a "
+		      "non-static member function that is not a template");
+	  *non_constant_p = true;
+	  return t;
+	}
+      tree v = copy_node (s);
+      DECL_SPEC_FLAGS (v)
+	= build_int_cst (integer_type_node,
+			 tree_to_shwi (DECL_SPEC_FLAGS (s)) | f);
+      return build_spec (v);
+    }
+
+  if (code == CP_BUILT_IN_TOKEN_SEQ && op == 9)
+    {
+      tree s = spec_arg (1);
+      RETURN_IF_FAILED;
+      HOST_WIDE_INT which, opt;
+      if (!int_arg (2, &which) || !int_arg (3, &opt))
+	RETURN_IF_FAILED;
+      vec<cp_token, va_gc> *recv = seq_arg (4);
+      RETURN_IF_FAILED;
+      decl_cloner c (loc, s);
+      if (which >= 3 && !c.fn)
+	return fail ("the description is not of a function");
+      if (which == 4 && DECL_CONSTRUCTOR_P (c.fn))
+	return fail ("there is no forwarding call for a constructor");
+      if (which == 1 && c.tparms)
+	c.tparm_list (c.tparms, true, opt);
+      else if (which == 2
+	       && c.tparms
+	       && !c.targ_list (TREE_VEC_LENGTH (c.tparms)))
+	return fail ("a template parameter pack that is not the last "
+		     "template parameter cannot be written in a template "
+		     "argument list");
+      else if (which == 3)
+	c.arg_list (opt);
+      else if (which == 4)
+	c.forwarding_call (recv, opt);
+      return build_token_seq_reflection (loc, c.dst);
     }
 
   if (code == CP_BUILT_IN_TOKEN_QUERY)
@@ -14040,6 +14868,14 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 	{
 	  if (!REFLECT_EXPR_P (val))
 	    return fail ("argument is not a reflection");
+	  if (REFLECT_DECL_SPEC_P (val))
+	    {
+	      /* \(d): the declaration head.  */
+	      decl_cloner c (loc, REFLECT_EXPR_HANDLE (val));
+	      if (const char *msg = c.head ())
+		return fail (msg);
+	      return build_token_seq_reflection (loc, c.dst);
+	    }
 	  /* One artificial token that stands for what the reflection
 	     represents.  */
 	  tok.type = CPP_PREPARSED_EXPR;

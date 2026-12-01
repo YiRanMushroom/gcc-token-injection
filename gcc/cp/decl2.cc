@@ -3148,6 +3148,7 @@ min_vis_expr_r (tree *tp, int *walk_subtrees, void *data)
 	  break;
 	case REFLECT_ANNOTATION:
 	case REFLECT_TOKENS:
+	case REFLECT_DECL_SPEC:
 	  /* Annotations are always local to the TU.  */
 	  tpvis = VISIBILITY_ANON;
 	  *walk_subtrees = 0;

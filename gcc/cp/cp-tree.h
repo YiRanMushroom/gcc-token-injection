@@ -1998,11 +1998,28 @@ enum reflect_kind : addr_space_t {
   REFLECT_ANNOTATION,
   /* The reflection is a P3294 token sequence; the handle is a
      TOKEN_SEQ.  */
-  REFLECT_TOKENS
+  REFLECT_TOKENS,
+  /* M10: the reflection is a P4380R1 declaration description; the handle
+     is a TREE_VEC, see DECL_SPEC_DECL.  */
+  REFLECT_DECL_SPEC
 };
 
 /* True if NODE is a REFLECT_EXPR holding a token sequence.  */
 #define REFLECT_TOKENS_P(NODE)   (REFLECT_EXPR_P (NODE) && REFLECT_EXPR_KIND (NODE) == REFLECT_TOKENS)
+
+/* True if NODE is a REFLECT_EXPR holding a declaration description.  */
+#define REFLECT_DECL_SPEC_P(NODE)   (REFLECT_EXPR_P (NODE) && REFLECT_EXPR_KIND (NODE) == REFLECT_DECL_SPEC)
+
+/* The handle V of a declaration description: the FUNCTION_DECL or
+   TEMPLATE_DECL it clones, the replacement name (a TOKEN_SEQ or null),
+   the prefixes of the names of template parameters and parameters
+   (IDENTIFIER_NODEs) and the transformations (an INTEGER_CST: 1 override,
+   2 noexcept).  */
+#define DECL_SPEC_DECL(V)	TREE_VEC_ELT (V, 0)
+#define DECL_SPEC_NAME(V)	TREE_VEC_ELT (V, 1)
+#define DECL_SPEC_TPREFIX(V)	TREE_VEC_ELT (V, 2)
+#define DECL_SPEC_PPREFIX(V)	TREE_VEC_ELT (V, 3)
+#define DECL_SPEC_FLAGS(V)	TREE_VEC_ELT (V, 4)
 
 /* The reflect_kind of a REFLECT_EXPR.  */
 #define REFLECT_EXPR_KIND(NODE) \
@@ -8302,6 +8319,9 @@ extern bool check_default_tmpl_args             (tree, tree, bool, bool, int);
 extern tree push_template_decl			(tree, bool is_friend = false);
 extern tree add_inherited_template_parms	(tree, tree);
 extern void template_parm_level_and_index	(tree, int*, int*);
+extern tree for_each_template_parm (tree, int (*) (tree, void *), void *,
+				    hash_set<tree> *, bool,
+				    int (*) (tree, void *) = NULL);
 extern bool redeclare_class_template		(tree, tree, tree);
 extern tree adjust_type_for_entering_scope	(tree);
 extern tree lookup_template_class		(tree, tree, tree, tree,
@@ -9652,6 +9672,7 @@ extern tree cxx_eval_token_seq_expr (const constexpr_ctx *, tree, bool *,
 extern tree cxx_eval_token_builtin (const constexpr_ctx *, tree, int, bool *,
 				    bool *, tree *);
 extern bool token_seqs_equal_p (tree, tree);
+extern bool decl_specs_equal_p (tree, tree);
 extern tree token_seq_of_value (tree);
 extern location_t token_seq_location (tree);
 /* In reflect.cc.  */

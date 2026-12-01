@@ -168,8 +168,6 @@ static tree convert_nontype_argument_function (tree, tree, tsubst_flags_t);
 static tree convert_nontype_argument (tree, tree, tsubst_flags_t);
 static tree convert_template_argument (tree, tree, tree,
 				       tsubst_flags_t, int, tree);
-static tree for_each_template_parm (tree, tree_fn_t, void*,
-				    hash_set<tree> *, bool, tree_fn_t = NULL);
 static tree build_template_parm_index (int, int, int, tree, tree);
 static bool inline_needs_template_parms (tree, bool);
 static void push_inline_template_parms_recursive (tree, int);
@@ -1967,7 +1965,8 @@ iterative_hash_template_arg (tree arg, hashval_t val)
 
     case REFLECT_EXPR:
       val = iterative_hash_hashval_t (REFLECT_EXPR_KIND (arg), val);
-      if (REFLECT_EXPR_KIND (arg) == REFLECT_TOKENS)
+      if (REFLECT_EXPR_KIND (arg) == REFLECT_TOKENS
+	  || REFLECT_EXPR_KIND (arg) == REFLECT_DECL_SPEC)
 	return val;
       if (REFLECT_EXPR_KIND (arg) == REFLECT_BASE)
 	{
@@ -11242,7 +11241,7 @@ for_each_template_parm_r (tree *tp, int *walk_subtrees, void *d)
    parameters that occur in non-deduced contexts.  When false, only
    visits those template parameters that can be deduced.  */
 
-static tree
+tree
 for_each_template_parm (tree t, tree_fn_t fn, void* data,
 			hash_set<tree> *visited,
 			bool include_nondeduced_p,
@@ -23913,7 +23912,7 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
       {
 	tree h = REFLECT_EXPR_HANDLE (t);
 	reflect_kind kind = REFLECT_EXPR_KIND (t);
-	if (kind == REFLECT_TOKENS)
+	if (kind == REFLECT_TOKENS || kind == REFLECT_DECL_SPEC)
 	  /* Tokens are not parsed, so there is nothing to substitute.  */
 	  RETURN (t);
 	if (TYPE_P (h) || TREE_CODE (h) == NAMESPACE_DECL)
@@ -30637,6 +30636,7 @@ value_dependent_expression_p (tree expression)
 	 namespace-name, or template-name, or if it contains
 	 a value-dependent or type-dependent id-expression.  */
       if (REFLECT_EXPR_KIND (expression) == REFLECT_BASE
+	  || REFLECT_EXPR_KIND (expression) == REFLECT_DECL_SPEC
 	  || REFLECT_EXPR_KIND (expression) == REFLECT_TOKENS)
 	/* Direct base relationship isn't value-dependent and calling
 	   uses_template_parms on TREE_BINFO leads to ICEs.  Tokens are

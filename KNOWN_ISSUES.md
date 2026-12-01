@@ -711,3 +711,87 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
     `std::allocator` after `p->~T()` for a trivial `T` in a constant
     expression is an ICE in `cxx_eval_constant_expression` instead of an
     error (also with the plain `p->~T()`).
+
+## M10: declaration cloning
+
+109. **Dependent expressions and complex dependent types are carried as
+    trees, valid at one template depth only** (IMPLEMENTATION_NOTES M10,
+    "What a dependent tree in a token means"). A clone of a function
+    template injected where its template parameter list is deeper or
+    shallower than the source's (into a class template: M6) would bind
+    dependent default arguments, constraints, `decltype`, array and
+    function types to the wrong parameters or ICE in `tsubst`. Nothing
+    checks the depth. Members of a class template *pattern* cannot be
+    reached at all (no reflection of them outside the template).
+
+110. **`stringize` of a head does not show the clone's names inside tree
+    tokens**: a constraint prints as `requires(__container_compatible_range<_Rg, int>)`,
+    a dependent default as `T()`, with the source's parameter names, and
+    names lose their qualification. A string default argument prints
+    without quotes. The tokens are right; the text is not re-lexable.
+
+111. **noexcept is always stripped**; `make_noexcept` cannot restore a
+    conditional `noexcept(expr)`.
+
+112. **Constraints.** A trailing requires-clause of a non-template member
+    is dropped (decision 17). A type-constraint on a template parameter
+    becomes a requires-clause after the template head, which is
+    equivalent for satisfaction but not the same declaration for
+    redeclaration matching or subsumption ordering against the source. A
+    constrained `auto` return type loses its constraint
+    (`auto`). `template_parameter_list_for` drops constraints.
+
+113. **Default arguments not cloned or cloned weakly.** A default argument
+    of a member function of a class that is still being defined
+    (`DEFERRED_PARSE`) is silently left out. Default arguments are the
+    source's expression tree: no access check and no name lookup happen
+    again (intended), but the tree is shared with the source function,
+    and a braced-init-list with designators loses them. A lambda in a
+    default argument was not tried.
+
+114. **Template parameters.** The parameters of a template template
+    parameter are written without names and without defaults; a type in
+    them that depends on another parameter of the same inner list is a
+    tree. The type of a constant template parameter loses its typedef
+    name (`std::size_t N` is `long unsigned int T1`). Only the innermost
+    template parameter list is cloned.
+
+115. **`forwarding_call_for` limits**: the receiver must be of the source's
+    class when the member is cv- or ref-qualified (decision 7); a
+    template whose non-deducible parameter comes after a pack gets no
+    explicit template arguments (the call then fails to deduce); with
+    `{.forward = false}` an explicitly passed parameter that is also the
+    `T` of a forwarding reference `T&&` cannot bind; C variadic arguments
+    are not forwarded; a constructor is an error; the call does overload
+    resolution by name again instead of naming the source function, so a
+    better match among the source class's overloads would win (not seen:
+    the clone's parameter types are the source's).
+
+116. **Not cloned**: destructors (error), attributes, `virtual`, `inline`,
+    `friend`, `final`, contracts, explicit(bool) conditions (`explicit`
+    is all or nothing), deduction guides, lambdas. A function with a
+    deduced return type that has not been deduced clones as `auto`; once
+    deduced, as the deduced type.
+
+117. **Misuse is a hard error, not `std::meta::exception`** (decision 3),
+    and several messages name the builtin (`'__builtin_token_seq':
+    argument is not a declaration description`). Splicing a description
+    says "cannot use a data member specification in a splice expression".
+
+118. **Descriptions are not mangled or streamed** (`sorry` as a template
+    argument, like token sequences), and are not in `std.cc.in`.
+
+119. **Nothing can precede `\(d)` for a template**, and `constexpr \(d)`
+    is a duplicate-specifier error when the source is already `constexpr`
+    (decision 1); there is no way to ask for the head without its
+    decl-specifiers or without its template head.
+
+120. **Explicit template arguments of member calls always use
+    `.template`**, and the member is found by the source's name in the
+    receiver's class: if the receiver's class is derived and hides the
+    name, the hiding function is called.
+
+121. **Not tested**: clones under GC stress, in modules, of functions with
+    C linkage, of coroutines, of members of unions or local classes, of
+    function templates with a template-head on an outer class (member of
+    a member template).
