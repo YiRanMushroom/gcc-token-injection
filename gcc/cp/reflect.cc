@@ -2746,7 +2746,15 @@ eval_source_location_of (location_t loc, tree r, reflect_kind kind,
       return error_mark_node;
     }
   location_t rloc = UNKNOWN_LOCATION;
-  if (kind == REFLECT_BASE)
+  if (kind == REFLECT_TOKENS)
+    {
+      /* M5: source_location_of (token_sequence) is where the first token
+	 is.  */
+      rloc = token_seq_location (r);
+      r = global_namespace;
+      kind = REFLECT_UNDEF;
+    }
+  else if (kind == REFLECT_BASE)
     /* We don't track location_t of the base specifiers, so at least
        for now use location_t of the base parent (i.e. the derived
        class).  */
@@ -7465,7 +7473,8 @@ eval_static_data_members_of (location_t loc, const constexpr_ctx *ctx, tree r,
   r = maybe_strip_typedefs (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   if (CLASS_TYPE_P (r)
-      && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+      && ((flag_token_injection && TYPE_BEING_DEFINED (r))
+	  || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_members_of (loc, ctx, r, actx, call, non_constant_p,
 			       jump_target, METAFN_STATIC_DATA_MEMBERS_OF,
@@ -7494,7 +7503,8 @@ eval_nonstatic_data_members_of (location_t loc, const constexpr_ctx *ctx,
   r = maybe_strip_typedefs (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   if (CLASS_TYPE_P (r)
-      && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+      && ((flag_token_injection && TYPE_BEING_DEFINED (r))
+	  || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_members_of (loc, ctx, r, actx, call, non_constant_p,
 			       jump_target, METAFN_NONSTATIC_DATA_MEMBERS_OF,

@@ -9621,6 +9621,7 @@ extern tree cxx_eval_token_builtin (const constexpr_ctx *, tree, int, bool *,
 				    bool *, tree *);
 extern bool token_seqs_equal_p (tree, tree);
 extern tree token_seq_of_value (tree);
+extern location_t token_seq_location (tree);
 /* In reflect.cc.  */
 extern int meta_operator_from_symbol (location_t, const char *);
 extern const char *meta_operator_symbol (location_t, unsigned HOST_WIDE_INT);

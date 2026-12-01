@@ -5064,6 +5064,18 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 	 of its literal.  (The backslash of a nested literal's interpolator
 	 has no value and is parsed with that literal.)  */
       gcc_assert (!(tok.type == CPP_OTHER && tok.u.value == void_node));
+      if (tok.type == CPP_PREPARSED_EXPR
+	  && TREE_CODE (tok.u.value) == CONSTRUCTOR)
+	{
+	  /* A value of class type (std::source_location): a temporary of
+	     its own for each use.  */
+	  cp_token nt = tok;
+	  tree c = unshare_constructor (tok.u.value);
+	  TREE_TYPE (c) = cv_unqualified (TREE_TYPE (c));
+	  nt.u.value = get_target_expr (c);
+	  vec_safe_push (buf, nt);
+	  continue;
+	}
       if (tok.type != CPP_PREPARSED_EXPR || !REFLECT_EXPR_P (tok.u.value))
 	{
 	  vec_safe_push (buf, tok);
@@ -5483,6 +5495,12 @@ cp_parser_macro_args (cp_parser *parser, vec<cp_token, va_gc> **toks,
 		error_at (t->location, "mismatched %qs in macro argument",
 			  cpp_type2name (t->type, t->flags));
 	      ok = false;
+	      /* Recover: a bracket that closes an outer one ends the inner
+		 ones, any other is skipped.  */
+	      if (!stack.contains (t->type))
+		continue;
+	      while (stack.last () != t->type)
+		stack.pop ();
 	    }
 	  stack.pop ();
 	  if (stack.is_empty ())
@@ -5644,7 +5662,17 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	    inform (DECL_SOURCE_LOCATION (fn), "declared here");
 	  }
 	else
-	  result = cxx_constant_value (call);
+	  {
+	    /* The result converts to std::meta::token_sequence like the
+	       operand of a return statement would.  */
+	    tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
+					     LOOK_want::TYPE,
+					     /*complain=*/false);
+	    call = perform_implicit_conversion (TREE_TYPE (ts), call,
+						tf_warning_or_error);
+	    if (!error_operand_p (call))
+	      result = cxx_constant_value (call);
+	  }
       }
     macro_contexts.pop ();
   }
@@ -11328,6 +11356,17 @@ token_seq_of_value (tree v)
   return NULL_TREE;
 }
 
+/* Return the location of the first token of the TOKEN_SEQ SEQ, or
+   UNKNOWN_LOCATION if it is empty.  */
+
+location_t
+token_seq_location (tree seq)
+{
+  if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
+    return UNKNOWN_LOCATION;
+  return get_start ((*TOKEN_SEQ_TOKENS (seq))[0].location);
+}
+
 /* Return a call to the function NAME that <meta> declares in std::meta,
    with ARGS.  */
 
@@ -12014,6 +12053,19 @@ eval_token_piece (const constexpr_ctx *ctx, location_t loc, tree arg,
 	}
       arg = s;
     }
+  else if (CLASS_TYPE_P (type)
+	   && decl_in_std_namespace_p (TYPE_NAME (type))
+	   && id_equal (TYPE_IDENTIFIER (type), "source_location"))
+    {
+      /* M5: a std::source_location (from source_location_of) becomes a
+	 value token.  */
+      *val = cxx_eval_constant_expression (ctx, arg, vc_prvalue,
+					   non_constant_p, overflow_p,
+					   jump_target);
+      if (*jump_target || *non_constant_p)
+	return 0;
+      return 1;
+    }
   else if (!CLASS_TYPE_P (type)
 	   || !lookup_member (type, get_identifier ("size"), 0, false,
 			      tf_none)
@@ -12324,7 +12376,9 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 	}
       else if (code == CP_BUILT_IN_TOKEN_SEQ && op == 0)
 	{
-	  if (TREE_CODE (val) != INTEGER_CST && TREE_CODE (val) != REAL_CST)
+	  if (TREE_CODE (val) != INTEGER_CST
+	      && TREE_CODE (val) != REAL_CST
+	      && TREE_CODE (val) != CONSTRUCTOR)
 	    {
 	      if (!cxx_constexpr_quiet_p (ctx))
 		error_at (loc, "cannot interpolate a value of type %qT into "

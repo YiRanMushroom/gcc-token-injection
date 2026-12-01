@@ -1123,6 +1123,11 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     source_text_of(token_sequence __s)
     { return string_view(__builtin_token_source_text(__s._M_info())); }
 
+    /// Where the first token of a sequence is.
+    consteval source_location
+    source_location_of(token_sequence __s)
+    { return source_location_of(__s._M_info()); }
+
     /// The function, class or namespace that the macro call being
     /// evaluated is written in.
     consteval info

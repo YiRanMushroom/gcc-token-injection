@@ -5210,8 +5210,17 @@ cxx_eval_call_expression (const constexpr_ctx *ctx, tree t,
 
   tree result = NULL_TREE;
 
+  /* M4: two token sequences with the same tokens are equal, but their
+     tokens come from different places, which diagnostics, source_text_of
+     and source_location_of show: a call that takes one is not memoized.  */
+  bool token_args = false;
+  if (flag_token_injection)
+    for (int i = 0; i < TREE_VEC_LENGTH (new_call.bindings); ++i)
+      if (token_seq_of_value (TREE_VEC_ELT (new_call.bindings, i)))
+	token_args = true;
+
   constexpr_call *entry = NULL;
-  if (depth_ok && !non_constant_args && ctx->strict)
+  if (depth_ok && !non_constant_args && ctx->strict && !token_args)
     {
       new_call.hash = constexpr_fundef_hasher::hash (new_call.fundef);
       new_call.hash
