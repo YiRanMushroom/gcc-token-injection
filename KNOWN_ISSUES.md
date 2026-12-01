@@ -326,3 +326,44 @@ above.
 45. **`queue_injection(token)` does not compile**; write
     `queue_injection(token_sequence{t})`. The paper has only the
     `token_sequence` overloads and `token` has no implicit conversion here.
+
+## X5 (`-fsplice-ctor-dtor`)
+
+Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
+
+46. **`[:R:]{args}` with a dependent splice is not parsed** ("expected ';'
+    before '{' token", then "a splice of constructor ... must be followed by
+    an argument list" at instantiation). Braces are taken only after a
+    splice already known to designate a constructor; see X5 decision 8.
+    Use parentheses in templates.
+
+47. **The braced form is not list-initialization.** No narrowing check, no
+    `initializer_list` constructor selection (`[:il_ctor:]{1, 2, 3}` is "no
+    matching function for call to 'L::L(int, int, int)'"), designators are
+    silently dropped.
+
+48. **Access is checked for a destructor splice.** `p->[:private_dtor:]()`
+    is "is private within this context", although a constructor splice does
+    not check access. This is what member function splices in a class member
+    access do in this implementation (`p->[:private_memfn:]()` is rejected
+    the same way, with or without the flag), and the destructor follows
+    them. P2996 says a splice does not check access, so the existing
+    behaviour may itself be a bug; unresolved which way to go.
+
+49. **A parenthesized callee is rejected**: `([:ctor:])(1)` and
+    `(p->[:dtor:])()`. The check is "the token after the splice is `(`".
+
+50. **Not tried**: modules and PCH (a `SPLICE_EXPR` with the new flag bit
+    is streamed like any other lang flag, unverified), coroutines, inherited
+    constructors (`using B::B;` and a reflection of the inherited
+    candidate), constructors of classes with virtual bases called from
+    inside another constructor, `-fno-elide-constructors`, GC stress.
+
+51. **Found while testing, not caused by X5** (same with `-freflection`
+    alone): `^^T::~T` with a dependent `T` inside a template is an ICE in
+    `tsubst_expr` (pt.cc, `BIT_NOT_EXPR` case, `gcc_checking_assert
+    (no_name_lookup_flag)`); use a consteval function that finds the
+    destructor with `members_of`. And reading an object allocated with
+    `std::allocator` after `p->~T()` for a trivial `T` in a constant
+    expression is an ICE in `cxx_eval_constant_expression` instead of an
+    error (also with the plain `p->~T()`).
