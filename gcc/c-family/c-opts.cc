@@ -1299,6 +1299,10 @@ c_common_post_options (const char **pfilename)
   if (flag_token_reflections)
     flag_token_injection = 1;
 
+  /* So is -fmetaclass (project extension X2).  */
+  if (flag_metaclass)
+    flag_token_injection = 1;
+
   /* -ftoken-injection (P3294) is built on reflection.  */
   if (flag_token_injection)
     flag_reflection = 1;

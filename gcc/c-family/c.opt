@@ -2397,6 +2397,10 @@ ftoken-reflections
 C++ ObjC++ Var(flag_token_reflections) Init(0)
 Enable experimental token reflections (std::meta::function_body_of and friends).  Implies -ftoken-injection.
 
+fmetaclass
+C++ ObjC++ Var(flag_metaclass) Init(0)
+Enable experimental class transformations class(metafn) Name { ... } (extension X2).  Implies -ftoken-injection.
+
 freplace-objc-classes
 ObjC ObjC++ LTO Var(flag_replace_objc_classes)
 Used in Fix-and-Continue mode to indicate that object files may be swapped in at runtime.

@@ -1135,6 +1135,8 @@ c_cpp_builtins (cpp_reader *pfile)
 	    cpp_define (pfile, "__cpp_impl_token_injection=202410L");
 	  if (flag_token_reflections)
 	    cpp_define (pfile, "__cpp_impl_token_reflections=202611L");
+	  if (flag_metaclass)
+	    cpp_define (pfile, "__cpp_impl_metaclass=202612L");
 	  cpp_define (pfile, "__cpp_trivial_union=202603L");
 	}
       if (cxx_dialect > cxx26)

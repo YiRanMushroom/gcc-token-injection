@@ -805,6 +805,31 @@ static GTY (()) hash_map<tree, tree> *token_refl_minit_entries;
    cp_parser_mem_initializer parsed last.  */
 static cp_token *token_refl_minit_init;
 
+/* X2: class(metafn) Name { ... } (-fmetaclass).
+
+   For each class-specifier being parsed whose class-head had a list of
+   metafunctions, innermost last: a TREE_VEC of
+     0  a TREE_VEC of the expressions in the parentheses,
+     1  a TOKEN_SEQ: the class-key, the rest of the class-head and the `{',
+     2  for a class template: a TOKEN_SEQ of the member-specification as
+	written, otherwise null,
+     3  for a class template: integer_one_node, otherwise null.
+   Also the GC root of these trees while the prototype is parsed.  */
+static GTY(()) vec<tree, va_gc> *metaclass_heads;
+
+/* True if the next class-head is to declare a hidden prototype class
+   instead of looking its name up.  */
+static bool metaclass_hidden_next;
+
+/* A prototype class that was not parsed from the main buffer -> TREE_LIST
+   (member-specification, base-clause) as TOKEN_SEQs, for
+   std::meta::member_specification_tokens_of and base_clause_tokens_of.  */
+static GTY(()) hash_map<tree, tree> *metaclass_proto_tokens;
+
+/* The pattern of a class template defined with class(metafn) -> its
+   TREE_VEC as in METACLASS_HEADS.  */
+static GTY(()) hash_map<tree, tree> *metaclass_templates;
+
 /* Record that the tokens [FIRST, LAST) of the pristine copy belong to
    DECL.  */
 
@@ -13562,6 +13587,12 @@ token_refl_build (location_t loc, unsigned first, unsigned last,
 tree
 token_reflection_of (location_t loc, tree decl, int kind)
 {
+  /* X2: a prototype class parsed from tokens.  */
+  if ((kind == 5 || kind == 7) && metaclass_proto_tokens)
+    if (tree *p = metaclass_proto_tokens->get (TYPE_MAIN_VARIANT (decl)))
+      return build_token_seq_reflection
+	(loc, vec_safe_copy (TOKEN_SEQ_TOKENS (kind == 5 ? TREE_PURPOSE (*p)
+					       : TREE_VALUE (*p))));
   if (!token_refl_ranges)
     return NULL_TREE;
   tree r = NULL_TREE, where = NULL_TREE;
@@ -13637,6 +13668,10 @@ token_reflection_of (location_t loc, tree decl, int kind)
 int
 token_reflection_class_key (tree type)
 {
+  if (metaclass_proto_tokens
+      && metaclass_proto_tokens->get (TYPE_MAIN_VARIANT (type)))
+    return (TREE_CODE (type) == UNION_TYPE ? 2
+	    : CLASSTYPE_DECLARED_CLASS (type) ? 0 : 1);
   if (!token_refl_ranges)
     return -1;
   for (; type; type = class_definition_pattern (type))
@@ -29463,9 +29498,19 @@ cp_parser_elaborated_type_specifier (cp_parser* parser,
   else
     {
       key_loc = cp_lexer_peek_token (parser->lexer)->location;
+      tree key_id = cp_lexer_peek_token (parser->lexer)->u.value;
       tag_type = cp_parser_class_key (parser);
       if (tag_type == none_type)
 	return error_mark_node;
+      /* X2: class(metafn) is only for a class definition.  */
+      if (flag_metaclass
+	  && cp_lexer_next_token_is (parser->lexer, CPP_OPEN_PAREN))
+	{
+	  error_at (key_loc, "%<%s(...)%> must be followed by a class "
+		    "definition", IDENTIFIER_POINTER (key_id));
+	  cp_lexer_consume_token (parser->lexer);
+	  cp_parser_skip_to_closing_parenthesis (parser, true, false, true);
+	}
       /* Parse the attributes.  */
       attributes = cp_parser_attributes_opt (parser);
     }
@@ -35820,6 +35865,384 @@ pop_injected_parms (void)
   current_class_ptr = current_class_ref = NULL_TREE;
 }
 
+/* X2: class(metafn) Name { ... }.
+
+   The class-head is followed by a parenthesized list of expressions
+   right after the class-key.  The written body is parsed as the body of a
+   hidden prototype class: a class named Name that no name lookup finds.
+   Each expression is called with a reflection of the prototype and
+   returns a token sequence; all but the last result are parsed as the
+   body of a new hidden prototype with the same class-head, the last one
+   as the body of the class Name.  For a class template this happens at
+   each instantiation (cp_metaclass_instantiate).  */
+
+/* Parse `( expression-list )' after the class-key KEY of a class-head and
+   copy the rest of the class-head.  Returns the TREE_VEC described at
+   METACLASS_HEADS, or null after an error.  */
+
+static tree
+cp_parser_metaclass_head (cp_parser *parser, cp_token *key)
+{
+  /* Not a class definition (no `{' after the `( ... )' and the rest of
+     the class-head): fail, the elaborated-type-specifier complains.  */
+  unsigned depth = 0;
+  bool closed = false, definition = false;
+  for (unsigned n = 1; ; ++n)
+    {
+      cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
+      if (t->type == CPP_EOF || (depth == 0 && t->type == CPP_SEMICOLON))
+	break;
+      if (closed && depth == 0 && t->type == CPP_OPEN_BRACE)
+	{
+	  definition = true;
+	  break;
+	}
+      if (t->type == CPP_OPEN_PAREN || t->type == CPP_OPEN_SQUARE
+	  || t->type == CPP_OPEN_BRACE)
+	++depth;
+      else if (t->type == CPP_CLOSE_PAREN || t->type == CPP_CLOSE_SQUARE
+	       || t->type == CPP_CLOSE_BRACE)
+	{
+	  if (depth == 0)
+	    break;
+	  if (--depth == 0)
+	    closed = true;
+	}
+    }
+  if (!definition)
+    {
+      cp_parser_simulate_error (parser);
+      return error_mark_node;
+    }
+
+  cp_parser_commit_to_tentative_parse (parser);
+  matching_parens parens;
+  parens.consume_open (parser);
+  releasing_vec exprs;
+  while (true)
+    {
+      tree e = cp_parser_assignment_expression (parser);
+      vec_safe_push (exprs, e);
+      if (!cp_lexer_next_token_is (parser->lexer, CPP_COMMA))
+	break;
+      cp_lexer_consume_token (parser->lexer);
+    }
+  if (!parens.require_close (parser))
+    return NULL_TREE;
+
+  /* The rest of the class-head, up to and with the `{'.  */
+  vec<cp_token, va_gc> *head = NULL;
+  vec_safe_push (head, *key);
+  depth = 0;
+  for (unsigned n = 1; ; ++n)
+    {
+      cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
+      if (t->type == CPP_EOF
+	  || (depth == 0 && t->type == CPP_SEMICOLON))
+	{
+	  error_at (key->location, "%<%s(...)%> must be followed by a "
+		    "class definition", IDENTIFIER_POINTER (key->u.value));
+	  return NULL_TREE;
+	}
+      vec_safe_push (head, *t);
+      if (t->type == CPP_OPEN_BRACE && depth == 0)
+	break;
+      if (t->type == CPP_OPEN_PAREN || t->type == CPP_OPEN_SQUARE
+	  || t->type == CPP_OPEN_BRACE)
+	++depth;
+      else if ((t->type == CPP_CLOSE_PAREN || t->type == CPP_CLOSE_SQUARE
+		|| t->type == CPP_CLOSE_BRACE) && depth)
+	--depth;
+    }
+
+  tree info = make_tree_vec (4);
+  tree ev = make_tree_vec (exprs->length ());
+  for (unsigned i = 0; i < exprs->length (); ++i)
+    TREE_VEC_ELT (ev, i) = (*exprs)[i];
+  TREE_VEC_ELT (info, 0) = ev;
+  TREE_VEC_ELT (info, 1)
+    = REFLECT_EXPR_HANDLE (build_token_seq_reflection (key->location, head));
+  if (parser->num_template_parameter_lists)
+    TREE_VEC_ELT (info, 3) = integer_one_node;
+  return info;
+}
+
+/* Make the hidden prototype class named NAME for a class-head with
+   CLASS_KEY: a class of the current scope that is not bound to its name
+   there.  */
+
+static tree
+cp_metaclass_make_prototype (enum tag_types class_key, tree name)
+{
+  tree type = make_class_type (class_key == union_type ? UNION_TYPE
+			       : RECORD_TYPE);
+  tree context = current_scope ();
+  if (!context)
+    context = current_namespace;
+  tree tdef = create_implicit_typedef (name, type);
+  DECL_CONTEXT (tdef) = FROB_CONTEXT (context);
+  set_originating_module (tdef);
+  if (TREE_CODE (context) == NAMESPACE_DECL && TREE_PUBLIC (context))
+    TREE_PUBLIC (tdef) = 1;
+  TYPE_CONTEXT (type) = DECL_CONTEXT (tdef);
+  if (TYPE_FUNCTION_SCOPE_P (type))
+    determine_local_discriminator (tdef, NULL_TREE);
+  return type;
+}
+
+/* The base-clause in the copied class-head HEAD (a TOKEN_SEQ), without
+   the `:', as a TOKEN_SEQ.  */
+
+static tree
+cp_metaclass_base_clause (tree head)
+{
+  vec<cp_token, va_gc> *h = TOKEN_SEQ_TOKENS (head);
+  vec<cp_token, va_gc> *r = NULL;
+  unsigned depth = 0;
+  bool in = false;
+  for (unsigned i = 1; i + 1 < h->length (); ++i)
+    {
+      cp_token &t = (*h)[i];
+      if (in)
+	vec_safe_push (r, t);
+      else if (t.type == CPP_COLON && depth == 0)
+	in = true;
+      else if (t.type == CPP_OPEN_PAREN || t.type == CPP_OPEN_SQUARE)
+	++depth;
+      else if ((t.type == CPP_CLOSE_PAREN || t.type == CPP_CLOSE_SQUARE)
+	       && depth)
+	--depth;
+    }
+  return REFLECT_EXPR_HANDLE (build_token_seq_reflection (UNKNOWN_LOCATION,
+							  r));
+}
+
+/* Record BODY as the member-specification of the prototype TYPE, whose
+   class-head is HEAD.  */
+
+static void
+cp_metaclass_note_tokens (tree type, tree head, tree body)
+{
+  if (!type || !CLASS_TYPE_P (type))
+    return;
+  if (!metaclass_proto_tokens)
+    metaclass_proto_tokens = hash_map<tree, tree>::create_ggc (16);
+  metaclass_proto_tokens->put (TYPE_MAIN_VARIANT (type),
+			       build_tree_list (body,
+						cp_metaclass_base_clause (head)));
+}
+
+/* Parse the class-head HEAD followed by the member-specification BODY
+   (TOKEN_SEQs) and `}' as a class-specifier, with PARSER if it is not
+   null and else with a parser of its own.  If HIDDEN, the class is a
+   hidden prototype.  Returns the class.  */
+
+static tree
+cp_parser_metaclass_class (cp_parser *parser, tree head, tree body,
+			   bool hidden, location_t loc)
+{
+  vec<cp_token, va_gc> *v = vec_safe_copy (TOKEN_SEQ_TOKENS (head));
+  cp_token close = v->last ();
+  vec<cp_token, va_gc> *b = TOKEN_SEQ_TOKENS (body);
+  for (unsigned i = 0; i < vec_safe_length (b); ++i)
+    vec_safe_push (v, (*b)[i]);
+  close.type = CPP_CLOSE_BRACE;
+  vec_safe_push (v, close);
+  close.type = CPP_SEMICOLON;
+  vec_safe_push (v, close);
+  tree seq = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, v));
+  cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+
+  cp_parser *p = parser;
+  cp_lexer *lexer = NULL;
+  injection_parser_frame *f = NULL;
+  if (p)
+    cp_parser_push_lexer_for_tokens (p, cache);
+  else
+    {
+      lexer = cp_lexer_new_from_tokens (cache);
+      cp_lexer_note_injection (lexer);
+      p = cp_parser_new (lexer);
+      f = ggc_cleared_alloc<injection_parser_frame> ();
+      f->parser = p;
+      f->prev = injection_parser_frames;
+      injection_parser_frames = f;
+      cp_lexer_set_source_position_from_token (lexer->next_token);
+    }
+
+  metaclass_hidden_next = hidden;
+  tree type = cp_parser_class_specifier (p);
+  metaclass_hidden_next = false;
+  cp_parser_require (p, CPP_SEMICOLON, RT_SEMICOLON);
+  cp_parser_require_end_of_injection (p);
+
+  if (parser)
+    cp_parser_pop_lexer (p);
+  else
+    {
+      pop_unparsed_function_queues (p);
+      cp_lexer_forget_injection (lexer);
+      p->lexer = NULL;
+      cp_lexer_destroy (lexer);
+      injection_parser_frames = f->prev;
+    }
+  if (hidden)
+    cp_metaclass_note_tokens (type, head, body);
+  return type;
+}
+
+/* Call the metafunction FN with a reflection of the prototype PROTO.
+   Returns the TOKEN_SEQ of the result, or null after an error.  */
+
+static tree
+cp_metaclass_apply (tree fn, tree proto, location_t loc)
+{
+  tree result = error_mark_node;
+  tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
+				   LOOK_want::TYPE, /*complain=*/false);
+  if (!ts || TREE_CODE (ts) != TYPE_DECL)
+    {
+      error_at (loc, "%<std::meta::token_sequence%> has not been declared; "
+		"include %<<meta>%>");
+      return NULL_TREE;
+    }
+  {
+    processing_template_decl_sentinel ptds;
+    cp_evaluated ev;
+    iloc_sentinel ils (loc);
+    STRIP_ANY_LOCATION_WRAPPER (fn);
+    tree r = get_reflection (loc, proto);
+    releasing_vec args (make_tree_vector_single (r));
+    tree call = finish_call_expr (fn, &args, /*disallow_virtual=*/false,
+				  /*koenig_p=*/false, tf_warning_or_error);
+    if (!error_operand_p (call))
+      {
+	call = perform_implicit_conversion (TREE_TYPE (ts), call,
+					    tf_warning_or_error);
+	if (!error_operand_p (call))
+	  result = cxx_constant_value (call);
+      }
+  }
+  if (error_operand_p (result))
+    return NULL_TREE;
+  tree seq = token_seq_of_value (result);
+  if (!seq)
+    error_at (loc, "metafunction did not produce a "
+	      "%<std::meta::token_sequence%>");
+  return seq;
+}
+
+/* Run the metafunctions EXPRS of a class(...) whose copied class-head is
+   HEAD on the prototype PROTO, after substituting ARGS into them if ARGS
+   is not null.  Every result but the last becomes a new prototype (parsed
+   with PARSER, see cp_parser_metaclass_class).  Returns the last result,
+   or an empty sequence after an error.  */
+
+static tree
+cp_metaclass_run (cp_parser *parser, tree proto, tree exprs, tree head,
+		  tree args, location_t loc)
+{
+  tree seq = NULL_TREE;
+  /* No garbage collection while the results are held here.  */
+  ++function_depth;
+  for (int i = 0; proto && i < TREE_VEC_LENGTH (exprs); ++i)
+    {
+      tree fn = TREE_VEC_ELT (exprs, i);
+      if (args)
+	fn = tsubst_expr (fn, args, tf_warning_or_error, NULL_TREE);
+      seq = (error_operand_p (fn) || error_operand_p (proto)
+	     ? NULL_TREE : cp_metaclass_apply (fn, proto, loc));
+      if (!seq)
+	break;
+      if (i + 1 < TREE_VEC_LENGTH (exprs))
+	{
+	  int errs = errorcount;
+	  proto = cp_parser_metaclass_class (parser, head, seq, true, loc);
+	  if (errorcount != errs || !CLASS_TYPE_P (proto))
+	    {
+	      seq = NULL_TREE;
+	      break;
+	    }
+	}
+    }
+  --function_depth;
+  if (!seq)
+    seq = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, NULL));
+  return seq;
+}
+
+/* The class-specifier whose class-head had the metafunctions of INFO has
+   been parsed; TYPE is the prototype, or for a class template the
+   template's pattern.  Returns the class the class-specifier defines.  */
+
+static tree
+cp_parser_metaclass_finish (cp_parser *parser, tree type, tree info)
+{
+  tree head = TREE_VEC_ELT (info, 1);
+  location_t loc = (*TOKEN_SEQ_TOKENS (head))[0].location;
+  if (TREE_VEC_ELT (info, 3))
+    {
+      if (!metaclass_templates)
+	metaclass_templates = hash_map<tree, tree>::create_ggc (16);
+      metaclass_templates->put (type, info);
+      return type;
+    }
+  ++function_depth;
+  tree seq = cp_metaclass_run (parser, type, TREE_VEC_ELT (info, 0), head,
+			       NULL_TREE, loc);
+  tree real = cp_parser_metaclass_class (parser, head, seq, false, loc);
+  --function_depth;
+  return real;
+}
+
+/* Whether PATTERN is the pattern of a class template defined with
+   class(metafn).  */
+
+bool
+cp_metaclass_template_p (tree pattern)
+{
+  return metaclass_templates && metaclass_templates->get (pattern);
+}
+
+/* instantiate_class_template has bound the template parameters to ARGS
+   (cp_begin_class_instantiation_injection) for a specialization of the
+   class(metafn) template whose pattern is PATTERN: parse the written body
+   as a prototype for this specialization and run the metafunctions.
+   Returns the TOKEN_SEQ of the members of the specialization.  */
+
+tree
+cp_metaclass_instantiate (tree pattern, tree args)
+{
+  tree info = *metaclass_templates->get (pattern);
+  tree head = TREE_VEC_ELT (info, 1);
+  location_t loc = (*TOKEN_SEQ_TOKENS (head))[0].location;
+  location_t saved_loc = input_location;
+  push_deferring_access_checks (dk_no_deferred);
+  ++function_depth;
+  tree proto = cp_parser_metaclass_class (NULL, head, TREE_VEC_ELT (info, 2),
+					  true, loc);
+  tree seq = cp_metaclass_run (NULL, CLASS_TYPE_P (proto) ? proto : NULL_TREE,
+			       TREE_VEC_ELT (info, 0), head, args, loc);
+  --function_depth;
+  pop_deferring_access_checks ();
+  input_location = saved_loc;
+  return seq;
+}
+
+/* Parse SEQ, the result of cp_metaclass_instantiate for PATTERN, as the
+   members of the specialization being instantiated.  */
+
+void
+cp_metaclass_inject_members (tree pattern, tree seq)
+{
+  if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
+    return;
+  tree info = *metaclass_templates->get (pattern);
+  location_t loc = (*TOKEN_SEQ_TOKENS (TREE_VEC_ELT (info, 1)))[0].location;
+  cp_token_cache *cache = cp_materialize_injection (seq, loc, true);
+  cp_inject_into_class_instantiation (cache);
+}
+
 /* Parse a class-specifier.
 
    class-specifier:
@@ -35849,8 +36272,12 @@ cp_parser_class_specifier (cp_parser* parser)
   push_deferring_access_checks (dk_no_deferred);
 
   /* Parse the class-head.  */
+  unsigned metaclass_depth = vec_safe_length (metaclass_heads);
   type = cp_parser_class_head (parser,
 			       &nested_name_specifier_p);
+  /* X2: the class-head had a list of metafunctions.  */
+  tree metaclass = (vec_safe_length (metaclass_heads) > metaclass_depth
+		    ? metaclass_heads->last () : NULL_TREE);
   /* If the class-head was a semantic disaster, skip the entire body
      of the class.  */
   if (!type
@@ -35858,6 +36285,8 @@ cp_parser_class_specifier (cp_parser* parser)
 	 redefinition.  */
       || (CLASS_TYPE_P (type) && COMPLETE_TYPE_P (type)))
     {
+      if (metaclass)
+	metaclass_heads->truncate (metaclass_depth);
       cp_parser_skip_to_end_of_block_or_statement (parser);
       pop_deferring_access_checks ();
       /* Consume trailing attributes like below.  */
@@ -35870,6 +36299,8 @@ cp_parser_class_specifier (cp_parser* parser)
   matching_braces braces;
   if (!braces.require_open (parser))
     {
+      if (metaclass)
+	metaclass_heads->truncate (metaclass_depth);
       pop_deferring_access_checks ();
       if (type != error_mark_node)
 	finish_lambda_scope ();
@@ -35940,6 +36371,20 @@ cp_parser_class_specifier (cp_parser* parser)
   if (type == error_mark_node)
     /* If the type is erroneous, skip the entire body of the class.  */
     cp_parser_skip_to_closing_brace (parser);
+  else if (metaclass && TREE_VEC_ELT (metaclass, 3))
+    {
+      /* X2: a class template defined with class(metafn) has no members;
+	 the written body is parsed as a prototype at each instantiation.  */
+      cp_token *first = parser->lexer->next_token;
+      cp_parser_skip_to_closing_brace (parser);
+      vec<cp_token, va_gc> *body = NULL;
+      for (cp_token *t = first; t < parser->lexer->next_token; ++t)
+	if (!t->purged_p)
+	  vec_safe_push (body, *t);
+      TREE_VEC_ELT (metaclass, 2)
+	= REFLECT_EXPR_HANDLE (build_token_seq_reflection (first->location,
+							   body));
+    }
   else
     {
       cp_token *member_spec = parser->lexer->next_token;
@@ -36142,6 +36587,13 @@ cp_parser_class_specifier (cp_parser* parser)
     = saved_auto_is_implicit_function_template_parm_p;
   current_class_ptr = saved_ccp;
   current_class_ref = saved_ccr;
+
+  if (metaclass)
+    {
+      if (type != error_mark_node)
+	type = cp_parser_metaclass_finish (parser, type, metaclass);
+      metaclass_heads->truncate (metaclass_depth);
+    }
 
   return type;
 }
@@ -36460,9 +36912,29 @@ cp_parser_class_head (cp_parser* parser,
   parser->colon_corrects_to_scope_p = false;
 
   /* Look for the class-key.  */
+  cp_token key_token = *cp_lexer_peek_token (parser->lexer);
   class_key = cp_parser_class_key (parser);
   if (class_key == none_type)
     return error_mark_node;
+
+  /* X2: class(metafn) Name.  HIDDEN is set if this head declares a hidden
+     prototype class.  */
+  bool hidden = metaclass_hidden_next;
+  metaclass_hidden_next = false;
+  tree metaclass = NULL_TREE;
+  if (flag_metaclass
+      && cp_lexer_next_token_is (parser->lexer, CPP_OPEN_PAREN))
+    {
+      metaclass = cp_parser_metaclass_head (parser, &key_token);
+      if (metaclass == error_mark_node || !metaclass)
+	{
+	  parser->colon_corrects_to_scope_p = saved_colon_corrects_to_scope_p;
+	  return metaclass ? metaclass : NULL_TREE;
+	}
+      vec_safe_push (metaclass_heads, metaclass);
+      if (!TREE_VEC_ELT (metaclass, 3))
+	hidden = true;
+    }
 
   location_t class_head_start_location = input_location;
 
@@ -36741,6 +37213,31 @@ cp_parser_class_head (cp_parser* parser,
   /* There must be no "return" statements between this point and the
      end of this function; set "type "to the correct return value and
      use "goto done;" to return.  */
+  /* X2: the name of a class(metafn) is an unqualified identifier.  */
+  if (metaclass || hidden)
+    {
+      if (!id || template_id_p || nested_name_specifier || qualified_p)
+	{
+	  error_at (type_start_token->location,
+		    "a class defined with %<%s(...)%> must be named by an "
+		    "unqualified identifier",
+		    IDENTIFIER_POINTER (key_token.u.value));
+	  type = NULL_TREE;
+	  goto done;
+	}
+      if (metaclass
+	  && (TREE_VEC_ELT (metaclass, 3)
+	      ? (parser->num_template_parameter_lists != 1
+		 || processing_template_decl != 1)
+	      : processing_template_decl != 0))
+	{
+	  sorry_at (type_start_token->location,
+		    "%<%s(...)%> in a templated entity other than a class "
+		    "template", IDENTIFIER_POINTER (key_token.u.value));
+	  type = NULL_TREE;
+	  goto done;
+	}
+    }
   /* Make sure that the right number of template parameters were
      present.  */
   if (!cp_parser_check_template_parameters (parser, num_templates,
@@ -36837,8 +37334,11 @@ cp_parser_class_head (cp_parser* parser,
       TAG_how how = (parser->in_type_id_in_expr_p
 		     ? TAG_how::INNERMOST_NON_CLASS
 		     : TAG_how::CURRENT_ONLY);
-      type = xref_tag (class_key, id, how,
-		       parser->num_template_parameter_lists);
+      if (hidden)
+	type = cp_metaclass_make_prototype (class_key, id);
+      else
+	type = xref_tag (class_key, id, how,
+			 parser->num_template_parameter_lists);
     }
 
   /* Diagnose class/struct/union mismatches.  */
