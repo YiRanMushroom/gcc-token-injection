@@ -861,3 +861,115 @@ All three are compiler builtins behind `<meta>` functions.
   independent of how the macro was found.
 - `cur_consteval_block` tells any builtin whether it runs inside a
   `consteval` block that is being parsed, and with which parser.
+
+## M7: receiver form `expr.name!(...)` and `expr->name!(...)`
+
+Flag `-fproc-macro`. Project design (`recon/milestones-r1.md`, row M7), not
+the paper's member macros.
+
+### What exists
+
+- `postfix-expression . name ! ( ... )` and `-> name ! ( ... )`, with `[]`
+  and `{}` brackets as well, is the call `name(receiver, args)` of a
+  raw-token macro (M4): `receiver` is the tokens of the postfix-expression
+  left of the operator as written, `args` the bracket contents. The
+  expansion replaces the whole `expr.name!(...)` and is itself the
+  postfix-expression so far: `x.m!(1).size()` and `a.self!().value!()` work.
+- `name` is a single identifier found by ordinary unqualified lookup at
+  the call. No member lookup, no ADL, the receiver's type plays no part,
+  so nothing is dependent and the call expands when a template is parsed.
+- `std::meta::macro_receiver_is_arrow()` (`__builtin_macro_receiver_is_arrow`,
+  `CP_BUILT_IN_MACRO_RECEIVER_ARROW`): true while a call written with `->`
+  is being evaluated; false for `.` and for `name!(...)`; innermost call
+  when nested; an error outside an expansion. Works in a default argument
+  of the macro. **Main session default** for the question the milestone
+  leaves open ("can a macro tell `.` from `->`"); not confirmed by the
+  user.
+- Statement position and namespace-scope declaration position:
+  `log.debug!("x");` expands to statements, `a.b.declare!(n);` at namespace
+  scope to declarations.
+
+### Where things happen (`cp/parser.cc`)
+
+- **Pristine tokens.** Parsing rewrites tokens in place (`CPP_TEMPLATE_ID`,
+  `CPP_NESTED_NAME_SPECIFIER`, `CPP_DECLTYPE`, `CPP_PREPARSED_EXPR`, purged
+  tokens), so the receiver cannot be read back from the lexer buffer after
+  it was parsed. With `-fproc-macro` a copy of every token buffer is kept
+  from before parsing: `main_pristine_tokens` (the whole main buffer,
+  copied at the end of `cp_lexer_new_main`; `main_token_base` is the
+  buffer's address) and `injected_buffer::pristine` (each buffer made by
+  `cp_materialize_injection`). `cp_pristine_tokens (first, last)` maps two
+  token pointers of one live buffer to the copy. Every lexer reads from
+  one of those buffers (late-parsed member function bodies and default
+  arguments are caches pointing into them), except the buffers of OpenMP
+  constructs. Cost: the main buffer twice, only under `-fproc-macro`.
+- **Expression position.** `cp_parser_postfix_expression` remembers its
+  first token (`recv_start`); in the postfix loop, `.`/`->` followed by
+  `name ! bracket` calls `cp_parser_macro_call_expression (parser,
+  recv_start)`, which takes the pristine tokens `[recv_start, dot)`,
+  consumes the operator and goes on as in M4. The tree built for the
+  receiver is dropped. Under a tentative parse the firewall replaces the
+  tokens from `recv_start` (not from the name) by the parsed expansion.
+- **Statement / declaration position.**
+  `cp_parser_receiver_macro_in_place (parser, kind)`, called at the M4
+  hooks in `cp_parser_statement` (kind 0) and `cp_parser_declaration` (1).
+  A token scan finds the first `.`/`->` outside brackets that is followed
+  by `name ! bracket` and whose closing bracket is not followed by a token
+  that continues an expression (M4 decision 7, same token list). Then a
+  postfix-expression is parsed tentatively from the start of the
+  statement; the postfix loop stops when it stands at that very token
+  (`receiver_stmt_dot`, `receiver_stmt_hit`). If it did, the statement is
+  the macro call with the tokens before it as receiver
+  (`cp_parser_macro_call_in_place`), otherwise the tentative parse is
+  abandoned and the statement is parsed as usual (where the call, if
+  reached, is in expression position).
+- `macro_contexts` entries are now `{scope, arrow}`.
+
+### Decisions
+
+1. **The receiver is what the postfix-expression parser consumed** before
+   the operator: `a + b.f!()` gives `b`, `-a.f!()` gives `a`, `(a).f!()`
+   gives `(a)`, `S{}.f!()` gives `S{}`, `W<int>{3}.f!()` gives the six
+   tokens as written (not a template-id token).
+2. **A macro call inside the receiver** (`a.self!().n!()`) is expanded by
+   the compiler's own parse of the receiver, but the outer macro gets the
+   tokens as written (`a . self ! ( )`), which are expanded again when its
+   expansion is parsed.
+3. **The receiver is parsed once by the compiler and discarded.** Errors in
+   it are reported even if the macro never uses it; a lambda or a template
+   instantiation in it happens once there and once per paste. Nothing is
+   evaluated by that parse.
+4. **`.` vs `->` is spelling only.** `s->f!()` with a non-pointer `s` and
+   `p.f!()` with a pointer are accepted; the operator is never applied.
+   `.*` and `->*` are not receiver forms.
+5. **Only `. identifier !`.** `x.ns::m!()`, `x.template m!()`, `x.~S!()`
+   are ordinary member access followed by `!` (errors of that parse).
+   `3.twice!()` is a pp-number problem as in ordinary C++; `(3).twice!()`.
+6. **No implicit `*this`.** `debug!(x)` in a member function has an empty
+   receiver. A `static consteval` member with the macro signature is found
+   where unqualified lookup finds it (inside the class) and nowhere else.
+7. **Statement position follows M4**: the `;` belongs to the expansion;
+   `x.m!() + 1;` is a statement macro followed by `+ 1;`. When several
+   calls stand outside brackets in one statement, the statement macro is
+   the first one whose closing bracket is not followed by a continuing
+   token (`a.get!().v.add!(1);` : `add`, receiver `a.get!().v`).
+8. **Class scope**: no receiver form in member-declaration position.
+
+### Adaptation of the draft tests
+
+`tests-draft/m7` (8 files) became `receiver-*.C` (10 files). Changed:
+the exit example's per-level macros call one shared `log_macro(level,
+receiver, args)` instead of nesting a literal (an interpolation belongs to
+the innermost literal here, so the draft's `\(e)` inside the inner literal
+could not see the loop variable); `arrow-form.C` asserts the builtin
+instead of "cannot tell"; the error lines of `receiver-evaluation.C` moved
+to `receiver-evaluation-neg.C`; new `receiver-statement.C`. Negative tests
+are blessed as in M4.
+
+### What M8, M6 and X2 can reuse
+
+- `cp_pristine_tokens (first, last)` gives the tokens as written for any
+  range the parser has already consumed, in the main buffer or in injected
+  tokens. M8's operator form uses it for operands; X2 can use it to keep
+  the written class body; M6 can take a template body's tokens the same
+  way without a second lexing.

@@ -397,3 +397,45 @@ above.
     lookup**: with `-fproc-macro`, `x !(y)` where `x` is a variable is now
     the error "'x' is not a macro" (it was never valid C++ in statement
     or expression start, but the message is new).
+
+
+## M7: receiver form
+
+61. **A second copy of the main token buffer** is kept for the whole
+    compilation under `-fproc-macro` (and one of every injected buffer),
+    never freed. Not measured; branch `x1-token-reflections` reports about
+    11 MB for a small TU with the same idea.
+
+62. **Receiver form in statement position: what the scan gives up on.**
+    `cp_parser_receiver_macro_in_place` does not look when the statement
+    starts with a keyword other than `this`, and stops at a `{` outside
+    brackets. So `static_cast<T&>(x).m!(1);`, `int(x).m!();`,
+    `S{}.m!();` and `[]{ ... }().m!();` at the start of a statement are in
+    expression position: fine if the expansion is one expression, an
+    error if it is a statement (`do { } while (false)`). Write
+    `(S{}).m!();`.
+
+63. **Statement or expression is decided by one token** after the closing
+    bracket, as in M4 (item 48): `x.m!() + 1;` and `x.m!() * y;` are a
+    statement macro followed by `+ 1;`.
+
+64. **The leading postfix-expression of a statement that contains a
+    receiver call is parsed twice** when the statement turns out not to be
+    a statement macro (tentatively to look for the receiver, then again as
+    an ordinary statement); semantic errors in it (`undeclared.x +
+    y.m!();`) can be reported twice. Not tried.
+
+65. **No receiver form in member-declaration position** (`x.m!(...);`
+    directly in a class body) and none in the positions M4 lacks (item
+    46).
+
+66. **A receiver from injected tokens can contain rewritten entity
+    tokens**: the pristine copy of an injected buffer is taken after
+    `cp_materialize_injection` turned reflection tokens into `decltype`
+    tokens or `[: r :]`. They still mean the same entity (compare item
+    44); `stringize` of such a receiver prints the rewritten form. Not
+    tried.
+
+67. **`macro_receiver_is_arrow()` is not confirmed by the user.** A macro
+    function called directly (`m(^^{p}, ^^{})`) from another macro's body
+    sees the answer of the enclosing macro call.
