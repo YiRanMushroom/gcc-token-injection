@@ -531,19 +531,11 @@ above.
 
 ## Follow-up 2026-12-01: member first, qualified names, sequence variables
 
-84. **Member first is not applied to a type-dependent receiver when a
-    raw-token macro is visible.** In `template <class T> void f(T& t)
-    { t.debug!(x); }` with a raw-token macro `debug` in scope, the macro
-    is expanded when the template is parsed, even if `T` later turns out
-    to have a member `debug` (non-template code would take the member).
-    Without a visible raw-token macro the choice between member and free
-    annotated function is made at instantiation. Deferring the raw-token
-    path needs late parsing of statements and of non-expression argument
-    tokens (IMPLEMENTATION_NOTES.md, follow-up, 1).
-85. **A static member raw-token macro has no receiver form** (intended,
-    user decision 2026-12-01): `struct C { static consteval seq
-    m(seq, seq); }; c.m!()` is an error with its own message; write
-    `C::m!()`, which has an empty receiver.
+84. Resolved 2026-12-02: with a type-dependent receiver the lookup and the
+    expansion of `t.name!(...)` wait for the instantiation, in expression
+    and in statement position (IMPLEMENTATION_NOTES.md, round 2026-12-02).
+85. Resolved 2026-12-02: a static member raw-token macro is called as
+    `c.m!(...)` with the object as the receiver.
 86. **Statement-position scan and qualified names**: only `::`opt
     (namespace `::`)* name is recognised by the token scan; if an earlier
     tentative parse has already turned the qualifier into one
@@ -629,3 +621,53 @@ above.
     function called with very many sequences that agree in those (same
     length, same first eight kinds and identifiers) degrades to a
     linear search per call.
+
+## Round 2026-12-02: macros only after a dot, deferral with a dependent receiver
+
+101. **A deferred statement macro cannot declare names for the rest of
+    the template.** `template <class T> int f(T t) { t.decl!(k); return
+    k; }`: `k` is looked up when the template is parsed, before the
+    macro can run, and is an error there. In non-template code (and in
+    a template with a receiver that is not type-dependent) the same
+    macro declares `k` for the following statements. Cannot be deferred:
+    the rest of the template body would have to stay unparsed too.
+102. **A deferred macro call is one expression or one run of whole
+    statements.** With a type-dependent receiver `t.ty!() x = 3;` (the
+    expansion is the start of a statement) and `return t.half!() 1;`
+    (the expansion is part of an expression) are errors; with a
+    receiver that is not dependent both work, because the tokens are
+    pasted in place. Cannot be deferred for the same reason as 101.
+103. **Checks done on the template definition do not see a deferred
+    expansion**: a constexpr function template whose only `return` comes
+    from a deferred statement macro is an error ("no return statement
+    in 'constexpr' function"), a non-constexpr one gets the
+    -Wreturn-type warning.
+104. **The raw-token macro of the enclosing scopes is looked up at the
+    definition** (it is an unqualified name without argument-dependent
+    lookup, as in hand-written code); only whether it is used, that is,
+    whether the receiver's class has member macros of that name, is
+    decided at instantiation. A macro declared after the template is
+    not found.
+105. **`t.name<targs>!(...)` with a type-dependent receiver** is always
+    an expression macro call (selected at instantiation); a raw-token
+    member macro is not considered. Template arguments on raw-token
+    macros are not supported anyway (item 79).
+106. **Statement position needs an unqualified or namespace-qualified
+    name** (item 86): `x.Base::set!(1);` is parsed as an expression, so a
+    raw-token member macro of `Base` whose expansion is a statement is
+    an error there, in and outside templates.
+107. **What counts as a raw-token member macro**: a static consteval
+    member function (not a member template) whose first two parameters
+    are `std::meta::token_sequence` and whose other parameters have
+    default arguments. A member that is not a macro is ignored
+    completely: it does not hide a macro of a base class or of an
+    enclosing scope either (ordinary name lookup would stop at it).
+108. **One more tentative parse per `x.name!(...)` statement**: at the
+    start of a statement the receiver is parsed once to learn its type
+    (member macros first), also when no member is involved.
+109. **A deferred macro runs once per instantiation**, not once per
+    call in the source; a macro with side effects (`queue_injection`,
+    counters) sees the difference.
+110. **`goto` labels in a deferred statement expansion** were not
+    tried. `break`, `continue` and `case` work (the parser's loop and
+    switch state of the call is recorded).

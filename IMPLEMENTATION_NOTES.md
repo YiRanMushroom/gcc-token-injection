@@ -1160,6 +1160,9 @@ Three user decisions on top of M7/M8. Tests: `receiver-member-first.C`,
 
 ### 1. Member first for `obj.name!(...)` / `obj->name!(...)`
 
+(Superseded on 2026-12-02 by "macros only": see the round of that date.
+What follows is the rule of 2026-12-01.)
+
 This replaces decision 2 of M8 and the receiver part of decision 1.
 
 (a) If the class of `obj` (for `->`: of what `obj->` gives), or a base,
@@ -1393,11 +1396,10 @@ with a variable `a` is `(a < b) > (!c)`. The entry points
 (`cp_parser_macro_call_p (parser, true)`) apply the rule; the calls that
 only locate the `!` of a call already recognised do not.
 
-### 4. Static member raw-token macro after a dot (no change, diagnostic)
+### 4. Static member raw-token macro after a dot
 
-`c.m!()` with `static consteval seq m(seq, seq)` in the class of `c`:
-"member ... is a raw-token macro: it cannot be called with a receiver",
-with a note to write `C::m!(...)` (`cp_macro_expr_select`).
+Was an error with its own message in this round; since 2026-12-02 it is
+a member macro called with the object as the receiver (next round).
 
 ### 5. Token sequence stores: appending in a loop
 
@@ -1479,3 +1481,124 @@ changed:
   token's location); `cp_pristine_tokens` finds the main buffer first
   and otherwise walks the injected buffers from the newest; a pushed
   lexer per expansion is O(1); stringize is one pass.
+
+## Round 2026-12-02: `!` matches macros only; dependent receivers wait for instantiation
+
+User decisions of 2026-12-02. They replace "member first" of 2026-12-01
+and the rule that a visible raw-token macro is expanded at the template
+definition. Tests: `receiver-macros-only.C` (run),
+`receiver-macros-only-neg.C`.
+
+### 1. The rule for `obj.name!(...)` / `obj->name!(...)`
+
+`!` only ever matches macros. Ordinary member functions and data members
+named `name` take no part, as if they were not there.
+
+1. The class of `obj` and its bases: the members named `name` that are
+   macros, which are
+   (a) member functions annotated `[[=std::meta::macro_expr(^^impl)]]`,
+   (b) static consteval member functions with the raw-token shape
+       `(token_sequence receiver, token_sequence args, defaulted...)`
+       (`cp_raw_macro_member_p`).
+   If there are any, they are used and nothing else is looked at: a
+   raw-token member macro is evaluated with `receiver` = the tokens of
+   the object (the parse cache applies); annotated members go through
+   overload resolution among the annotated members only, and a failure
+   is an error. Both kinds under one name in one class is an error
+   ("'C' has both a raw-token macro and expression macros named 'm'").
+2. Otherwise the enclosing scopes, as before: a raw-token macro found by
+   unqualified lookup; otherwise the annotated free functions by
+   unqualified lookup and ADL, called as `name(obj, args...)`.
+
+A receiver that is not of class type goes straight to 2. `obj.ns::name!()`
+is unchanged. `obj.Base::name!()` looks only in `Base`, with the same
+filter ("'Base' has no member macro named 'g'"). `C::m!()` is unchanged
+(empty receiver).
+
+Code: `cp_macro_object_macros` (replaces `cp_macro_object_has_member`)
+does the member lookup and returns the annotated functions and the raw
+macro separately; `cp_macro_expr_select` takes the annotated members as
+its candidate set; `cp_parser_receiver_macro_in_place` (statement
+position) parses the receiver tentatively and asks
+`cp_macro_object_macros` before it treats the call as a statement macro.
+
+Consequences: `std::vector<int> v; v.size!()` with a raw-token macro
+`size` in scope expands the macro; a class with an annotated `debug`
+wins over a global raw-token `debug`; `c.m!()` with a static raw-token
+member `m` passes `c` as the receiver. The errors "'name!' selects ...,
+which is not an expression macro" and "member ... is not a macro" no
+longer occur for these calls; they became "macro 'name' has not been
+declared" where no macro is in scope.
+
+### 2. Type-dependent receiver: everything at instantiation
+
+Rule (user): a macro call in a template follows the logic of
+hand-written code; whatever an ordinary call would resolve at
+instantiation, the macro call resolves at instantiation.
+
+With a type-dependent object expression and an unqualified `name`,
+`cp_parser_macro_call` looks nothing up and parses nothing: it collects
+the argument tokens as written and makes a `MACRO_EXPR_CALL` whose
+`late_macro_entry` has `raw_args_p` (receiver tokens, argument tokens,
+the unqualified lookup result of `name` at the definition,
+`current_template_parms`). `cp_macro_expr_instantiate` then applies the
+rule of section 1 to the substituted object:
+
+- raw-token macro (member or of the enclosing scope): evaluate it and
+  parse the result with `cp_late_parse_expression`, the M8 late-parse
+  machinery, as one expression;
+- otherwise parse the argument tokens as initializer-clauses (mode 2 of
+  `cp_late_parse_expression`, noting them for the parse cache), select
+  among the annotated members or free functions, expand.
+
+Statement position: `cp_parser_macro_call_in_place` turns such a call
+into an expression statement (`finish_expr_stmt` of the
+`MACRO_EXPR_CALL`), marked `stmt_p`, with the `;` after it kept as a
+token. At instantiation a raw-token macro's expansion is parsed as
+statements (mode 1: `cp_parser_statement_seq_opt`, with the recorded `;`
+appended, and with the parser's `in_statement` /
+`in_switch_statement_p` of the call so that `break`, `continue` and
+`case` are accepted) and the call's value is `void_node`; an expression
+macro gives an ordinary expression statement.
+
+A receiver that is not type-dependent is decided and expanded at the
+definition, as before, also inside a template. Calls of expression
+macros whose selection depends on template parameters and operator-form
+calls with dependent operands were deferred already (M8).
+
+Works deferred: expression and statement position, lambdas (implicit
+captures named only in the arguments), generic lambdas, members of class
+templates (`held.m!()`, `this->m!()`), `->`, namespace- and
+class-qualified names, `break`/`continue`/`case` in the expansion.
+
+What cannot be deferred (KNOWN_ISSUES 101 to 104): a deferred call is a
+closed unit, one expression or whole statements. Declarations it makes
+are not visible to the rest of the template; an expansion that is only
+part of an expression or the start of a statement is an error; checks
+made on the template definition (missing `return` in a constexpr
+function) do not see the expansion; the raw-token macro of the
+enclosing scopes is found at the definition.
+
+### 3. Tests changed for the rule
+
+- `receiver-member-first.C`: `p.debug!()` (data member), `p.size!()`
+  (unannotated member function), `p.raw!()` (raw-token member) were
+  errors and are now 100, 3 and 7; `raw_in_template(w)` is 2 (member
+  macro at instantiation), was 100.
+- `receiver-lookup.C`: `hm.twice!()` expands the raw-token macro (its
+  expansion `hm * 2` is the error now); `hm.get_v!()` is 5;
+  `(*this).half!()` and `Own{8}.half!()` are 4.
+- `receiver-neg-forms.C`: `s.own!()` and `s.S::own!()` expand the member
+  macro (error in the expansion); `s.member_fn!()`, `s.v!()` are "macro
+  ... has not been declared"; `s.S!()` is "'S' is not a macro".
+- `receiver-qualified.C`: `d.Base::raw!()` is 9.
+- `receiver-in-template.C`: the calls expand at instantiation; nothing
+  is diagnosed in a template that is not instantiated.
+- `macro-expr-dependent.C`: `which(HasDebug2{})` takes the member macro
+  (1), a type without the member the raw-token macro (1005);
+  `t.debug!("hi")` with an ordinary member `debug`: "macro 'debug' has
+  not been declared".
+- `macro-expr-neg-use.C`: `s.value!()`: "macro 'value' has not been
+  declared".
+- `macro-member-raw-neg.C`: removed (the call is valid now).
+- `macro-expr-path-selection.C`: unchanged.
