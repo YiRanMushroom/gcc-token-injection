@@ -3,6 +3,7 @@
 // "clone declared 'override' (not for templates)".
 // { dg-do compile }
 // { dg-options "-std=c++26 -ftoken-injection" }
+// { dg-prune-output "in token sequence injected here" }
 
 #include <meta>
 
@@ -49,8 +50,9 @@ struct Derived3 : Base {
 // Renaming and override together: the renamed function overrides nothing.
 struct Derived4 : Base {
   consteval {
-    auto d = make_override(declaration_of(^^Base::f, {.name = ^^{ f_renamed }}));
-    queue_injection(^^{ public: \(d) { return p0; } });   // { dg-error "" }
+    // (reported at the name's token)
+    auto d = make_override(declaration_of(^^Base::f, {.name = ^^{ f_renamed }}));   // { dg-error "" }
+    queue_injection(^^{ public: \(d) { return p0; } });
   }
 };
 

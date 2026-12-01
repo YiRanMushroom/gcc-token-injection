@@ -3,6 +3,7 @@
 // `p0, p1...` with {.forward = false}.
 // { dg-do compile }
 // { dg-options "-std=c++26 -ftoken-injection" }
+// { dg-prune-output "in token sequence injected here" }
 
 #include <meta>
 #include <memory>

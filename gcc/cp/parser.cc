@@ -13019,6 +13019,8 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       decl_cloner c (loc, s);
       if (which >= 3 && !c.fn)
 	return fail ("the description is not of a function");
+      if (which == 4 && DECL_CONSTRUCTOR_P (c.fn))
+	return fail ("there is no forwarding call for a constructor");
       if (which == 1 && c.tparms)
 	c.tparm_list (c.tparms, true, opt);
       else if (which == 2

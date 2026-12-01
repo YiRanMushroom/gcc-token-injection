@@ -3,6 +3,7 @@
 // template_parameter_prefix = "T"; string_view parameter_prefix = "p"; };
 // { dg-do compile }
 // { dg-options "-std=c++26 -ftoken-injection" }
+// { dg-prune-output "in token sequence injected here" }
 
 #include <meta>
 #include <type_traits>
