@@ -4975,20 +4975,6 @@ cp_lexer_forget_injection (cp_lexer *lexer)
     injection_frames.pop ();
 }
 
-/* Return a fresh copy of the tokens of the TOKEN_SEQ SEQ for an injection
-   queued at SITE, as a range that a lexer can be made from.
-
-   This is where an artificial token carrying a reflection gets its
-   meaning "the entity itself", by being rewritten into tokens the parser
-   knows:
-     a type				one CPP_DECLTYPE token
-     a class or alias template before <	typename [: r :]
-     another template before <		template [: r :]
-     anything else			[: r :]
-   A template before < ... > :: gets template instead of typename, and
-   none after a typename written in the sequence.
-   In [: \(r) :] and ^^ \(r) the token stays the reflection.  */
-
 /* Return true if the tokens of SRC from index I on, the first of which
    is a '<', are a balanced < ... > followed by '::'.  */
 
@@ -5037,8 +5023,27 @@ injection_template_args_then_scope_p (vec<cp_token, va_gc> *src, unsigned i)
   return false;
 }
 
+/* Return a fresh copy of the tokens of the TOKEN_SEQ SEQ for an injection
+   queued at SITE, as a range that a lexer can be made from.  CLASS_SCOPE_P
+   is true if the tokens will be parsed as members of current_class_type.
+
+   This is where an artificial token carrying a reflection gets its
+   meaning "the entity itself", by being rewritten into tokens the parser
+   knows:
+     the class being defined, in it	its name (so that it can also name
+					a constructor or destructor)
+     another type			one CPP_DECLTYPE token; a class-key,
+					enum or typename before it is dropped
+     a function template		template [: r :]
+     a template before < ... > ::	template [: r :]
+     a class or alias template before <	typename [: r :]
+     another template before <		template [: r :]
+     anything else			[: r :]
+   No keyword is added after a typename written in the sequence.
+   In [: \(r) :] and ^^ \(r) the token stays the reflection.  */
+
 static cp_token_cache *
-cp_materialize_injection (tree seq, location_t site)
+cp_materialize_injection (tree seq, location_t site, bool class_scope_p)
 {
   vec<cp_token, va_gc> *src = TOKEN_SEQ_TOKENS (seq);
   unsigned n = vec_safe_length (src);
@@ -5075,6 +5080,27 @@ cp_materialize_injection (tree seq, location_t site)
 	  && h != unknown_type_node)
 	{
 	  cp_token nt = tok;
+	  if (class_scope_p
+	      && h == current_class_type
+	      && !TYPE_UNNAMED_P (h))
+	    {
+	      nt.type = CPP_NAME;
+	      nt.u.value = TYPE_IDENTIFIER (h);
+	      vec_safe_push (buf, nt);
+	      continue;
+	    }
+	  /* struct \(T), enum \(T), typename \(T): the type is known.  */
+	  if (prev == CPP_KEYWORD)
+	    {
+	      enum rid k = (*src)[i - 1].keyword;
+	      if (((k == RID_CLASS || k == RID_STRUCT || k == RID_UNION
+		    || k == RID_ENUM)
+		   && !(i > 1
+			&& (*src)[i - 2].type == CPP_KEYWORD
+			&& (*src)[i - 2].keyword == RID_USING))
+		  || (k == RID_TYPENAME && next != CPP_SCOPE))
+		buf->pop ();
+	    }
 	  nt.type = CPP_DECLTYPE;
 	  nt.u.tree_check_value = ggc_cleared_alloc<struct tree_check> ();
 	  nt.u.tree_check_value->value = h;
@@ -5196,7 +5222,8 @@ cp_parser_drain_injections (cp_parser *parser, tree queue, bool member_p)
       tree seq = TREE_OPERAND (e, 1);
       if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
 	continue;
-      cp_token_cache *cache = cp_materialize_injection (seq, EXPR_LOCATION (e));
+      cp_token_cache *cache
+	= cp_materialize_injection (seq, EXPR_LOCATION (e), !ns && member_p);
       if (ns)
 	{
 	  cp_inject_into_namespace (ns, cache);

@@ -66,3 +66,29 @@ static_assert(h == 42 && i == ^^forty_two);
 static_assert(std::is_base_of_v<Base, J> && j == sizeof(long) + 1);
 static_assert(std::is_same_v<decltype(j2), const long> && j3 == 2);
 static_assert(std::is_same_v<decltype(j4), int *const>);
+
+// In a class-scope injection the token for the class being defined is its
+// name: it can declare a constructor and a destructor.
+struct K {
+  int i;
+  consteval {
+    queue_injection(^^{
+      constexpr \(^^K)(int x) : i(x) { }
+      constexpr ~\(^^K)() { }
+      constexpr \(^^K) twice() const { return \(^^K)(2 * i); }
+    });
+  }
+};
+static_assert(K(3).twice().i == 6);
+
+// A class-key, enum or typename written before a type token is accepted.
+consteval {
+  queue_injection(^^{
+    constexpr struct \(^^Base) l1{1};
+    constexpr enum \(^^E) l2 = \(^^E)::one;
+    constexpr typename \(^^long) l3 = 3;
+    struct L4 { using enum \(^^E); friend struct \(^^Base); };
+    template <class T> constexpr typename \(^^Box<int>)::type l5(T) { return 5; }
+  });
+}
+static_assert(l1.b == 1 && l2 == E::one && l3 == 3 && L4::one == E::one && l5(0) == 5);
