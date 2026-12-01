@@ -1025,3 +1025,16 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     where that is the only evaluation, but if there is one the diagnostic
     will be "call to consteval function is not a constant expression".
 155. **Modules and PCH**: untested. No `invoke.texi` entry for the flags.
+
+## Integration (2026-12-01)
+
+156. **A receiver macro in tokens injected into a template follows member
+    first.** M6 parses injected tokens at instantiation as non-dependent
+    code, so for `held.name!()` the member-first rule of the mainline
+    follow-up applies: if the receiver's class has a member `name`, that
+    member is selected (and is an error unless it is an annotated
+    expression macro), even when a raw-token macro `name` is visible. The
+    same call written in the template body itself expands the raw-token
+    macro when the template is parsed (item 84). So moving code from a
+    template into injected tokens can change which macro a call means.
+    `integration-template-macros.C` uses a macro name that is no member.

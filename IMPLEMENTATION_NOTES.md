@@ -2262,3 +2262,66 @@ it, and it must find the libstdc++ it was linked against.
 no library, library that cannot be loaded, wrong signature, not a
 function). The positive path needs a prebuilt shared library, which dg
 does not make; it is covered by the CMake example (CTest) only.
+
+## Integration of M6, X5, M10, X1 and X4 (2026-12-01)
+
+Branch `integration`, cut from the mainline `8f23c33b6f8` (M1-M5, M7, M8,
+member first, qualified macro names, token sequence variables); the five
+branches were merged in this order with one merge commit each, whose
+messages list every conflict and how it was resolved.
+
+### Collisions that were renumbered
+
+| What | Branches | Result |
+|---|---|---|
+| `__builtin_token_seq` operation 7 | M10 `declaration_of`, X4 `native_call` | M10 keeps 7 (8 and 9 are its other operations); X4's operation is 10 |
+| `reflect_kind` values | M10 `REFLECT_DECL_SPEC`, X1 `REFLECT_FUNCTION_BODY`, `REFLECT_CLASS_DEFINITION` | appended in that order after `REFLECT_TOKENS`; 12 kinds in the 8-bit field |
+| KNOWN_ISSUES numbers | every branch numbered from its own base | 1-92 mainline, 93-102 M6, 103-108 X5, 109-121 M10, 122-143 X1, 144-155 X4, 156- integration |
+
+No other shared numbering collided: X5's `SPLICE_EXPR_CALL_P` is the only
+user of `TREE_LANG_FLAG_5` on `SPLICE_EXPR`; M6's
+`STATIC_ASSERT_IN_STATEMENT` / `STATIC_ASSERT_ACCESS_MARKER_P` are used by
+no other branch; no branch added a tree code; only X1 changed
+`metafns.gperf` (`metafns.h` regenerated, identical to X1's).
+
+### Interactions checked
+
+- **M6 with M4/M7/M8** (`integration-template-macros.C`). Tokens injected
+  into a class or function template and parsed at instantiation may use
+  raw-token macros, receiver macros and expression macros (call and member
+  form); the instantiation-time parser expands them like the main parser
+  does, as non-dependent code. A template that has a dependent
+  expression-macro call (M8's `late_macro_table` /
+  `cp_late_parse_expression` path) and also injects at instantiation
+  works; the injected member can call the late-expanded one. Difference
+  from code written in the template: member first applies to the
+  receiver, which is no longer dependent (KNOWN_ISSUES 156).
+- **X1 with M6's split of `cp_parser_class_specifier`.** X1 records the
+  member-specification range around `cp_parser_member_specification_opt`,
+  which stayed in `cp_parser_class_specifier`; only the late passes moved
+  into `cp_parser_late_parse_class_members`. Base-clause recording in
+  `cp_parser_class_head` was not touched by M6.
+- **X1 with injection and macros** (`token-reflections/integration-injection.C`).
+  Body, default-argument and member-specification tokens interpolated into
+  `queue_injection` at class scope and in a class template (M6); a body
+  containing a raw-token macro call is returned as written and the call
+  expands again where it is injected. A function made from injected tokens
+  has no recorded body (`function_body_of` throws). With `-fproc-macro` the
+  X1 snapshot of the main buffer is M7's (`main_pristine_tokens`).
+- **M10 `REFLECT_DECL_SPEC` vs X1 `REFLECT_FUNCTION_BODY` /
+  `REFLECT_CLASS_DEFINITION`.** Separate kinds, separate printers (`%E`
+  and `display_string_of` have one case each). `declaration_of` refuses
+  every reflection whose kind is not `REFLECT_UNDEF`, so a body or class
+  definition reflection is not taken for its function or class; X1's
+  metafunctions refuse a declaration description (its handle is a
+  `TREE_VEC`).
+- **M10 with M6** (`integration-clone-in-template.C`). `declaration_of` and
+  `forwarding_call_for` in a consteval block of a class template (a
+  `sorry` on the M10 branch, which predates M6): the clones are parsed per
+  specialization and forward to the member. Cloning a *template* into a
+  class template is still the level problem the M10 section describes.
+- **X4 after the renumbering**: checked by hand (no dg test can build the
+  library): a shared library with `std::string_view f(std::string_view)`,
+  `native_call(^^f, ^^{ 2 * 21 })` in a consteval block, compiled, linked
+  and run with the build-int compiler; `declaration_of` (operation 7) in the
+  same file.
