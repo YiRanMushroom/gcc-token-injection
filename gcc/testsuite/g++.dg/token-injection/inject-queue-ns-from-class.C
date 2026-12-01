@@ -1,7 +1,4 @@
 // P4380R1 §4.1 — queue_injection(ns, ts) called from a consteval block inside a class or function body
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // DECISION NEEDED: namespace injection while a class or function body is open
 // The paper calls the two-argument overload from annotation hooks only
 // (on_complete: the class is complete; on_template_defined), never from a

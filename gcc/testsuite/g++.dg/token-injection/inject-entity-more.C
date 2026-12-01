@@ -1,6 +1,4 @@
 // P4380R1 §2 — more positions of entity tokens: function and variable templates, dependent uses, base class subobjects, namespaces; [:\(r):] keeps working
-// M3 interim: token sequences have type std::meta::info until the M2 library
-// (token_sequence) is merged.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 

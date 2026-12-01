@@ -1,7 +1,4 @@
 // P4380R1 §2.4 — members_of on a class that is still being defined observes the members declared so far
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // This is the one extension to existing reflection that §2.4 needs.  Only
 // observation is required.  Friend declarations are not observable (§2.4).
 // TODO(api): C++26 members_of requires a complete class; which other queries

@@ -1,7 +1,4 @@
 // P4380R1 §2.3 — injecting non-declaration statements into a function body
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // §2.3 queues expression statements (`test(...);`) from a consteval block
 // inside main: at block scope any statement may be injected.
 // { dg-do run { target c++26 } }

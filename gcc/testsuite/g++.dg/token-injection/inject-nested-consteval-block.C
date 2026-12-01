@@ -1,7 +1,4 @@
 // P4380R1 §4.1 — injected tokens that themselves contain a consteval block which queues more
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // DECISION NEEDED: nested injection order and re-entrancy
 // The paper is silent.  Assumed: the inner block is evaluated when the parser
 // reaches it inside the injected tokens, and its own queue is drained right

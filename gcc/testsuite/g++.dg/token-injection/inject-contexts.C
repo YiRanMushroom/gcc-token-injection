@@ -1,6 +1,4 @@
 // P4380R1 §4.1 — queue_injection in less common contexts: a member function body defined in its class, a local class, a lambda body, a namespace injection that defines a class with member functions while another class is open
-// M3 interim: token sequences have type std::meta::info until the M2 library
-// (token_sequence) is merged.
 // { dg-do run { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 

@@ -1,7 +1,4 @@
 // P4380R1 §4.1 — queue_injection(ns, ts) is queued, not immediate: nothing is injected until the consteval block finishes
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // DECISION NEEDED: when queued injections take effect, and the relative order of the two overloads
 // P3294R2's namespace_inject was immediate; P4380R1 replaces it with an
 // overload of queue_injection and says nothing about timing.  Assumed: both

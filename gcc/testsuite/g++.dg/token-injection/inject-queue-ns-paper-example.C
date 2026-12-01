@@ -1,7 +1,4 @@
 // P4380R1 §4.1 — introductory example using both queue_injection overloads (example from P3294R2 §4.4)
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // DECISION NEEDED: relative order of the two queue_injection overloads
 // P3294R2 queued the static_assert first and then called the immediate
 // namespace_inject, so the assert saw N::x.  With both calls queued that

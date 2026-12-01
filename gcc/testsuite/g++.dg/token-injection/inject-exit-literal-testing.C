@@ -1,7 +1,4 @@
 // P4380R1 §2.3 — M3 exit: literal testing — tokenize suffixed literals, stringize the calls, queue test statements into main
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // Adapted from the paper (example by Peter Dimov):
 //  - the paper compares `v __uwb` (unsigned _BitInt) against `v ull`.  GCC's
 //    C++ front end has no _BitInt, so the two suffixes here are `ul` and
@@ -11,8 +8,7 @@
 //  - std::print to stderr is replaced by counters.
 // As in the paper, the generated tests are expected to FAIL (s_errors != 0):
 // that is what shows they were generated and run.
-// M3 interim: tokenize / stringize are M2; the literals are value tokens of
-// type unsigned long / unsigned long long and the texts are made with str_lit.
+// Needs tokenize / stringize from M2.
 // { dg-do run { target { c++26 && lp64 } } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
@@ -69,18 +65,13 @@ int main()
     {
         for( auto v: std::views::iota( 0, 5 ) | std::views::transform( splitmix64 ) )
         {
-            // M2: auto t1 = std::meta::tokenize( v, "ul" );
-            auto t1 = ^^{ \(static_cast<unsigned long>( v )) };
+            auto t1 = std::meta::tokenize( v, "ul" );
             auto q1 = ^^{ \(fn)(\(t1)) };
 
-            // M2: auto t2 = std::meta::tokenize( v, "ull" );
-            auto t2 = ^^{ \(static_cast<unsigned long long>( v )) };
+            auto t2 = std::meta::tokenize( v, "ull" );
             auto q2 = ^^{ \(fn)(\(t2)) };
 
-            // M2: \(stringize(q1)), \(stringize(q2))
-            auto s1 = std::meta::str_lit( "popcount(", v, "ul)" );
-            auto s2 = std::meta::str_lit( "popcount(", v, "ull)" );
-            queue_injection( ^^{ test( \(s1), \(s2), \(q1), \(q2) ); } );
+            queue_injection( ^^{ test( \(stringize(q1)), \(stringize(q2)), \(q1), \(q2) ); } );
         }
     }
 

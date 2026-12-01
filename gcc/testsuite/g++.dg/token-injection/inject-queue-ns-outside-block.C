@@ -1,7 +1,4 @@
 // P4380R1 §4.1 — queue_injection(ns, ts) from a constant evaluation that is not a consteval block
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // DECISION NEEDED: queue_injection outside a consteval block (and outside a hook)
 // The paper does not restrict where either overload may be called.  The
 // namespace overload does not need a "current context", so it could be allowed

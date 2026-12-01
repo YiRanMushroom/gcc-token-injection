@@ -1,7 +1,4 @@
 // P4380R1 §4.1 — queued tokens are injected when the consteval block finishes, not at the call, and they land where the block stands
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // DECISION NEEDED: when queued injections take effect
 // The paper names the function "queue_injection ... into the current context"
 // and never says when the queue is flushed (P3294R2 said "end of the current

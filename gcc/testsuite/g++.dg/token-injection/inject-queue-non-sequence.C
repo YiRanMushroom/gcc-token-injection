@@ -1,7 +1,4 @@
-// P4380R1 §4.1 — queue_injection takes a std::meta::info; reflections and strings are not accepted
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
+// P4380R1 §4.1 — queue_injection takes a std::meta::token_sequence; reflections and strings are not accepted
 // token_sequence is a type distinct from std::meta::info (§4) with no
 // conversion from it, so these fail in overload resolution.
 // { dg-do compile { target c++26 } }
@@ -25,9 +22,9 @@ struct S {
 // `queue_injection(forwarders)`).
 struct T {
   consteval {
-    auto lb = ^^{ };   // M2: std::meta::list_builder()
-    lb = __builtin_token_concat (lb, ^^{ int a; });
-    lb = __builtin_token_concat (lb, ^^{ int b; });
+    auto lb = std::meta::list_builder();
+    lb += ^^{ int a; };
+    lb += ^^{ int b; };
     queue_injection(lb);
   }
 };

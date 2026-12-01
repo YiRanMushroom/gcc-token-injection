@@ -1,23 +1,42 @@
-// P4380R1 §2 — two string-literal tokens joined by interpolation or + are not concatenated at injection (translation phase 6 is over)
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
+// P4380R1 §2 — adjacent string-literal tokens in an injected sequence
+// DECIDED (differs from the paper): they are concatenated when the injected
+// tokens are parsed, wherever they came from.  The paper concatenates before
+// capture (phase 6) and never afterwards, so its second case below is an
+// error.  GCC concatenates in the parser, a literal captures "abc" "def" as
+// two tokens (M2), and the first case below has to work; the parser cannot
+// tell the two cases apart.  See IMPLEMENTATION_NOTES.md, M3.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
 #include <meta>
+#include <string_view>
 
-// Concatenated before capture: one token, injects fine.
+using namespace std::literals;
+
+// Written next to each other in one literal.
 consteval { queue_injection(^^{ constexpr const char* ok = "abc" "def"; }); }
 static_assert(ok[3] == 'd');
+static_assert(^^{ "abc" "def" }.size() == 2);
 
+// Brought together by interpolation: an error in the paper, joined here.
 constexpr auto abc = ^^{ "abc" };
 constexpr auto def = ^^{ "def" };
-constexpr auto two = ^^{ constexpr const char* bad = \(abc) \(def); };  // { dg-error "" "M1: adjacent string tokens are joined when parsed" { xfail *-*-* } }
+constexpr auto two = ^^{ constexpr const char* joined2 = \(abc) \(def); };
+static_assert(two.size() == 9);
+consteval { queue_injection(two); }
+static_assert(joined2 == "abcdef"sv);
 
-consteval { queue_injection(two); }   // { dg-message "injected here" "" { xfail *-*-* } }
+// By +=, and with string value tokens.
+consteval {
+  std::meta::token_sequence ts = ^^{ constexpr const char* joined3 = "a" };
+  ts += ^^{ "b" };
+  ts += std::meta::str_lit("c", 1);
+  ts += ^^{ \("d"sv); };
+  queue_injection(ts);
+}
+static_assert(joined3 == "abc1d"sv);
 
-// str_lit is the way to build one string literal from pieces (§2.2).
+// str_lit is the way to build one string literal token from pieces (§2.2).
 consteval {
   queue_injection(^^{ constexpr const char* joined = \(std::meta::str_lit("abc", "def")); });
 }

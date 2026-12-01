@@ -1,7 +1,4 @@
 // P4380R1 §2.2 — explicit and partial specializations of a template injected into its namespace with queue_injection(ns, ts)
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // §2.2 injects `template <> struct formatter<\(ty)>` into ^^std from
 // on_complete, §2.5 injects partial specializations of tuple_size /
 // tuple_element from on_template_defined.  Here the same shapes come from a

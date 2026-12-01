@@ -1,7 +1,4 @@
 // P4380R1 §2 — a bare \(r) with r a reflection is a token that IS the entity: type-name, template-name, member after `.`, nested-name-specifier head, expression
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // The paper never writes [:\(r):].  Uses shown in the paper: `\(r) (*f)(...)`
 // (§2.1), `object.\(nsdm)` (§2.2), `formatter<\(ty)>` (§2.2), `\(tmpl)<Ts...>`
 // (§2.5), `\(CT)::should_continue` (§3.5).

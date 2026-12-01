@@ -1,6 +1,4 @@
 // P4380R1 §2.11 — the note chain for nested injections, for member function bodies parsed late, and for injections into a namespace
-// M3 interim: token sequences have type std::meta::info until the M2 library
-// (token_sequence) is merged.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 

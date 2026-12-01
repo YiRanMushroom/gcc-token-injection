@@ -1,7 +1,4 @@
 // P4380R1 §2.4 — conditional injection decided by ordinary `if` (the enable_if idea of P3294R2 §4.7, non-template form)
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
@@ -25,7 +22,7 @@ static_assert((^^Yes::type != ^^int) && dealias(^^Yes::type) == ^^int);
 consteval void members(bool with_extra) {
   auto ts = ^^{ static constexpr int base = 1; };
   if (with_extra) {
-    ts = __builtin_token_concat (ts, ^^{ static constexpr int extra = base + 1; });
+    ts += ^^{ static constexpr int extra = base + 1; };
   }
   queue_injection(ts);
 }

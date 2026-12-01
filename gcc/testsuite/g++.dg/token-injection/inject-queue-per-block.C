@@ -1,7 +1,4 @@
 // P4380R1 §4.1 — the queue belongs to one consteval block's evaluation; each block injects into its own context
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // DECISION NEEDED: when queued injections take effect
 // "The current context" is assumed to be the scope in which the consteval
 // block that is being evaluated stands, and the queue is flushed per block.

@@ -1,7 +1,4 @@
 // P4380R1 §2 — values interpolated with \(e) come back with the same type and value after injection
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
@@ -38,7 +35,7 @@ static_assert(diff == 13);
 // does not say whether the token behaves as a string literal (const char[N])
 // or as an object of the interpolated type.  Only properties common to both
 // are checked.
-consteval std::meta::info str_decl(std::string_view s) {
+consteval std::meta::token_sequence str_decl(std::string_view s) {
   return ^^{ constexpr std::string_view sv = \(s); };
 }
 consteval { queue_injection(str_decl("hello")); }

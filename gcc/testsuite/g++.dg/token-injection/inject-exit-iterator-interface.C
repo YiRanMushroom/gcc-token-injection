@@ -1,7 +1,4 @@
 // P4380R1 §2.4 — M3 exit: iterator_interface on non-template classes, direct path and adaptor path
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // The paper's implementation as written.  It needs the §2.4 extension to
 // reflection: members_of on a class that is still being defined, observing the
 // members declared so far (inject-members-of-incomplete.C tests that alone).
@@ -70,20 +67,20 @@ consteval auto iterator_interface(std::meta::info cls, IterConfig cfg) -> void {
         bool base_eq      = extract<bool>(substitute(^^base_can_eq, {base_t}));
 
         if (base_deref && !deref) {
-            ts = __builtin_token_concat (ts, ^^{ constexpr decltype(auto) operator*() const { return *this->\(cfg.adaptor); } });
+            ts += ^^{ constexpr decltype(auto) operator*() const { return *this->\(cfg.adaptor); } };
         }
         if (base_pre_inc && !pre_inc) {
-            ts = __builtin_token_concat (ts, ^^{ constexpr auto operator++() -> \(cls)& { ++this->\(cfg.adaptor); return *this; } });
+            ts += ^^{ constexpr auto operator++() -> \(cls)& { ++this->\(cfg.adaptor); return *this; } };
         }
         if (base_pre_inc) {
-            ts = __builtin_token_concat (ts, ^^{ constexpr auto operator++(int) -> \(cls) { auto tmp = *this; ++*this; return tmp; } });
+            ts += ^^{ constexpr auto operator++(int) -> \(cls) { auto tmp = *this; ++*this; return tmp; } };
         }
         if (base_eq && !eq) {
-            ts = __builtin_token_concat (ts, ^^{
+            ts += ^^{
                 friend constexpr bool operator==(\(cls) const& a, \(cls) const& b) {
                     return a.\(cfg.adaptor) == b.\(cfg.adaptor);
                 }
-            });
+            };
         }
         queue_injection(ts);
         return;
@@ -92,7 +89,7 @@ consteval auto iterator_interface(std::meta::info cls, IterConfig cfg) -> void {
     // Direct path: decide based on visible members.
     // Wrong signatures error in the injected bodies at definition time — can't check these yet
     if (plus_eq) {
-        ts = __builtin_token_concat (ts, ^^{
+        ts += ^^{
             constexpr auto operator++() -> \(cls)& { *this += 1; return *this; }
             constexpr auto operator++(int) -> \(cls) { auto tmp = *this; ++*this; return tmp; }
             constexpr auto operator--() -> \(cls)& { *this += -1; return *this; }
@@ -102,24 +99,24 @@ consteval auto iterator_interface(std::meta::info cls, IterConfig cfg) -> void {
             friend constexpr auto operator+(\(cls) it, std::ptrdiff_t n) -> \(cls) { it += n; return it; }
             friend constexpr auto operator+(std::ptrdiff_t n, \(cls) it) -> \(cls) { it += n; return it; }
             friend constexpr auto operator-(\(cls) it, std::ptrdiff_t n) -> \(cls) { it += -n; return it; }
-        });
+        };
     } else {
         if (pre_inc) {
-            ts = __builtin_token_concat (ts, ^^{ constexpr auto operator++(int) -> \(cls) { auto tmp = *this; ++*this; return tmp; } });
+            ts += ^^{ constexpr auto operator++(int) -> \(cls) { auto tmp = *this; ++*this; return tmp; } };
         }
         if (pre_dec) {
-            ts = __builtin_token_concat (ts, ^^{ constexpr auto operator--(int) -> \(cls) { auto tmp = *this; --*this; return tmp; } });
+            ts += ^^{ constexpr auto operator--(int) -> \(cls) { auto tmp = *this; --*this; return tmp; } };
         }
     }
     if (minus) {
         if (!eq) {
-            ts = __builtin_token_concat (ts, ^^{
+            ts += ^^{
                 friend constexpr bool operator==(\(cls) const& a, \(cls) const& b) { return (a - b) == 0; }
-            });
+            };
         }
-        ts = __builtin_token_concat (ts, ^^{
+        ts += ^^{
             friend constexpr auto operator<=>(\(cls) const& a, \(cls) const& b) { return (a - b) <=> 0; }
-        });
+        };
     }
     queue_injection(ts);
 }

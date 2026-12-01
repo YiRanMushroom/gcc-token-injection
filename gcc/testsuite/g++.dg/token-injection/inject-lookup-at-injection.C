@@ -1,7 +1,4 @@
 // P4380R1 §2 — plain tokens are only lexed where written; name lookup happens in the injection context (unhygienic)
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
@@ -10,11 +7,11 @@
 constexpr int value = 1;            // visible where the tokens are written
 
 namespace lib {
-  consteval std::meta::info get_value() {
+  consteval std::meta::token_sequence get_value() {
     // `value` here is only a token; ::value is not bound.
     return ^^{ static constexpr int result = value; };
   }
-  consteval std::meta::info get_bound_value() {
+  consteval std::meta::token_sequence get_bound_value() {
     // An interpolated reflection IS the entity: no lookup at injection.
     return ^^{ static constexpr int bound = \(^^::value); };
   }

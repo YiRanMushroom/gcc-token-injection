@@ -1,7 +1,4 @@
 // P4380R1 §2.5 — access specifiers in injected tokens stay in effect after the injection
-// M3 interim: token sequences have type std::meta::info and are joined with
-// __builtin_token_concat until the M2 library (token_sequence, +=, list_builder,
-// tokenize, stringize) is merged.
 // The paper injects `public:` at the head of member sequences (§2.5, §2.7,
 // §2.8, §2.9): the label behaves exactly as if written in place.
 // { dg-do compile { target c++26 } }
