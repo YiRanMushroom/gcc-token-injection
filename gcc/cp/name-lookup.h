@@ -216,6 +216,7 @@ struct GTY(()) tree_binding_vec {
 
 extern void set_identifier_type_value (tree, tree);
 extern void push_binding (tree, tree, cp_binding_level*);
+extern void push_local_binding (tree, tree, bool);
 extern void pop_local_binding (tree, tree);
 extern void pop_bindings_and_leave_scope (void);
 extern tree constructor_name (tree);

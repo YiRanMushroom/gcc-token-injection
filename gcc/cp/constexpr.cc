@@ -14116,6 +14116,9 @@ potential_constant_expression_1 (tree t, bool want_rval, bool strict, bool now,
     case BIT_CAST_EXPR:
       return RECUR (TREE_OPERAND (t, 0), rval);
 
+    case MACRO_EXPR_CALL:
+      return true;
+
     /* Coroutine await, yield and return expressions are not.  */
     case CO_AWAIT_EXPR:
     case CO_YIELD_EXPR:

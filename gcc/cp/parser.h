@@ -259,6 +259,20 @@ struct GTY(()) omp_begin_declare_variant_map_entry {
 
 struct cp_parser;
 /* M3: GC root chain for the parsers made for namespace injections.  */
+/* M8: what a MACRO_EXPR_CALL needs at instantiation.  */
+struct GTY(()) late_macro_entry {
+  /* The name of the macro and what its lookup found (or null).  */
+  tree name;
+  tree fns;
+  /* The tokens left of the '.' or '->' and between the brackets.  */
+  vec<cp_token, va_gc> *receiver;
+  vec<cp_token, va_gc> *toks;
+  /* current_template_parms at the call.  */
+  tree parms;
+  bool qualified_p;
+  bool arrow;
+};
+
 struct GTY(()) injection_parser_frame {
   struct cp_parser *parser;
   struct injection_parser_frame *prev;

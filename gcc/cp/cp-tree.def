@@ -445,6 +445,13 @@ DEFTREECODE (BINARY_RIGHT_FOLD_EXPR, "binary_right_fold_expr", tcc_expression, 3
    The type is in TREE_TYPE, expression in TREE_OPERAND (bitcast, 0).  */
 DEFTREECODE (BIT_CAST_EXPR, "bit_cast_expr", tcc_expression, 1)
 
+/* M8: a call of an expression macro (std::meta::macro_expr) with a
+   type-dependent object or arguments; the declaration is selected and the
+   expansion parsed at instantiation.  Operand 0: index into parser.cc
+   late_macro_table.  Operand 1: the object expression or null.  Operand 2:
+   a TREE_VEC of the argument expressions.  No type.  */
+DEFTREECODE (MACRO_EXPR_CALL, "macro_expr_call", tcc_expression, 3)
+
 /** C++ extensions. */
 
 /* Represents a templated trait that yields an expression.  */

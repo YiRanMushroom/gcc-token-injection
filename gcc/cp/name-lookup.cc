@@ -4746,7 +4746,7 @@ maybe_push_decl (tree decl)
    binding level.  If IS_USING is true, DECL got here through a
    using-declaration.  */
 
-static void
+void
 push_local_binding (tree id, tree decl, bool is_using)
 {
   /* Skip over any local classes.  This makes sense if we call
@@ -8409,7 +8409,11 @@ lookup_name (tree name, LOOK_where where, LOOK_want want)
 
 	    if (!(!iter->type && HIDDEN_TYPE_BINDING_P (iter))
 		&& (bool (want & LOOK_want::HIDDEN_LAMBDA)
-		    || !is_lambda_ignored_entity (iter->value))
+		    || !is_lambda_ignored_entity (iter->value)
+		    /* M8: tokens parsed at instantiation in a lambda body
+		       whose enclosing function scope is gone reach captures
+		       through their proxies.  */
+		    || (late_parse_depth && is_capture_proxy (iter->value)))
 		&& qualify_lookup (iter->value, want))
 	      binding = iter->value;
 	    else if (bool (want & LOOK_want::TYPE)

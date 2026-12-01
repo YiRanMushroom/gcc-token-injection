@@ -3273,6 +3273,10 @@ dump_expr (cxx_pretty_printer *pp, tree t, int flags)
       pp_cxx_right_paren (pp);
       break;
 
+    case MACRO_EXPR_CALL:
+      pp_string (pp, "<expression macro call>");
+      break;
+
     case REQUIRES_EXPR:
       pp_cxx_requires_expr (cxx_pp, t);
       break;

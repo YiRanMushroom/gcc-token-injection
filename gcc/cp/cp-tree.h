@@ -9640,6 +9640,8 @@ extern bool next_token_injection_site (int *, location_t *, tree *);
 extern bool cp_immediate_injection (tree, tree, location_t);
 extern tree cp_macro_expansion_context (location_t);
 extern int cp_macro_receiver_is_arrow (void);
+extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
+extern int late_parse_depth;
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);
 extern const char *token_seq_to_string (tree);

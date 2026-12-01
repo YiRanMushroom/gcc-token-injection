@@ -21943,6 +21943,45 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	RETURN (r);
       }
 
+    case MACRO_EXPR_CALL:
+      {
+	/* M8: the object and the arguments only select the declaration.  */
+	tree obj = TREE_OPERAND (t, 1);
+	releasing_vec argv;
+	{
+	  cp_unevaluated u;
+	  if (obj)
+	    obj = RECUR (obj);
+	  tree v = TREE_OPERAND (t, 2);
+	  for (int i = 0; i < TREE_VEC_LENGTH (v); ++i)
+	    {
+	      tree a = TREE_VEC_ELT (v, i);
+	      if (PACK_EXPANSION_P (a))
+		{
+		  tree x = tsubst_pack_expansion (a, args, complain, in_decl);
+		  if (TREE_CODE (x) == TREE_VEC)
+		    for (int j = 0; j < TREE_VEC_LENGTH (x); ++j)
+		      vec_safe_push (argv, TREE_VEC_ELT (x, j));
+		  else
+		    vec_safe_push (argv, x);
+		}
+	      else
+		vec_safe_push (argv, RECUR (a));
+	    }
+	}
+	if (processing_template_decl)
+	  {
+	    tree v = make_tree_vec (vec_safe_length (argv));
+	    for (unsigned i = 0; i < vec_safe_length (argv); ++i)
+	      TREE_VEC_ELT (v, i) = (*argv)[i];
+	    tree r = build3_loc (EXPR_LOCATION (t), MACRO_EXPR_CALL, NULL_TREE,
+				 TREE_OPERAND (t, 0), obj, v);
+	    TREE_SIDE_EFFECTS (r) = 1;
+	    RETURN (r);
+	  }
+	RETURN (cp_macro_expr_instantiate (t, obj, &argv, args));
+      }
+
     case BIT_CAST_EXPR:
       {
 	tree type = tsubst (TREE_TYPE (t), args, complain, in_decl);

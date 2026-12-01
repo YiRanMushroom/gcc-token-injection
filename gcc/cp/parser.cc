@@ -5712,7 +5712,9 @@ cp_parser_macro_call_expr_macro_p (cp_parser *parser)
    error_mark_node after an error.  FNS is what the lookup of NAME found
    (error_mark_node if nothing), QUALIFIED_P whether NAME was qualified.
    OBJECT is the parsed receiver or null; ARROW says that it was followed
-   by '->'.  The arguments only select: nothing is converted.  */
+   by '->'.  The arguments only select: nothing is converted.  Returns
+   NULL_TREE in a template if the selection has to wait for the
+   instantiation.  */
 
 static tree
 cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
@@ -5725,11 +5727,7 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
       && (any_type_dependent_arguments_p (*argv)
 	  || (object && type_dependent_expression_p (object))
 	  || (fns != error_mark_node && type_dependent_expression_p (fns))))
-    {
-      sorry_at (loc, "expression macro call %<%E!%> with type-dependent "
-		"arguments or object", name);
-      return error_mark_node;
-    }
+    return NULL_TREE;
 
   macro_name_kind kind = cp_macro_name_kind (fns);
   tree fn = NULL_TREE;
@@ -5805,10 +5803,221 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
   return impl;
 }
 
+/* Evaluate the macro DECL (RECEIVER, TOKS), called under the name NAME at
+   SITE.  Returns the TOKEN_SEQ of the expansion, or NULL_TREE after an
+   error.  */
+
+static tree
+cp_macro_evaluate (tree decl, tree name, location_t site, location_t name_loc,
+		   vec<cp_token, va_gc> *receiver, vec<cp_token, va_gc> *toks,
+		   bool arrow)
+{
+  tree result = error_mark_node;
+  {
+    processing_template_decl_sentinel ptds;
+    cp_evaluated ev;
+    macro_contexts.safe_push ({ cp_macro_call_scope (), arrow });
+    releasing_vec args;
+    for (vec<cp_token, va_gc> *v : { receiver, toks })
+      {
+	tree r = build_token_seq_reflection (site, v);
+	releasing_vec a (make_tree_vector_single (r));
+	vec_safe_push (args, build_std_meta_call (site, "__tokens_literal",
+						  &a));
+      }
+    tree call = error_mark_node;
+    if (!error_operand_p ((*args)[0]))
+      call = finish_call_expr (decl, &args, /*disallow_virtual=*/false,
+			       /*koenig_p=*/false, tf_warning_or_error);
+    if (!error_operand_p (call))
+      {
+	tree fn = call;
+	if (TREE_CODE (fn) == TARGET_EXPR)
+	  fn = TARGET_EXPR_INITIAL (fn);
+	fn = (TREE_CODE (fn) == CALL_EXPR || TREE_CODE (fn) == AGGR_INIT_EXPR
+	      ? cp_get_callee_fndecl_nofold (fn) : NULL_TREE);
+	if (fn && !DECL_IMMEDIATE_FUNCTION_P (fn))
+	  {
+	    error_at (name_loc, "%qD is not a macro: it is not %<consteval%>",
+		      fn);
+	    inform (DECL_SOURCE_LOCATION (fn), "declared here");
+	  }
+	else
+	  {
+	    /* The result converts to std::meta::token_sequence like the
+	       operand of a return statement would.  */
+	    tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
+					     LOOK_want::TYPE,
+					     /*complain=*/false);
+	    call = perform_implicit_conversion (TREE_TYPE (ts), call,
+						tf_warning_or_error);
+	    if (!error_operand_p (call))
+	      result = cxx_constant_value (call);
+	  }
+      }
+    macro_contexts.pop ();
+  }
+  if (error_operand_p (result))
+    return NULL_TREE;
+  tree seq = token_seq_of_value (result);
+  if (!seq)
+    error_at (name_loc, "macro %qE does not return a "
+	      "%<std::meta::token_sequence%>", name);
+  return seq;
+}
+
+/* M8: the calls of expression macros that wait for an instantiation.  */
+static GTY(()) vec<late_macro_entry, va_gc> *late_macro_table;
+
+/* Nonzero while tokens are parsed during an instantiation.  */
+int late_parse_depth;
+
+/* Bind the names of the template parameters PARMS to ARGS in the current
+   scope, so that tokens parsed during an instantiation can name them.
+   Packs are not bound.  (From the spike "late parse", recon report
+   spike-late-parse.md, the "bind" scheme.)  */
+
+static void
+late_bind_template_parms (tree parms, tree args)
+{
+  int adepth = TMPL_ARGS_DEPTH (args);
+  for (tree p = parms; p; p = TREE_CHAIN (p))
+    {
+      int level = TMPL_PARMS_DEPTH (p);
+      if (level > adepth)
+	continue;
+      tree v = TREE_VALUE (p);
+      tree largs = TMPL_ARGS_LEVEL (args, level);
+      for (int i = 0; i < TREE_VEC_LENGTH (v); i++)
+	{
+	  if (i >= TREE_VEC_LENGTH (largs))
+	    break;
+	  tree parm = TREE_VALUE (TREE_VEC_ELT (v, i));
+	  tree name = DECL_NAME (parm);
+	  tree arg = TREE_VEC_ELT (largs, i);
+	  if (!name || !arg || arg == error_mark_node)
+	    continue;
+	  tree decl;
+	  if (ARGUMENT_PACK_P (arg))
+	    continue;
+	  else if (TYPE_P (arg))
+	    {
+	      if (uses_template_parms (arg))
+		continue;
+	      decl = build_decl (DECL_SOURCE_LOCATION (parm), TYPE_DECL,
+				 name, arg);
+	      DECL_ARTIFICIAL (decl) = 1;
+	    }
+	  else if (TREE_CODE (arg) == TEMPLATE_DECL)
+	    decl = arg;
+	  else
+	    {
+	      if (uses_template_parms (arg))
+		continue;
+	      decl = build_decl (DECL_SOURCE_LOCATION (parm), CONST_DECL,
+				 name, TREE_TYPE (arg));
+	      DECL_INITIAL (decl) = arg;
+	      TREE_CONSTANT (decl) = 1;
+	      TREE_READONLY (decl) = 1;
+	      retrofit_lang_decl (decl);
+	      SET_DECL_TEMPLATE_PARM_P (decl);
+	    }
+	  /* Already bound to the same thing in an enclosing block?  */
+	  tree old = lookup_name (name);
+	  if (old && TREE_CODE (old) == TREE_CODE (decl)
+	      && (TREE_CODE (decl) == TEMPLATE_DECL
+		  ? old == decl
+		  : TREE_CODE (decl) == TYPE_DECL
+		  ? (DECL_ARTIFICIAL (old) && TREE_TYPE (old) == arg
+		     && (DECL_SOURCE_LOCATION (old)
+			 == DECL_SOURCE_LOCATION (parm)))
+		  : (DECL_TEMPLATE_PARM_P (old) && DECL_INITIAL (old) == arg)))
+	    continue;
+	  push_local_binding (name, decl, /*is_using=*/true);
+	}
+    }
+}
+
+static tree cp_macro_expr_select (location_t, tree, tree, bool, tree, bool,
+				  vec<tree, va_gc> **);
+static cp_expr cp_parser_expression (cp_parser *, cp_id_kind *, bool, bool,
+				     bool);
+
+/* M8: instantiate the MACRO_EXPR_CALL T: OBJECT and ARGV are its object
+   and arguments after substitution of TARGS.  Select the declaration,
+   evaluate its implementation on the tokens saved at the call, and parse
+   the expansion as one expression with a parser of its own.  */
+
+tree
+cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
+			   tree targs)
+{
+  late_macro_entry e = (*late_macro_table)[tree_to_uhwi (TREE_OPERAND (t, 0))];
+  location_t loc = EXPR_LOCATION (t);
+  tree impl = cp_macro_expr_select (loc, e.name,
+				    e.fns ? e.fns : error_mark_node,
+				    e.qualified_p, object, e.arrow, argv);
+  if (!impl || impl == error_mark_node)
+    return error_mark_node;
+  tree seq = cp_macro_evaluate (impl, e.name, loc, loc, e.receiver, e.toks,
+				e.arrow);
+  if (!seq)
+    return error_mark_node;
+  cp_token_cache *cache = cp_materialize_injection (seq, loc, false, e.name);
+  if (!cache)
+    {
+      error_at (loc, "the expansion of macro %qE is empty where an "
+		"expression is expected", e.name);
+      return error_mark_node;
+    }
+
+  location_t saved_loc = input_location;
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
+  cp_lexer_note_injection (lexer);
+  cp_parser *p = cp_parser_new (lexer);
+  p->in_function_body = at_function_scope_p ();
+  injection_parser_frame *f = ggc_alloc<injection_parser_frame> ();
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+
+  bool own_scope = false;
+  if (targs && e.parms)
+    {
+      if (!at_function_scope_p ()
+	  || current_binding_level->kind == sk_class)
+	{
+	  begin_scope (sk_block, NULL_TREE);
+	  own_scope = true;
+	}
+      late_bind_template_parms (e.parms, targs);
+    }
+
+  cp_lexer_set_source_position_from_token (lexer->next_token);
+  ++late_parse_depth;
+  tree result = cp_parser_expression (p, NULL, false, false, false);
+  --late_parse_depth;
+  cp_parser_require_end_of_injection (p);
+  if (own_scope)
+    poplevel (0, 0, 0);
+
+  pop_unparsed_function_queues (p);
+  cp_lexer_forget_injection (lexer);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+  input_location = saved_loc;
+  return result;
+}
+
+/* If the call is an expression macro call that has to wait for an
+   instantiation, *DEPENDENT is set to a MACRO_EXPR_CALL for it and
+   NULL_TREE is returned.  */
+
 static tree
 cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 		      bool arrow, location_t *site, tree *name,
-		      tree object = NULL_TREE)
+		      tree object = NULL_TREE, tree *dependent = NULL)
 {
   parser->scope = NULL_TREE;
   parser->qualifying_scope = NULL_TREE;
@@ -5868,9 +6077,11 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
   bool ok = true;
   if (expr_macro_p)
     {
-      /* M8: the arguments are expressions.  They are parsed here, in an
-	 unevaluated context, only to select the declaration; the macro
-	 gets the tokens as written.  */
+      /* M8: the arguments are expressions.  They are parsed here only to
+	 select the declaration; the macro gets the tokens as written.
+	 Outside of a template that parse is an unevaluated context.  In a
+	 template it is not: if the call is type-dependent, a lambda has to
+	 capture now what the arguments name.  */
       cp_token *open = cp_lexer_consume_token (parser->lexer);
       cpp_ttype closer = (open->type == CPP_OPEN_PAREN ? CPP_CLOSE_PAREN
 			  : open->type == CPP_OPEN_SQUARE ? CPP_CLOSE_SQUARE
@@ -5878,7 +6089,9 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
       cp_token *first = cp_lexer_peek_token (parser->lexer);
       releasing_vec argv;
       {
-	cp_unevaluated u;
+	int uneval = !processing_template_decl;
+	cp_unevaluated_operand += uneval;
+	c_inhibit_evaluation_warnings += uneval;
 	if (cp_lexer_next_token_is_not (parser->lexer, closer))
 	  while (true)
 	    {
@@ -5893,6 +6106,8 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 		break;
 	      cp_lexer_consume_token (parser->lexer);
 	    }
+	cp_unevaluated_operand -= uneval;
+	c_inhibit_evaluation_warnings -= uneval;
       }
       cp_token *close = cp_lexer_peek_token (parser->lexer);
       if (close->type != closer)
@@ -5924,8 +6139,32 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
       if (!ok)
 	return NULL_TREE;
       toks = cp_pristine_tokens (first, close);
+      tree fns = decl;
       decl = cp_macro_expr_select (*site, *name, decl, qualified_p, object,
 				   arrow, &argv);
+      if (!decl)
+	{
+	  /* Type-dependent: select and expand at instantiation.  */
+	  if (!dependent)
+	    {
+	      sorry_at (*site, "type-dependent call of expression macro %qE "
+			"where a declaration is expected", *name);
+	      return NULL_TREE;
+	    }
+	  late_macro_entry e
+	    = { *name, fns == error_mark_node ? NULL_TREE : fns, receiver,
+		toks, current_template_parms, qualified_p, arrow };
+	  vec_safe_push (late_macro_table, e);
+	  tree v = make_tree_vec (vec_safe_length (argv));
+	  for (unsigned i = 0; i < vec_safe_length (argv); ++i)
+	    TREE_VEC_ELT (v, i) = (*argv)[i];
+	  *dependent
+	    = build3_loc (*site, MACRO_EXPR_CALL, NULL_TREE,
+			  size_int (late_macro_table->length () - 1),
+			  object, v);
+	  TREE_SIDE_EFFECTS (*dependent) = 1;
+	  return NULL_TREE;
+	}
     }
   else
     {
@@ -5939,58 +6178,8 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 
   /* Evaluate name (receiver, args).  The arguments are constants, so
      this is done now also in a template.  */
-  tree result = error_mark_node;
-  {
-    processing_template_decl_sentinel ptds;
-    cp_evaluated ev;
-    macro_contexts.safe_push ({ cp_macro_call_scope (), arrow });
-    releasing_vec args;
-    for (vec<cp_token, va_gc> *v : { receiver, toks })
-      {
-	tree r = build_token_seq_reflection (*site, v);
-	releasing_vec a (make_tree_vector_single (r));
-	vec_safe_push (args, build_std_meta_call (*site, "__tokens_literal",
-						  &a));
-      }
-    tree call = error_mark_node;
-    if (!error_operand_p ((*args)[0]))
-      call = finish_call_expr (decl, &args, /*disallow_virtual=*/false,
-			       /*koenig_p=*/false, tf_warning_or_error);
-    if (!error_operand_p (call))
-      {
-	tree fn = call;
-	if (TREE_CODE (fn) == TARGET_EXPR)
-	  fn = TARGET_EXPR_INITIAL (fn);
-	fn = (TREE_CODE (fn) == CALL_EXPR || TREE_CODE (fn) == AGGR_INIT_EXPR
-	      ? cp_get_callee_fndecl_nofold (fn) : NULL_TREE);
-	if (fn && !DECL_IMMEDIATE_FUNCTION_P (fn))
-	  {
-	    error_at (name_loc, "%qD is not a macro: it is not %<consteval%>",
-		      fn);
-	    inform (DECL_SOURCE_LOCATION (fn), "declared here");
-	  }
-	else
-	  {
-	    /* The result converts to std::meta::token_sequence like the
-	       operand of a return statement would.  */
-	    tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
-					     LOOK_want::TYPE,
-					     /*complain=*/false);
-	    call = perform_implicit_conversion (TREE_TYPE (ts), call,
-						tf_warning_or_error);
-	    if (!error_operand_p (call))
-	      result = cxx_constant_value (call);
-	  }
-      }
-    macro_contexts.pop ();
-  }
-  if (error_operand_p (result))
-    return NULL_TREE;
-  tree seq = token_seq_of_value (result);
-  if (!seq)
-    error_at (name_loc, "macro %qE does not return a "
-	      "%<std::meta::token_sequence%>", *name);
-  return seq;
+  return cp_macro_evaluate (decl, *name, *site, name_loc, receiver, toks,
+			    arrow);
 }
 
 /* Parse a macro call at the start of a statement (KIND 0), of a
@@ -6170,10 +6359,13 @@ cp_parser_macro_call_expression (cp_parser *parser,
     }
   location_t site;
   tree name;
+  tree dependent = NULL_TREE;
   tree seq = cp_parser_macro_call (parser, receiver, arrow, &site, &name,
-				   object);
+				   object, &dependent);
   cp_expr e = error_mark_node;
-  if (seq)
+  if (dependent)
+    e = cp_expr (dependent, site);
+  else if (seq)
     {
       if (cp_token_cache *cache
 	  = cp_materialize_injection (seq, site, false, name))
