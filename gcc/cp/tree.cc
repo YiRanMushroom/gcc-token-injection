@@ -36,6 +36,8 @@ along with GCC; see the file COPYING3.  If not see
 #include "attribs.h"
 #include "flags.h"
 #include "selftest.h"
+#include "c-family/c-pragma.h"
+#include "parser.h"
 
 static tree bot_manip (tree *, int *, void *);
 static tree bot_replace (tree *, int *, void *);
@@ -576,6 +578,7 @@ builtin_valid_in_constant_expr_p (const_tree decl)
 	  case CP_BUILT_IN_EH_PTR_ADJUST_REF:
 	  case CP_BUILT_IN_IS_STRING_LITERAL:
 	  case CP_BUILT_IN_CONSTEXPR_DIAG:
+	  case CP_BUILT_IN_REPORT_TOKENS:
 	  case CP_BUILT_IN_CURRENT_EXCEPTION:
 	  case CP_BUILT_IN_UNCAUGHT_EXCEPTIONS:
 	  case CP_BUILT_IN_IS_WITHIN_LIFETIME:
@@ -4546,6 +4549,9 @@ cp_tree_equal (tree t1, tree t2)
     case REFLECT_EXPR:
       return compare_reflections (t1, t2);
 
+    case TOKEN_SEQ:
+      return token_seqs_equal_p (t1, t2);
+
     case REQUIRES_EXPR:
       if (cp_tree_equal (REQUIRES_EXPR_PARMS (t1),
 			  REQUIRES_EXPR_PARMS (t2))
@@ -6432,6 +6438,17 @@ cp_walk_subtrees (tree *tp, int *walk_subtrees_p, walk_tree_fn func,
 
     case PTRMEM_CST:
       WALK_SUBTREE (TREE_TYPE (t));
+      *walk_subtrees_p = 0;
+      break;
+
+    case REFLECT_EXPR:
+      /* There are no trees to see in a token sequence.  */
+      if (REFLECT_EXPR_KIND (t) == REFLECT_TOKENS)
+	*walk_subtrees_p = 0;
+      break;
+
+    case TOKEN_SEQ_EXPR:
+      WALK_SUBTREE (TOKEN_SEQ_EXPR_INTERPOLATORS (t));
       *walk_subtrees_p = 0;
       break;
 

@@ -6595,6 +6595,10 @@ trees_out::core_vals (tree t)
     case USERDEF_LITERAL:  	/* Expanded during parsing.  */
       gcc_unreachable (); /* Should never meet.  */
 
+    case TOKEN_SEQ:
+      sorry ("token sequences in modules");
+      break;
+
       /* Constants.  */
     case COMPLEX_CST:
       WT (TREE_REALPART (t));

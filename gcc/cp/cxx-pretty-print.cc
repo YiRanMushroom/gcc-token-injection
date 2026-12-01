@@ -903,7 +903,13 @@ cxx_pretty_printer::unary_expression (tree t)
       {
 	pp_cxx_ws_string (this, "^^");
 	tree h = REFLECT_EXPR_HANDLE (t);
-	if (DECL_P (h))
+	if (TREE_CODE (h) == TOKEN_SEQ)
+	  {
+	    pp_string (this, "{ ");
+	    print_token_seq (this, h);
+	    pp_string (this, " }");
+	  }
+	else if (DECL_P (h))
 	  declaration (h);
 	else if (TYPE_P (h))
 	  type_id (h);

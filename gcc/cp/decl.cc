@@ -5886,6 +5886,18 @@ cxx_init_decl_processing (void)
   if (flag_reflection)
     init_reflection ();
 
+  if (flag_token_injection)
+    {
+      /* consteval void __report_tokens (std::meta::info);  */
+      tree ftype = build_function_type_list (void_type_node,
+					     meta_info_type_node, NULL_TREE);
+      tree fn = add_builtin_function ("__report_tokens", ftype,
+				      CP_BUILT_IN_REPORT_TOKENS,
+				      BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+    }
+
   make_fname_decl = cp_make_fname_decl;
   start_fname_decls ();
 
@@ -21465,6 +21477,7 @@ cp_tree_node_structure (union lang_tree_node * t)
     case CONSTRAINT_INFO:	return TS_CP_CONSTRAINT_INFO;
     case DEFERRED_NOEXCEPT:	return TS_CP_DEFERRED_NOEXCEPT;
     case DEFERRED_PARSE:	return TS_CP_DEFERRED_PARSE;
+    case TOKEN_SEQ:		return TS_CP_TOKEN_SEQ;
     case IDENTIFIER_NODE:	return TS_CP_IDENTIFIER;
     case LAMBDA_EXPR:		return TS_CP_LAMBDA_EXPR;
     case BINDING_VECTOR:	return TS_CP_BINDING_VECTOR;

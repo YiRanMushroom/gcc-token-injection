@@ -2912,6 +2912,40 @@ cxx_eval_start_lifetime (const constexpr_ctx *ctx, tree t, tree fun,
   return void_node;
 }
 
+/* Evaluate the call T to __report_tokens (e): print the token sequence E
+   as a note.  */
+
+static tree
+cxx_eval_report_tokens (const constexpr_ctx *ctx, tree t,
+			bool *non_constant_p, bool *overflow_p,
+			tree *jump_target)
+{
+  location_t loc = EXPR_LOCATION (t);
+  tree arg = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, 0),
+					   vc_prvalue, non_constant_p,
+					   overflow_p, jump_target);
+  if (*jump_target)
+    return NULL_TREE;
+  if (*non_constant_p)
+    return t;
+  if (!REFLECT_TOKENS_P (arg))
+    {
+      if (!ctx->quiet)
+	error_at (loc, "argument of %qs is not a token sequence",
+		  "__report_tokens");
+      *non_constant_p = true;
+      return t;
+    }
+  if (ctx->manifestly_const_eval == mce_unknown)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  inform (loc, "token sequence: %s",
+	  token_seq_to_string (REFLECT_EXPR_HANDLE (arg)));
+  return void_node;
+}
+
 /* Attempt to evaluate T which represents a call to a builtin function.
    We assume here that all builtin functions evaluate to scalar types
    represented by _CST nodes.  */
@@ -2984,6 +3018,10 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
       case CP_BUILT_IN_CONSTEXPR_DIAG:
 	return cxx_eval_constexpr_diag (ctx, t, non_constant_p, overflow_p,
 					jump_target);
+
+      case CP_BUILT_IN_REPORT_TOKENS:
+	return cxx_eval_report_tokens (ctx, t, non_constant_p, overflow_p,
+				       jump_target);
 
       case CP_BUILT_IN_IS_WITHIN_LIFETIME:
 	return cxx_eval_is_within_lifetime (ctx, t, fun, non_constant_p,
@@ -10030,6 +10068,11 @@ cxx_eval_constant_expression (const constexpr_ctx *ctx, tree t,
     case REFLECT_EXPR:
       return t;
 
+    case TOKEN_SEQ_EXPR:
+      r = cxx_eval_token_seq_expr (ctx, t, non_constant_p, overflow_p,
+				   jump_target);
+      break;
+
     case PARM_DECL:
       if (lval && !TYPE_REF_P (TREE_TYPE (t)))
 	{
@@ -12737,6 +12780,7 @@ potential_constant_expression_1 (tree t, bool want_rval, bool strict, bool now,
     case STATIC_ASSERT:
     case DEBUG_BEGIN_STMT:
     case REFLECT_EXPR:
+    case TOKEN_SEQ_EXPR:
       return true;
 
     case RETURN_EXPR:

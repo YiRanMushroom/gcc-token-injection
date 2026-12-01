@@ -205,6 +205,7 @@ cp_tree_size (enum tree_code code)
     case BASELINK:		return sizeof (tree_baselink);
     case TEMPLATE_PARM_INDEX:	return sizeof (template_parm_index);
     case DEFERRED_PARSE:	return sizeof (tree_deferred_parse);
+    case TOKEN_SEQ:		return sizeof (tree_token_seq);
     case DEFERRED_NOEXCEPT:	return sizeof (tree_deferred_noexcept);
     case OVERLOAD:		return sizeof (tree_overload);
     case STATIC_ASSERT:         return sizeof (tree_static_assert);
@@ -624,6 +625,7 @@ cp_common_init_ts (void)
   MARK_TS_TYPED (TYPE_ARGUMENT_PACK);
   MARK_TS_TYPED (TRAIT_EXPR);
   MARK_TS_TYPED (REQUIRES_EXPR);
+  MARK_TS_TYPED (TOKEN_SEQ);
 
   /* Random new trees.  */
   MARK_TS_COMMON (BASELINK);
@@ -702,6 +704,7 @@ cp_common_init_ts (void)
   MARK_TS_EXP (SPACESHIP_EXPR);
   MARK_TS_EXP (SPLICE_EXPR);
   MARK_TS_EXP (REFLECT_EXPR);
+  MARK_TS_EXP (TOKEN_SEQ_EXPR);
 
   /* Fold expressions.  */
   MARK_TS_EXP (BINARY_LEFT_FOLD_EXPR);

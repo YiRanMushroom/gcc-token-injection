@@ -1051,6 +1051,7 @@ cp_gimplify_expr (tree *expr_p, gimple_seq *pre_p, gimple_seq *post_p)
 								    0));
 		break;
 	      case CP_BUILT_IN_CONSTEXPR_DIAG:
+	      case CP_BUILT_IN_REPORT_TOKENS:
 		*expr_p = void_node;
 		break;
 	      case CP_BUILT_IN_START_LIFETIME:

@@ -3344,12 +3344,23 @@ dump_expr (cxx_pretty_printer *pp, tree t, int flags)
 	}
       break;
 
+    case TOKEN_SEQ_EXPR:
+      pp_string (pp, "^^{ ");
+      print_token_seq (pp, TOKEN_SEQ_EXPR_SEQ (t));
+      pp_string (pp, " }");
+      break;
+
     case REFLECT_EXPR:
       {
 	tree h = REFLECT_EXPR_HANDLE (t);
 	bool any;
 	switch (REFLECT_EXPR_KIND (t))
 	  {
+	  case REFLECT_TOKENS:
+	    pp_string (pp, "^^{ ");
+	    print_token_seq (pp, h);
+	    pp_string (pp, " }");
+	    break;
 	  case REFLECT_ANNOTATION:
 	    pp_string (pp, "^^[[=");
 	    pp->set_padding (pp_none);
@@ -3593,6 +3604,24 @@ inline const char *
 pp_ggc_formatted_text (pretty_printer *pp)
 {
   return ggc_strdup (pp_formatted_text (pp));
+}
+
+/* Print the value V of a token on PP; for print_token_seq.  */
+
+void
+dump_token_value (cxx_pretty_printer *pp, tree v)
+{
+  dump_expr (pp, v, TFF_PLAIN_IDENTIFIER);
+}
+
+/* Return the tokens of the TOKEN_SEQ SEQ as a string.  */
+
+const char *
+token_seq_to_string (tree seq)
+{
+  reinit_cxx_pp ();
+  print_token_seq (cxx_pp, seq);
+  return pp_ggc_formatted_text (cxx_pp);
 }
 
 /* Exported interface to stringifying types, exprs and decls under TFF_*

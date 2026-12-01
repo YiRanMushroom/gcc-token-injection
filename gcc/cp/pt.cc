@@ -1967,6 +1967,8 @@ iterative_hash_template_arg (tree arg, hashval_t val)
 
     case REFLECT_EXPR:
       val = iterative_hash_hashval_t (REFLECT_EXPR_KIND (arg), val);
+      if (REFLECT_EXPR_KIND (arg) == REFLECT_TOKENS)
+	return val;
       if (REFLECT_EXPR_KIND (arg) == REFLECT_BASE)
 	{
 	  tree binfo = REFLECT_EXPR_HANDLE (arg);
@@ -23674,10 +23676,40 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	RETURN (op);
       }
 
+    case TOKEN_SEQ_EXPR:
+      {
+	/* Substitute into the operands of the interpolators and check
+	   them again.  */
+	tree interps = NULL_TREE, *tail = &interps;
+	for (tree n = TOKEN_SEQ_EXPR_INTERPOLATORS (t); n; n = TREE_CHAIN (n))
+	  {
+	    tree v = TREE_VALUE (n);
+	    if (TREE_CODE (v) == TREE_LIST)
+	      {
+		tree l = NULL_TREE, *ltail = &l;
+		for (tree a = v; a; a = TREE_CHAIN (a))
+		  {
+		    *ltail = build_tree_list (NULL_TREE, RECUR (TREE_VALUE (a)));
+		    ltail = &TREE_CHAIN (*ltail);
+		  }
+		v = l;
+	      }
+	    else
+	      v = RECUR (v);
+	    *tail = build_tree_list (TREE_PURPOSE (n), v);
+	    tail = &TREE_CHAIN (*tail);
+	  }
+	RETURN (finish_token_seq_expr (EXPR_LOCATION (t),
+				       TOKEN_SEQ_EXPR_SEQ (t), interps));
+      }
+
     case REFLECT_EXPR:
       {
 	tree h = REFLECT_EXPR_HANDLE (t);
 	reflect_kind kind = REFLECT_EXPR_KIND (t);
+	if (kind == REFLECT_TOKENS)
+	  /* Tokens are not parsed, so there is nothing to substitute.  */
+	  RETURN (t);
 	if (TYPE_P (h) || TREE_CODE (h) == NAMESPACE_DECL)
 	  h = tsubst (h, args, complain, in_decl);
 	else if (kind == REFLECT_ANNOTATION)
@@ -30368,14 +30400,35 @@ value_dependent_expression_p (tree expression)
 	      || value_dependent_expression_p (TREE_OPERAND (expression, 2))
 	      || value_dependent_expression_p (TREE_OPERAND (expression, 3)));
 
+    case TOKEN_SEQ_EXPR:
+      /* A token sequence literal is value-dependent if an operand of one
+	 of its interpolators is type- or value-dependent.  The operands
+	 are nested in TREE_LISTs.  */
+      {
+	auto dep = [] (auto &self, tree v) -> bool
+	  {
+	    if (v == NULL_TREE)
+	      return false;
+	    if (TREE_CODE (v) == TREE_LIST)
+	      return (self (self, TREE_PURPOSE (v))
+		      || self (self, TREE_VALUE (v))
+		      || self (self, TREE_CHAIN (v)));
+	    return (type_dependent_expression_p (v)
+		    || value_dependent_expression_p (v));
+	  };
+	return dep (dep, TOKEN_SEQ_EXPR_INTERPOLATORS (expression));
+      }
+
     case REFLECT_EXPR:
       /* [temp.dep.constexpr] A reflect-expression is value-dependent
 	 if it contains a dependent nested-name-specifier, type-id,
 	 namespace-name, or template-name, or if it contains
 	 a value-dependent or type-dependent id-expression.  */
-      if (REFLECT_EXPR_KIND (expression) == REFLECT_BASE)
+      if (REFLECT_EXPR_KIND (expression) == REFLECT_BASE
+	  || REFLECT_EXPR_KIND (expression) == REFLECT_TOKENS)
 	/* Direct base relationship isn't value-dependent and calling
-	   uses_template_parms on TREE_BINFO leads to ICEs.  */
+	   uses_template_parms on TREE_BINFO leads to ICEs.  Tokens are
+	   never dependent.  */
 	return false;
       if (REFLECT_EXPR_KIND (expression) == REFLECT_DATA_MEMBER_SPEC)
 	{

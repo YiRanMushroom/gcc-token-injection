@@ -1432,6 +1432,28 @@ struct GTY (()) tree_deferred_parse {
   vec<tree, va_gc> *instantiations;
 };
 
+/* The tokens of a TOKEN_SEQ.  The vector is owned by the node and is
+   never modified once the node has been built.  */
+#define TOKEN_SEQ_TOKENS(NODE)   (((struct tree_token_seq *)TOKEN_SEQ_CHECK (NODE))->tokens)
+
+struct cp_token;
+struct GTY (()) tree_token_seq {
+  struct tree_typed typed;
+  vec<cp_token, va_gc> *tokens;
+};
+
+/* The operands of a TOKEN_SEQ_EXPR.  */
+#define TOKEN_SEQ_EXPR_SEQ(NODE)   TREE_OPERAND (TOKEN_SEQ_EXPR_CHECK (NODE), 0)
+#define TOKEN_SEQ_EXPR_INTERPOLATORS(NODE)   TREE_OPERAND (TOKEN_SEQ_EXPR_CHECK (NODE), 1)
+
+/* Kinds of interpolators in a token sequence literal; the TREE_PURPOSE
+   of the nodes in TOKEN_SEQ_EXPR_INTERPOLATORS.  */
+enum token_interpolator_kind {
+  TOKI_VALUE,	/* \(e)  */
+  TOKI_ID,	/* \id(e, ...)  */
+  TOKI_TOKENS	/* 	okens(e)  */
+};
+
 
 #define DEFERRED_NOEXCEPT_PATTERN(NODE) \
   (((struct tree_deferred_noexcept *)DEFERRED_NOEXCEPT_CHECK (NODE))->pattern)
@@ -1966,8 +1988,14 @@ enum reflect_kind : addr_space_t {
   /* The reflection represents a direct base relationship.  */
   REFLECT_BASE,
   /* The reflection represents an annotation.  */
-  REFLECT_ANNOTATION
+  REFLECT_ANNOTATION,
+  /* The reflection is a P3294 token sequence; the handle is a
+     TOKEN_SEQ.  */
+  REFLECT_TOKENS
 };
+
+/* True if NODE is a REFLECT_EXPR holding a token sequence.  */
+#define REFLECT_TOKENS_P(NODE)   (REFLECT_EXPR_P (NODE) && REFLECT_EXPR_KIND (NODE) == REFLECT_TOKENS)
 
 /* The reflect_kind of a REFLECT_EXPR.  */
 #define REFLECT_EXPR_KIND(NODE) \
@@ -2044,6 +2072,7 @@ enum cp_tree_node_structure_enum {
   TS_CP_BASELINK,
   TS_CP_TEMPLATE_DECL,
   TS_CP_DEFERRED_PARSE,
+  TS_CP_TOKEN_SEQ,
   TS_CP_DEFERRED_NOEXCEPT,
   TS_CP_STATIC_ASSERT,
   TS_CP_ARGUMENT_PACK_SELECT,
@@ -2068,6 +2097,7 @@ union GTY((desc ("cp_tree_node_structure (&%h)"),
   struct tree_baselink GTY ((tag ("TS_CP_BASELINK"))) baselink;
   struct tree_template_decl GTY ((tag ("TS_CP_TEMPLATE_DECL"))) template_decl;
   struct tree_deferred_parse GTY ((tag ("TS_CP_DEFERRED_PARSE"))) deferred_parse;
+  struct tree_token_seq GTY ((tag ("TS_CP_TOKEN_SEQ"))) token_seq;
   struct tree_deferred_noexcept GTY ((tag ("TS_CP_DEFERRED_NOEXCEPT"))) deferred_noexcept;
   struct lang_identifier GTY ((tag ("TS_CP_IDENTIFIER"))) identifier;
   struct tree_static_assert GTY ((tag ("TS_CP_STATIC_ASSERT")))
@@ -7266,6 +7296,7 @@ enum cp_built_in_function {
   CP_BUILT_IN_EH_PTR_ADJUST_REF,
   CP_BUILT_IN_IS_STRING_LITERAL,
   CP_BUILT_IN_CONSTEXPR_DIAG,
+  CP_BUILT_IN_REPORT_TOKENS,
   CP_BUILT_IN_CURRENT_EXCEPTION,
   CP_BUILT_IN_UNCAUGHT_EXCEPTIONS,
   CP_BUILT_IN_IS_WITHIN_LIFETIME,
@@ -9574,6 +9605,19 @@ extern tree splice (tree);
 extern bool check_out_of_consteval_use (tree, bool = true);
 extern bool consteval_only_p (tree);
 extern bool compare_reflections (tree, tree) ATTRIBUTE_PURE;
+
+/* P3294 token sequences, in parser.cc.  */
+
+extern tree build_token_seq_reflection (location_t, vec<cp_token, va_gc> *);
+extern tree finish_token_seq_expr (location_t, tree, tree);
+extern tree cxx_eval_token_seq_expr (const constexpr_ctx *, tree, bool *,
+				     bool *, tree *);
+extern bool token_seqs_equal_p (tree, tree);
+class cxx_pretty_printer;
+extern void print_token_seq (cxx_pretty_printer *, tree);
+/* In error.cc.  */
+extern void dump_token_value (cxx_pretty_printer *, tree);
+extern const char *token_seq_to_string (tree);
 extern bool valid_splice_type_p (const_tree) ATTRIBUTE_PURE;
 extern bool valid_splice_scope_p (const_tree) ATTRIBUTE_PURE;
 extern bool valid_splice_for_member_access_p (const_tree, bool = true)
@@ -9751,9 +9795,9 @@ public:
 		bool * = NULL, tree * = NULL);
   bool extract (location_t location, tree &str);
   tree message;
-private:
   tree message_data = NULL_TREE;
   tree message_sz = NULL_TREE;
+private:
   char *buf = nullptr;
 };
 

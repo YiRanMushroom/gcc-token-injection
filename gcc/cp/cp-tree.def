@@ -599,6 +599,17 @@ DEFTREECODE (TU_LOCAL_ENTITY, "tu_local_entity", tcc_exceptional, 0)
 /* C++26 reflection expression.  */
 DEFTREECODE (REFLECT_EXPR, "reflect_expr", tcc_expression, 1)
 
+/* P3294 token sequence: an immutable vector of tokens (TOKEN_SEQ_TOKENS).
+   It is the handle of a REFLECT_EXPR of kind REFLECT_TOKENS.  */
+DEFTREECODE (TOKEN_SEQ, "token_seq", tcc_exceptional, 0)
+
+/* A token sequence literal ^^{ ... } with interpolators.  Operand 0 is
+   the TOKEN_SEQ in which every interpolator is one CPP_OTHER placeholder
+   token; operand 1 is a TREE_LIST with one node per placeholder, in order
+   (see finish_token_seq_expr).  Constant evaluation yields a REFLECT_EXPR
+   of kind REFLECT_TOKENS.  */
+DEFTREECODE (TOKEN_SEQ_EXPR, "token_seq_expr", tcc_expression, 2)
+
 /* Represents a dependent splice expression.  If SPLICE_EXPR_EXPRESSION_P
    is set, this tree represents a splice-expression (as opposed to
    a splice-specifier).  */

@@ -3803,6 +3803,8 @@ eval_display_string_of (location_t loc, const constexpr_ctx *ctx, tree r,
   pp.set_format_postprocessor (pp_format_postprocessor (refpp)->clone ());
   if (r == unknown_type_node)
     pp_printf (&pp, "<null reflection>");
+  else if (kind == REFLECT_TOKENS)
+    pp_printf (&pp, "^^{ %s }", token_seq_to_string (r));
   else if (TYPE_P (r))
     pp_printf (&pp, "%T", r);
   else if (kind == REFLECT_PARM)
@@ -9163,6 +9165,9 @@ compare_reflections (tree lhs, tree rhs)
     }
   while (REFLECT_EXPR_P (lhs) && REFLECT_EXPR_P (rhs));
 
+  if (lkind == REFLECT_TOKENS)
+    return token_seqs_equal_p (lhs, rhs);
+
   lhs = resolve_nondeduced_context (lhs, tf_warning_or_error);
   rhs = resolve_nondeduced_context (rhs, tf_warning_or_error);
 
@@ -9584,6 +9589,11 @@ reflection_mangle_prefix (tree refl, char prefix[3])
 {
   tree h = REFLECT_EXPR_HANDLE (refl);
   reflect_kind kind = REFLECT_EXPR_KIND (refl);
+  if (kind == REFLECT_TOKENS)
+    {
+      sorry ("mangling a token sequence");
+      h = unknown_type_node;
+    }
   if (h == unknown_type_node)
     {
       strcpy (prefix, "nu");
