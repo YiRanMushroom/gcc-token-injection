@@ -582,6 +582,9 @@ builtin_valid_in_constant_expr_p (const_tree decl)
 	  case CP_BUILT_IN_TOKEN_ID:
 	  case CP_BUILT_IN_TOKEN_STR_LIT:
 	  case CP_BUILT_IN_TOKEN_CONCAT:
+	  case CP_BUILT_IN_TOKEN_SEQ:
+	  case CP_BUILT_IN_TOKEN_QUERY:
+	  case CP_BUILT_IN_TOKEN_STRINGIZE:
 	  case CP_BUILT_IN_CURRENT_EXCEPTION:
 	  case CP_BUILT_IN_UNCAUGHT_EXCEPTIONS:
 	  case CP_BUILT_IN_IS_WITHIN_LIFETIME:

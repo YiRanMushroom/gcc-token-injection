@@ -2913,7 +2913,8 @@ cxx_eval_start_lifetime (const constexpr_ctx *ctx, tree t, tree fun,
 }
 
 /* Evaluate the call T to __report_tokens (e): print the token sequence E
-   as a note.  */
+   (a std::meta::token_sequence, a std::meta::token or a reflection of
+   kind REFLECT_TOKENS) as a note.  */
 
 static tree
 cxx_eval_report_tokens (const constexpr_ctx *ctx, tree t,
@@ -2928,7 +2929,8 @@ cxx_eval_report_tokens (const constexpr_ctx *ctx, tree t,
     return NULL_TREE;
   if (*non_constant_p)
     return t;
-  if (!REFLECT_TOKENS_P (arg))
+  tree seq = token_seq_of_value (arg);
+  if (!seq)
     {
       if (!ctx->quiet)
 	error_at (loc, "argument of %qs is not a token sequence",
@@ -2942,7 +2944,7 @@ cxx_eval_report_tokens (const constexpr_ctx *ctx, tree t,
       return t;
     }
   inform (loc, "token sequence: %s",
-	  token_seq_to_string (REFLECT_EXPR_HANDLE (arg)));
+	  token_seq_to_string (seq));
   return void_node;
 }
 
@@ -3026,6 +3028,9 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
       case CP_BUILT_IN_TOKEN_ID:
       case CP_BUILT_IN_TOKEN_STR_LIT:
       case CP_BUILT_IN_TOKEN_CONCAT:
+      case CP_BUILT_IN_TOKEN_SEQ:
+      case CP_BUILT_IN_TOKEN_QUERY:
+      case CP_BUILT_IN_TOKEN_STRINGIZE:
 	return cxx_eval_token_builtin (ctx, t, DECL_FE_FUNCTION_CODE (fun),
 				       non_constant_p, overflow_p,
 				       jump_target);
@@ -3553,6 +3558,25 @@ pop_cx_call_context (void)
 {
   ++call_stack_tick;
   call_stack.pop ();
+}
+
+/* LOC is where <meta> calls a builtin.  Return the location of the innermost
+   call being constant-evaluated that is written in another file, if any;
+   otherwise LOC.  This is where the user called <meta>.  (Not
+   in_system_header_at: libstdc++ headers are not system headers when used
+   from the build tree.)  */
+
+location_t
+cx_user_call_location (location_t loc)
+{
+  const char *file = LOCATION_FILE (loc);
+  for (int i = call_stack.length () - 1; i >= 0; --i)
+    {
+      location_t l = EXPR_LOCATION (call_stack[i]);
+      if (l != UNKNOWN_LOCATION && LOCATION_FILE (l) != file)
+	return l;
+    }
+  return loc;
 }
 
 vec<tree>

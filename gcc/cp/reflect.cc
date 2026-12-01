@@ -2525,6 +2525,35 @@ eval_operator_of (location_t loc, const constexpr_ctx *ctx, tree r,
   return build_int_cst (ret_type, meta_operators[i][j]);
 }
 
+/* Return the value of the std::meta::operators enumerator whose symbol is
+   SYM, or 0.  */
+
+int
+meta_operator_from_symbol (location_t loc, const char *sym)
+{
+  maybe_init_meta_operators (loc);
+  for (int i = 0; i < 2; ++i)
+    for (int j = OVL_OP_ERROR_MARK + 1; j < OVL_OP_MAX; ++j)
+      if (ovl_op_info[i][j].meta_name
+	  && strcmp (ovl_op_info[i][j].name, sym) == 0)
+	return meta_operators[i][j];
+  return 0;
+}
+
+/* Return the symbol of the std::meta::operators enumerator with value
+   VAL, as operators.def has it ("new []"), or NULL.  */
+
+const char *
+meta_operator_symbol (location_t loc, unsigned HOST_WIDE_INT val)
+{
+  maybe_init_meta_operators (loc);
+  for (int i = 0; i < 2; ++i)
+    for (int j = OVL_OP_ERROR_MARK + 1; j < OVL_OP_MAX; ++j)
+      if (ovl_op_info[i][j].meta_name && meta_operators[i][j] == val)
+	return ovl_op_info[i][j].name;
+  return NULL;
+}
+
 /* Helper to build a string literal containing '\0' terminated NAME.
    ELT_TYPE must be either char_type_node or char8_type_node, and the
    function takes care of converting the name from SOURCE_CHARSET

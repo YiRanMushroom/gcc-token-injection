@@ -1446,13 +1446,6 @@ struct GTY (()) tree_token_seq {
 #define TOKEN_SEQ_EXPR_SEQ(NODE)   TREE_OPERAND (TOKEN_SEQ_EXPR_CHECK (NODE), 0)
 #define TOKEN_SEQ_EXPR_INTERPOLATORS(NODE)   TREE_OPERAND (TOKEN_SEQ_EXPR_CHECK (NODE), 1)
 
-/* Kinds of interpolators in a token sequence literal; the TREE_PURPOSE
-   of the nodes in TOKEN_SEQ_EXPR_INTERPOLATORS.  */
-enum token_interpolator_kind {
-  TOKI_VALUE,	/* \(e)  */
-  TOKI_ID,	/* \id(e, ...)  */
-  TOKI_TOKENS	/* 	okens(e)  */
-};
 
 
 #define DEFERRED_NOEXCEPT_PATTERN(NODE) \
@@ -7300,6 +7293,9 @@ enum cp_built_in_function {
   CP_BUILT_IN_TOKEN_ID,
   CP_BUILT_IN_TOKEN_STR_LIT,
   CP_BUILT_IN_TOKEN_CONCAT,
+  CP_BUILT_IN_TOKEN_SEQ,
+  CP_BUILT_IN_TOKEN_QUERY,
+  CP_BUILT_IN_TOKEN_STRINGIZE,
   CP_BUILT_IN_CURRENT_EXCEPTION,
   CP_BUILT_IN_UNCAUGHT_EXCEPTIONS,
   CP_BUILT_IN_IS_WITHIN_LIFETIME,
@@ -9516,6 +9512,7 @@ extern bool var_in_maybe_constexpr_fn           (tree);
 extern bool maybe_constexpr_fn			(tree);
 extern void explain_invalid_constexpr_fn        (tree);
 extern vec<tree> cx_error_context               (void);
+extern location_t cx_user_call_location	(location_t);
 extern tree fold_sizeof_expr			(tree);
 extern void clear_cv_and_fold_caches		(void);
 extern tree unshare_constructor			(tree CXX_MEM_STAT_INFO);
@@ -9618,6 +9615,10 @@ extern tree cxx_eval_token_seq_expr (const constexpr_ctx *, tree, bool *,
 extern tree cxx_eval_token_builtin (const constexpr_ctx *, tree, int, bool *,
 				    bool *, tree *);
 extern bool token_seqs_equal_p (tree, tree);
+extern tree token_seq_of_value (tree);
+/* In reflect.cc.  */
+extern int meta_operator_from_symbol (location_t, const char *);
+extern const char *meta_operator_symbol (location_t, unsigned HOST_WIDE_INT);
 class cxx_pretty_printer;
 extern void print_token_seq (cxx_pretty_printer *, tree);
 /* In error.cc.  */

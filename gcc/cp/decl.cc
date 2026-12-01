@@ -5888,9 +5888,9 @@ cxx_init_decl_processing (void)
 
   if (flag_token_injection)
     {
-      /* consteval void __report_tokens (std::meta::info);  */
-      tree ftype = build_function_type_list (void_type_node,
-					     meta_info_type_node, NULL_TREE);
+      /* consteval void __report_tokens (...);  */
+      tree ftype = build_varargs_function_type_list (void_type_node,
+						     NULL_TREE);
       tree fn = add_builtin_function ("__report_tokens", ftype,
 				      CP_BUILT_IN_REPORT_TOKENS,
 				      BUILT_IN_FRONTEND, NULL, NULL_TREE);
@@ -5917,6 +5917,30 @@ cxx_init_decl_processing (void)
       fn = add_builtin_function ("__builtin_token_concat", ftype,
 				 CP_BUILT_IN_TOKEN_CONCAT, BUILT_IN_FRONTEND,
 				 NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+
+      /* The rest of what <meta> needs; see cxx_eval_token_builtin.  */
+      ftype = build_varargs_function_type_list (meta_info_type_node,
+						integer_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_token_seq", ftype,
+				 CP_BUILT_IN_TOKEN_SEQ, BUILT_IN_FRONTEND,
+				 NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      ftype = build_function_type_list (long_integer_type_node,
+					integer_type_node,
+					meta_info_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_token_query", ftype,
+				 CP_BUILT_IN_TOKEN_QUERY, BUILT_IN_FRONTEND,
+				 NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      ftype = build_function_type_list (const_string_type_node,
+					meta_info_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_token_stringize", ftype,
+				 CP_BUILT_IN_TOKEN_STRINGIZE,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
     }
