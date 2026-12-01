@@ -1,0 +1,29 @@
+// project extension X1 — text of an included header counts; lambdas; bodies that contain token sequence literals
+// { dg-do compile }
+// { dg-options "-std=c++26 -ftoken-reflections" }
+
+#include <meta>
+#include <utility>
+
+consteval bool has_body(std::meta::info f) {
+  try { return !function_body_of(f).empty(); }
+  catch (const std::meta::exception&) { return false; }
+}
+
+// A function from a textually included header has a body in this TU.
+static_assert(has_body(^^std::exchange<int, int>));
+
+// DECIDED: the operator() of a closure type is a function like any other.
+constexpr auto lam = [](int x) { return x + 1; };
+static_assert(function_body_of(^^decltype(lam)::operator()) == ^^{ return x + 1; });
+
+// A lambda in a template: the instantiated closure gives the tokens as written.
+template <class T> constexpr auto tlam = [](T x) { return x + T(2); };
+static_assert(function_body_of(^^decltype(tlam<int>)::operator()) == ^^{ return x + T(2); });
+
+// A body containing a token sequence literal with an interpolation: the
+// tokens are returned as written, the interpolation has not happened.
+consteval std::meta::token_sequence gen(int n) { return ^^{ int v = \(n); }; }
+static_assert(has_body(^^gen));
+static_assert(function_body_of(^^gen).size() == 13);
+static_assert(function_body_of(^^gen)[1] == ^^{ ^^ });
