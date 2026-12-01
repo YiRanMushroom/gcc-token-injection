@@ -435,9 +435,10 @@ Consequences of how GCC lexes:
 
 ## M3: queued injection
 
-Branch `m3-queue-injection`, built on M1 (`b468bddbc67`) in parallel with M2.
-The M2 type model (`std::meta::token`, `std::meta::token_sequence`) is not in
-this tree: a token sequence is still a `std::meta::info`.
+Written on branch `m3-queue-injection` on top of M1 (`b468bddbc67`), in
+parallel with M2, then merged into `token-injection` after M2 and moved to
+the M2 type model. This section describes the merged state; "After the
+merge with M2" below lists what the merge changed and decided.
 
 ### What exists
 
@@ -451,9 +452,53 @@ this tree: a token sequence is still a `std::meta::info`.
 | `members_of(^^C, ctx)` with `C` being defined | returns the members declared so far (P4380R1 §2.4) |
 | consteval block in a template that queues | `sorry` at instantiation (M6) |
 
-The two `queue_injection` functions in `<meta>` take `info` and are marked
-`// M3 interim`; the merge with M2 replaces them by overloads on
-`token_sequence` that call the same builtins.
+The two `queue_injection` functions in `<meta>` have the paper's signatures,
+`queue_injection(token_sequence)` and `queue_injection(info ns,
+token_sequence)`; a single `token` has to be wrapped
+(`token_sequence{t}`), as in the paper. The builtins still take `info` (the
+wrappers pass the member) and read it with `token_seq_of_value`, so they
+also accept a `token_sequence` object if one ever reaches them.
+
+### After the merge with M2
+
+- **Types.** A reflection, a string or a `list_builder` passed to
+  `queue_injection` is now an overload resolution error ("no matching
+  function"), not the builtin's "argument of 'queue_injection' is not a
+  token sequence" (that text is still there for direct calls of the
+  builtin). `list_builder` converts implicitly, so
+  `queue_injection(lb)` works.
+- **Value tokens** are `CPP_PREPARSED_EXPR` holding the typed constant (M2)
+  and are copied into the injection as they are; the parser reads one as a
+  finished primary-expression of that type and value. Nothing was needed.
+  A value token is therefore not a literal *token*: it cannot be the
+  operand of a user-defined-literal suffix or of string concatenation, and
+  `-\(1)` is unary minus applied to the constant.
+- **Placeholders** (`CPP_OTHER` with `void_node`) exist only inside the
+  operand of a `TOKEN_SEQ_EXPR`; `cp_materialize_injection` asserts that
+  none is in a sequence it copies.
+- **Nested literals.** A literal inside injected tokens is parsed by the
+  ordinary `cp_parser_token_sequence` reading from the injected buffer; the
+  raw backslash (`CPP_OTHER` without a value) and the `$name` identifiers
+  that the outer literal copied are its interpolators there, looked up in
+  the scope where the injected tokens are being parsed. No code was needed;
+  `inject-nested-literal.C` covers `\(e)`, `$name`, `${e}`, `$a$b`,
+  `\$name`, `\id`, `\tokens`, packs with a separator, three levels, a late
+  parsed member function body and a literal first met in a tentative parse.
+  The in-place rewriting that `$name` does (KNOWN_ISSUES 19) happens on the
+  injection's private copy, never on the tokens of the `TOKEN_SEQ`.
+- **Adjacent string literals: DECIDED, differs from the paper.** Adjacent
+  string tokens in an injected sequence are concatenated when the tokens
+  are parsed, wherever they came from (one literal, interpolation, `+`,
+  `str_lit`, a string value). The paper concatenates in phase 6, before
+  capture, and never afterwards, so `^^{ \(abc) \(def) }` with two string
+  sequences is ill-formed there when injected. Here a literal captures
+  `"abc" "def"` as two tokens (M2 decision; GCC concatenates in the parser,
+  not the lexer), and that sequence has to inject as one string; at parse
+  time the two cases are the same tokens. Every program the paper accepts
+  means the same; the paper's error case is accepted. Making it an error
+  would need concatenation at capture (changing `size()` and `==` of M2)
+  plus a mark on string tokens that have been through it.
+  Test: `inject-string-no-concat.C`.
 
 ### Where things happen
 
@@ -509,9 +554,9 @@ The two `queue_injection` functions in `<meta>` take `info` and are marked
 
 ### Entity tokens
 
-M1 stores `\(r)` for a reflection `r` as one `CPP_PREPARSED_EXPR` token
-holding the `REFLECT_EXPR`, which the parser reads as an expression of type
-`info`. That storage is unchanged. The meaning "the entity itself" is given
+M1 and M2 store `\(r)` for a reflection `r` as one `CPP_PREPARSED_EXPR`
+token holding the `REFLECT_EXPR`, which the parser reads as an expression of
+type `info`. That storage is unchanged. The meaning "the entity itself" is given
 when the copy for an injection is made (`cp_materialize_injection`), by
 rewriting the token into tokens the parser already understands. No grammar
 function was changed.
@@ -540,8 +585,9 @@ Consequences:
   keyword is chosen from what the reflection is and, for the
   nested-name-specifier case, by scanning the copied tokens for the
   matching `>`.
-- A value token (M1: a number or character token carrying the constant) and
-  a string token (an ordinary string literal token) needed nothing.
+- A value token (`CPP_PREPARSED_EXPR` holding the constant; a
+  `REFLECT_EXPR` is what tells an entity token from it) and a string token
+  (an ordinary string literal token) needed nothing.
 
 ### Rules the paper does not state, and what was chosen
 
@@ -551,7 +597,10 @@ Consequences:
 | The evaluation is not a constant expression (error, uncaught exception) | The queue is dropped; nothing is injected |
 | `queue_injection` outside a consteval block | Error `'queue_injection' not evaluated from 'consteval' block`, at the call. Also when called from a nested constant evaluation inside the block, such as the initializer of a `constexpr` variable (same rule as `define_aggregate`) |
 | First argument of the two-argument form | Must reflect a namespace; an alias is resolved. Anything else is an error at the call, not an exception |
-| The sequence argument | Must be a token sequence; error at the call otherwise. With the M2 types this becomes overload resolution |
+| The sequence argument | Must be a `token_sequence` or convert to one implicitly (`list_builder` does, `token`, `info` and strings do not): overload resolution |
+| Adjacent string literal tokens in an injected sequence | Concatenated when parsed, wherever they came from (differs from the paper, see "After the merge with M2") |
+| An interpolator in a literal that is inside injected tokens | Parsed and evaluated when the injected tokens are parsed, in that scope |
+| `\(x)` / `$x` in a consteval block or lambda, `x` a `constexpr` local of the enclosing function | Not an odr-use, no capture needed: the operand is replaced by the variable's value |
 | Namespace form called inside a class or function body | Allowed. The class or function is left where it is, the declarations are parsed at namespace scope of the target, and parsing resumes. Lookup in the tokens is from the target namespace |
 | Where the "current context" form injects | Class body: member declarations of the class being defined. Namespace scope: declarations. Function body, lambda body included: statements of the innermost enclosing block |
 | Is each injection complete | Yes. Each sequence is parsed on its own and must be whole declarations or statements; a construct cannot be left open for the next injection |
@@ -566,23 +615,34 @@ Consequences:
 
 ### Adaptation of the draft tests
 
-The 40 drafts in `tests-draft/m3` were written for the M2 library. They are
-in `g++.dg/token-injection/inject-*.C` with these mechanical changes, to be
-reverted after the merge: `std::meta::token_sequence` → `std::meta::info`;
-`a += b` → `a = __builtin_token_concat (a, b)`; `list_builder` → manual
-separators; `tokenize(v, "ul")` → a value token of that type and `stringize`
-→ `str_lit` (in `inject-exit-literal-testing.C`); `constexpr_print_str
-(stringize (x))` → `__report_tokens (x)`. Each such place has an `// M2:`
-comment. Other changes: the template part of `queue-ns-from-class.C` moved
-to `inject-template-sorry.C`; the errors of `queue_injection` outside a
-consteval block are expected at the call; `inject-string-no-concat.C` has
-`xfail`s for the M1 behaviour (adjacent string tokens are joined when
-parsed). Added: `inject-entity-more.C`, `inject-diag-chain.C`,
-`inject-contexts.C`, `inject-template-sorry.C`.
+The 40 drafts in `tests-draft/m3` were written for the M2 library. On the M3
+branch they were adapted to the M1 representation (`// M2:` comments); after
+the merge 35 of them are the drafts again, byte for byte except
+`inject-conditional.C` (parentheses around `^^Yes::type != ^^int`, which
+GCC needs before `&&`). The other five differ from their drafts on purpose:
+the template part of `queue-ns-from-class.C` is in `inject-template-sorry.C`
+(M6); in `inject-queue-ns-outside-block.C` and
+`inject-queue-outside-consteval-block.C` the error is expected at the
+`queue_injection` call; `inject-queue-order.C` does not keep a
+`constexpr std::vector`; `inject-string-no-concat.C` asserts the decision
+above. Two things the M3 branch had to work around now pass as drafted: the
+error for an identifier made by `std::meta::id` is at the `id` call
+(`inject-diag-location.C`), and a local `constexpr` sequence is interpolated
+inside a consteval block (`inject-exit-literal-testing.C`).
+Added on the M3 branch: `inject-entity-more.C`, `inject-diag-chain.C`,
+`inject-contexts.C`, `inject-template-sorry.C`. Added by the merge:
+`inject-nested-literal.C`, `inject-token-kinds.C`.
 
 ### What later milestones can reuse
 
-- **M4 (raw-token macros).** `cp_materialize_injection (seq, site,
+- **M4 (raw-token macros, `immediate_injection`).** A macro's result and
+  the argument of `immediate_injection` arrive as constants: get the
+  `TOKEN_SEQ` with `token_seq_of_value`. Build the `args` / `receiver`
+  sequences from lexer tokens with `build_token_seq_reflection` and wrap
+  them like the literal does (`build_std_meta_call (loc,
+  "__tokens_literal", ...)`). Always parse a materialized copy, never the
+  `TOKEN_SEQ` itself: `$name` in a nested literal rewrites tokens in place.
+  `cp_materialize_injection (seq, site,
   class_scope_p)` gives a parse-ready private copy with entity tokens
   resolved and the site registered for the note chain. Statement and
   declaration positions are then the body of the `else` branch of

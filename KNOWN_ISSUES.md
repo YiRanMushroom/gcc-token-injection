@@ -120,7 +120,9 @@ by construction, see 19.
 
 18. **Nested literals are not checked until parsed.** The interpolators of
     an inner literal are raw tokens; nothing looks at them before injection
-    exists (M3). `^^{ ^^{ \(no_such_name) } }` compiles.
+    exists (M3). `^^{ ^^{ \(no_such_name) } }` compiles. Since the merge
+    with M3 the error comes when the outer sequence is injected and the
+    inner literal is parsed (`inject-nested-literal.C`).
 
 19. **`$name` handling rewrites lexer tokens in place.** To parse the
     identifier after `$`, the parser overwrites the value of the `$name`
@@ -131,6 +133,11 @@ by construction, see 19.
     a successful parse, but a literal reached in a tentative parse that is
     later abandoned and re-parsed sees `name` instead of `$name` for an
     identifier that had several parts (`$a$b`). No reproducer was built.
+    After the merge with M3: a literal inside injected tokens is parsed
+    from the injection's private copy, so the rewriting never touches the
+    tokens of a `token_sequence` value; `$a$b` in an injected
+    expression-statement (tentative parse as a declaration first) is in
+    `inject-nested-literal.C` and works.
 
 20. **`$M` where `M` is a macro, and macros named `$...`**, are expanded by
     the preprocessor before the literal exists, so `$M` interpolates the
@@ -234,13 +241,15 @@ by construction, see 19.
     argument, ...). A translation unit with tens of thousands of injections
     will feel it.
 
-34. **Errors from `std::meta::id` tokens are located in `<meta>`** (M1
-    item 7), so the second case of P4380R1 §2.11 does not point at the `id`
-    call. `inject-diag-location.C` prunes that error.
+34. *Fixed by the merge with M2.* Errors from `std::meta::id` tokens were
+    located in `<meta>` (M1 item 7); they are at the `id` call now, as
+    P4380R1 §2.11 wants, and `inject-diag-location.C` expects that.
 
-35. **Adjacent string tokens from different sequences are joined when
-    parsed** (M1, "Adjacent string literals"). `inject-string-no-concat.C`
-    expects the paper's behaviour and is `xfail`.
+35. **Adjacent string tokens are joined when injected tokens are parsed**,
+    also when they come from different sequences, where the paper says
+    they must not be (it concatenates before capture only). Decided to stay
+    that way, reasons in `IMPLEMENTATION_NOTES.md`, "After the merge with
+    M2"; `inject-string-no-concat.C` asserts it. Not an `xfail` any more.
 
 36. **Only `members_of` works on a class being defined.** The other
     member queries (`nonstatic_data_members_of`, `bases_of`, ...) still
@@ -278,3 +287,42 @@ by construction, see 19.
     that was not rooted was not identified. The pass was run once, on the
     M3 tests only, and the 43 other tests were not run again after the
     second change.
+
+## Merge of M3 with M2
+
+M3 was written on M1 and numbered its items 1 to 15; they are 26 to 40
+above.
+
+41. **No GC stress pass after the merge.** The passes of items 25 and 40
+    were each run on one branch. The merged compiler was only run on the
+    121 tests with default GC parameters.
+
+42. **Interpolating a `constexpr` local without a capture works only
+    outside templates.** `\(x)` / `$x` / `${x}` where the operand is
+    exactly the name of a constexpr variable of an enclosing function is
+    replaced by the variable's value (`token_interpolator_constant_operand`),
+    because `std::meta::__interp` takes its operand by reference and a
+    consteval block is a captureless lambda. Not done when
+    `processing_template_decl` (a lambda in a function template:
+    "'piece' is not captured"), nor for a larger expression that binds a
+    reference to a class-type local (`\(piece + piece)`, `\id(nm)` with a
+    `string_view nm`: same error), nor for pack patterns. `\tokens(x)` and
+    scalars in larger expressions (`\(n + 1)`) need nothing, by the
+    ordinary rules.
+
+43. **A value token is not a literal token.** It parses as a finished
+    primary-expression, so `\(5)_x` is not a user-defined literal
+    ("expected ',' or ';' before '_x'"). String values are real string
+    tokens: `extern \("C"sv) { }`, `operator \(""sv) _x` and
+    `static_assert(c, \("msg"sv))` work.
+
+44. **An entity token between the braces of a nested literal is rewritten
+    with the rest of the injected sequence** (to `decltype`, `[: r :]`,
+    ...) before the nested literal captures it. A literal cannot produce
+    that (its nested literals are copied raw); `+` or `tokenize` with
+    unbalanced braces can. Tried with a type only: the inner sequence
+    gets one `decltype` token, which still means the type.
+
+45. **`queue_injection(token)` does not compile**; write
+    `queue_injection(token_sequence{t})`. The paper has only the
+    `token_sequence` overloads and `token` has no implicit conversion here.
