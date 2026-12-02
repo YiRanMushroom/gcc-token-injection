@@ -95,6 +95,10 @@ public:
   explicit info (tin_info h) : h_ (h) { }
   tin_info handle () const { return h_; }
   explicit operator bool () const { return h_ != 0; }
+  /// The compiler gives equal reflections the same handle within a call,
+  /// so this is == on std::meta::info.
+  friend bool operator== (info a, info b) { return a.h_ == b.h_; }
+  friend bool operator!= (info a, info b) { return a.h_ != b.h_; }
 };
 
 inline std::string_view
@@ -265,11 +269,227 @@ public:
   }
 };
 
+// ---------------------------------------------------------------------------
+// Version 2: invoke (any std::meta function), diagnostics at a token,
+// dependencies.
+
+namespace detail {
+
+inline const tin_api &
+api2 (const char *what)
+{
+  const tin_api &a = api ();
+  if (a.version < 2)
+    throw exception (std::string (what)
+                     + ": needs version 2 of the structured interface");
+  return a;
+}
+
+} // namespace detail
+
+/// An access context for invoke: the values of TIN_ACCESS_*.
+enum class access
+{ unchecked = TIN_ACCESS_UNCHECKED, unprivileged = TIN_ACCESS_UNPRIVILEGED,
+  current = TIN_ACCESS_CURRENT };
+
+namespace detail {
+
+// One argument of invoke.  Strings are kept alive by the holder.
+struct arg_holder
+{
+  std::vector<std::string> strings;
+
+  tin_value make (info r)
+  { tin_value v {}; v.kind = TIN_VALUE_INFO; v.handle = r.handle (); return v; }
+  tin_value make (bool b)
+  { tin_value v {}; v.kind = TIN_VALUE_BOOL; v.v.i = b; return v; }
+  tin_value make (double d)
+  { tin_value v {}; v.kind = TIN_VALUE_DOUBLE; v.v.d = d; return v; }
+  tin_value make (access a)
+  {
+    tin_value v {};
+    v.kind = TIN_VALUE_ACCESS;
+    v.v.i = static_cast<int64_t> (a);
+    return v;
+  }
+  tin_value make (std::string_view s)
+  {
+    strings.emplace_back (s);
+    tin_value v {};
+    v.kind = TIN_VALUE_STRING;
+    v.v.s = strings.back ().c_str ();
+    return v;
+  }
+  tin_value make (const char *s) { return make (std::string_view (s)); }
+  tin_value make (const std::string &s) { return make (std::string_view (s)); }
+  tin_value make (const std::vector<info> &rs)
+  {
+    const tin_api &a = api ();
+    tin_array h = a.array_new ();
+    for (info r : rs)
+      a.array_append (h, r.handle ());
+    tin_value v {};
+    v.kind = TIN_VALUE_ARRAY;
+    v.handle = h;
+    return v;
+  }
+  template <class T,
+            class = std::enable_if_t<std::is_integral_v<T>
+                                     && !std::is_same_v<T, bool>>>
+  tin_value make (T i)
+  {
+    tin_value v {};
+    if constexpr (std::is_signed_v<T>)
+      { v.kind = TIN_VALUE_INT; v.v.i = i; }
+    else
+      { v.kind = TIN_VALUE_UINT; v.v.u = i; }
+    return v;
+  }
+};
+
+template <class R>
+R
+from_value (const tin_value &v, const char *name)
+{
+  auto wrong = [&] {
+    throw exception (std::string ("invoke: std::meta::") + name
+                     + ": the result has another type");
+  };
+  if constexpr (std::is_same_v<R, info>)
+    {
+      if (v.kind != TIN_VALUE_INFO)
+        wrong ();
+      return info (v.handle);
+    }
+  else if constexpr (std::is_same_v<R, bool>)
+    {
+      if (v.kind != TIN_VALUE_BOOL)
+        wrong ();
+      return v.v.i != 0;
+    }
+  else if constexpr (std::is_integral_v<R>)
+    {
+      if (v.kind == TIN_VALUE_INT)
+        return static_cast<R> (v.v.i);
+      if (v.kind != TIN_VALUE_UINT)
+        wrong ();
+      return static_cast<R> (v.v.u);
+    }
+  else if constexpr (std::is_floating_point_v<R>)
+    {
+      if (v.kind != TIN_VALUE_DOUBLE)
+        wrong ();
+      return static_cast<R> (v.v.d);
+    }
+  else if constexpr (std::is_same_v<R, std::string_view>)
+    {
+      if (v.kind != TIN_VALUE_STRING)
+        wrong ();
+      return std::string_view (v.v.s);
+    }
+  else
+    {
+      static_assert (std::is_same_v<R, std::vector<info>>,
+                     "invoke: unsupported result type");
+      if (v.kind != TIN_VALUE_ARRAY)
+        wrong ();
+      const tin_api &a = api ();
+      uint32_t n = a.array_size (v.handle);
+      std::vector<info> out;
+      out.reserve (n);
+      for (uint32_t i = 0; i < n; ++i)
+        out.push_back (info (a.array_at (v.handle, i)));
+      return out;
+    }
+}
+
+} // namespace detail
+
+/// std::meta::NAME (args...) through the constant evaluator, for any
+/// function of <meta>.  R: info, bool, an integer type, double,
+/// std::string_view or std::vector<info>.  Arguments: info, bool,
+/// integers, double, strings, std::vector<info>, tin::access.  A function
+/// that takes an access context gets access::unchecked when none is
+/// passed.  Throws tin::exception with the compiler's message on failure.
+template <class R, class... A>
+R
+invoke (const char *name, const A &...args)
+{
+  const tin_api &a = detail::api2 ("invoke");
+  detail::arg_holder h;
+  tin_value vs[sizeof...(A) + 1] = { h.make (args)... };
+  tin_value out {};
+  if (!a.invoke (name, vs, sizeof...(A), &out))
+    detail::fail ("invoke");
+  return detail::from_value<R> (out, name);
+}
+
+// A few more std::meta names, on top of invoke.
+inline bool is_public (info r) { return invoke<bool> ("is_public", r); }
+inline bool is_protected (info r) { return invoke<bool> ("is_protected", r); }
+inline bool is_private (info r) { return invoke<bool> ("is_private", r); }
+inline bool is_static_member (info r) { return invoke<bool> ("is_static_member", r); }
+inline bool is_virtual (info r) { return invoke<bool> ("is_virtual", r); }
+inline bool is_pure_virtual (info r) { return invoke<bool> ("is_pure_virtual", r); }
+inline bool is_const (info r) { return invoke<bool> ("is_const", r); }
+inline bool is_enum_type (info r) { return invoke<bool> ("is_enum_type", r); }
+inline bool is_union_type (info r) { return invoke<bool> ("is_union_type", r); }
+inline bool is_template (info r) { return invoke<bool> ("is_template", r); }
+inline bool is_enumerator (info r) { return invoke<bool> ("is_enumerator", r); }
+inline bool has_template_arguments (info r)
+{ return invoke<bool> ("has_template_arguments", r); }
+inline bool has_default_member_initializer (info r)
+{ return invoke<bool> ("has_default_member_initializer", r); }
+inline info template_of (info r) { return invoke<info> ("template_of", r); }
+inline std::vector<info> template_arguments_of (info r)
+{ return invoke<std::vector<info>> ("template_arguments_of", r); }
+inline std::vector<info> bases_of (info r, access ac = access::unchecked)
+{ return invoke<std::vector<info>> ("bases_of", r, ac); }
+inline std::vector<info> members_of (info r, access ac)
+{ return invoke<std::vector<info>> ("members_of", r, ac); }
+inline std::vector<info> static_data_members_of (info r,
+                                                 access ac = access::unchecked)
+{ return invoke<std::vector<info>> ("static_data_members_of", r, ac); }
+inline std::vector<info> enumerators_of (info r)
+{ return invoke<std::vector<info>> ("enumerators_of", r); }
+inline std::vector<info> parameters_of (info r)
+{ return invoke<std::vector<info>> ("parameters_of", r); }
+inline info return_type_of (info r) { return invoke<info> ("return_type_of", r); }
+inline info substitute (info tmpl, const std::vector<info> &args)
+{ return invoke<info> ("substitute", tmpl, args); }
+inline std::size_t size_of (info r) { return invoke<std::size_t> ("size_of", r); }
+inline std::size_t alignment_of (info r)
+{ return invoke<std::size_t> ("alignment_of", r); }
+
+/// An exception that run() reports at a token (error_at) before failing.
+class token_error : public exception
+{
+  token t_;
+
+public:
+  token_error (token t, const std::string &msg) : exception (msg), t_ (t) { }
+  token where () const { return t_; }
+};
+
+/// Diagnostics at the token's location (where it was written in the
+/// user's source).  After error_at the call fails.
+inline void error_at (token t, const std::string &msg)
+{ detail::api2 ("error_at").error_at (t.handle (), msg.c_str ()); }
+inline void warning_at (token t, const std::string &msg)
+{ detail::api2 ("warning_at").warning_at (t.handle (), msg.c_str ()); }
+inline void note_at (token t, const std::string &msg)
+{ detail::api2 ("note_at").note_at (t.handle (), msg.c_str ()); }
+
+/// Add PATH to the dependency output (-MD and friends).
+inline void depend_on_file (const std::string &path)
+{ detail::api2 ("depend_on_file").depend_on_file (path.c_str ()); }
+
 /// The body of a structured native function: checks that the compiler
 /// provides at least version REQUIRED of the table, runs F (token_sequence
 /// -> token_sequence) and stores its result, or reports the message of an
-/// exception as the failure.
-template <uint32_t Required = TIN_API_VERSION, class F>
+/// exception as the failure (a tin::token_error is first reported at its
+/// token).  Functions of a newer version check the version themselves.
+template <uint32_t Required = 1, class F>
 tin_result
 run (const tin_api *api, tin_seq args, tin_seq *result, F &&f)
 {
@@ -290,6 +510,12 @@ run (const tin_api *api, tin_seq args, tin_seq *result, F &&f)
       *result = out.handle ();
       detail::current = saved;
       return { true, nullptr };
+    }
+  catch (const token_error &e)
+    {
+      message = e.what ();
+      if (api->version >= 2)
+        api->error_at (e.where ().handle (), message.c_str ());
     }
   catch (const std::exception &e)
     {
@@ -357,6 +583,12 @@ public:
   result<K> try_into () const { return K::try_from (*this); }
   template <class K>
   K into () const { return try_into<K> ().unwrap (); }
+
+  /// Reflection equality (handles are unique per reflection in a call).
+  friend bool operator== (const handle &a, const handle &b)
+  { return a.r_ == b.r_; }
+  friend bool operator!= (const handle &a, const handle &b)
+  { return a.r_ != b.r_; }
 };
 
 namespace detail {
@@ -434,6 +666,7 @@ template <class Self> struct class_member;
 template <class Self> struct nonstatic_data;
 template <class Self> struct function_entity;
 template <class Self> struct namespace_entity;
+template <class Self> struct accessible;
 
 } // namespace ability
 
@@ -444,10 +677,12 @@ using class_type = kind<ability::displayable, ability::identifiable,
                         ability::class_record>;
 using data_member = kind<ability::displayable, ability::identifiable,
                          ability::parented, ability::typed_entity,
-                         ability::class_member, ability::nonstatic_data>;
+                         ability::class_member, ability::nonstatic_data,
+                         ability::accessible>;
 using member_function = kind<ability::displayable, ability::identifiable,
                              ability::parented, ability::typed_entity,
-                             ability::class_member, ability::function_entity>;
+                             ability::class_member, ability::function_entity,
+                             ability::accessible>;
 using namespace_ = kind<ability::displayable, ability::identifiable,
                         ability::parented, ability::namespace_entity>;
 
@@ -593,6 +828,16 @@ struct namespace_entity
         out.push_back (make<K> (m));
     return out;
   }
+};
+
+template <class Self>
+struct accessible
+{
+  static bool check (info) { return true; }
+  static constexpr std::nullptr_t requirement = nullptr;
+  bool is_public () const { return tin::is_public (TIN_SELF); }
+  bool is_protected () const { return tin::is_protected (TIN_SELF); }
+  bool is_private () const { return tin::is_private (TIN_SELF); }
 };
 
 #undef TIN_SELF
