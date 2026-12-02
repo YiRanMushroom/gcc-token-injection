@@ -5960,6 +5960,148 @@ cp_inject_into_namespace (tree ns, cp_token_cache *cache)
   input_location = saved_loc;
 }
 
+/* add_base: 0 if the TOKEN_SEQ SEQ is empty, 1 if it starts with ( or {,
+   as the initializer of a base must, 2 otherwise.  */
+
+int
+token_seq_init_kind (tree seq)
+{
+  vec<cp_token, va_gc> *v = TOKEN_SEQ_TOKENS (seq);
+  if (vec_safe_is_empty (v))
+    return 0;
+  return ((*v)[0].type == CPP_OPEN_PAREN || (*v)[0].type == CPP_OPEN_BRACE
+	  ? 1 : 2);
+}
+
+/* add_base: parse the initializer tokens SEQ of an added base, where the
+   mem-initializers of the constructor being defined are parsed, as the
+   part of a mem-initializer after the mem-initializer-id.  TYPE is the
+   class; if it is a specialization of a class template, the names of the
+   template parameters mean its arguments, as in tokens injected by a
+   consteval block of the template (M6).  Returns what
+   cp_parser_mem_initializer has as the TREE_VALUE, or error_mark_node.  */
+
+static void cp_bind_template_parms (tree, tree);
+
+static tree
+cp_parse_base_initializer (tree seq, tree type)
+{
+  location_t saved_loc = input_location;
+  cp_token_cache *cache
+    = cp_materialize_injection (seq, token_seq_location (seq), false);
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
+  cp_lexer_note_injection (lexer);
+  cp_parser *p = cp_parser_new (lexer);
+  p->in_function_body = true;
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+  cp_lexer_set_source_position_from_token (lexer->next_token);
+
+  /* The parameters and arguments as instantiate_class_template has
+     them.  */
+  tree parms = NULL_TREE, targs = NULL_TREE;
+  if (CLASSTYPE_TEMPLATE_INFO (type)
+      && CLASSTYPE_IMPLICIT_INSTANTIATION (type))
+    {
+      tree templ = most_general_template (CLASSTYPE_TI_TEMPLATE (type));
+      tree t = most_specialized_partial_spec (type, tf_none);
+      if (t && t != error_mark_node)
+	{
+	  parms = DECL_TEMPLATE_PARMS (TI_TEMPLATE (t));
+	  targs = TI_ARGS (t);
+	}
+      else if (templ && TREE_CODE (templ) == TEMPLATE_DECL)
+	{
+	  parms = DECL_TEMPLATE_PARMS (templ);
+	  targs = CLASSTYPE_TI_ARGS (type);
+	}
+    }
+  if (parms)
+    {
+      begin_scope (sk_block, NULL_TREE);
+      cp_bind_template_parms (parms, targs);
+    }
+
+  tree r;
+  in_base_initializer = 1;
+  if (cp_lexer_next_token_is (lexer, CPP_OPEN_BRACE))
+    {
+      r = cp_parser_braced_list (p);
+      CONSTRUCTOR_IS_DIRECT_INIT (r) = 1;
+      r = build_tree_list (NULL_TREE, r);
+    }
+  else
+    {
+      vec<tree, va_gc> *vec
+	= cp_parser_parenthesized_expression_list (p, non_attr,
+						   /*cast_p=*/false,
+						   /*allow_expansion_p=*/true,
+						   /*non_constant_p=*/NULL,
+						   /*close_paren_loc=*/NULL,
+						   /*wrap_locations_p=*/true);
+      if (vec == NULL)
+	r = error_mark_node;
+      else
+	{
+	  r = build_tree_list_vec (vec);
+	  release_tree_vector (vec);
+	  if (!r)
+	    r = void_type_node;
+	}
+    }
+  in_base_initializer = 0;
+  cp_parser_require_end_of_injection (p);
+  if (parms)
+    poplevel (0, 0, 0);
+
+  pop_unparsed_function_queues (p);
+  cp_lexer_forget_injection (lexer);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+  input_location = saved_loc;
+  return r;
+}
+
+/* add_base: MEM_INITS (in source order) are the mem-initializers of the
+   constructor being defined, current_function_decl, of TYPE; it is not a
+   delegating constructor.  Append the default initializer of each base
+   added to TYPE with one that MEM_INITS does not name, for a user-provided
+   constructor (implicit, defaulted and inherited ones are diagnosed at
+   completion, cp_check_added_base_inits).  */
+
+tree
+cp_add_base_mem_initializers (tree type, tree mem_inits)
+{
+  tree inits = cp_added_base_inits (type);
+  tree fn = current_function_decl;
+  if (!inits || !fn || !user_provided_p (fn))
+    return mem_inits;
+  for (tree e = inits; e; e = TREE_CHAIN (e))
+    {
+      tree basetype = TREE_PURPOSE (e);
+      bool named = false;
+      for (tree m = mem_inits; m && !named; m = TREE_CHAIN (m))
+	if (TREE_CODE (TREE_PURPOSE (m)) == TREE_BINFO
+	    && same_type_p (BINFO_TYPE (TREE_PURPOSE (m)), basetype))
+	  named = true;
+      if (named)
+	continue;
+      tree binfo = NULL_TREE, b;
+      for (unsigned i = 0; BINFO_BASE_ITERATE (TYPE_BINFO (type), i, b); ++i)
+	if (same_type_p (BINFO_TYPE (b), basetype))
+	  binfo = b;
+      if (!binfo)
+	continue;
+      tree init = cp_parse_base_initializer (TREE_VALUE (e), type);
+      if (init != error_mark_node)
+	mem_inits = chainon (mem_inits, build_tree_list (binfo, init));
+    }
+  return mem_inits;
+}
+
 /* X2: queue_injection (cls, seq) evaluated outside a decorator of the
    class CLS.  */
 
@@ -27838,6 +27980,11 @@ cp_parser_consteval_block (cp_parser *parser, bool member_p)
   /* Consume the 'consteval'.  */
   cp_lexer_consume_token (parser->lexer);
 
+  /* add_base: the block may add bases to each specialization.  */
+  if (member_p && processing_template_decl && current_class_type
+      && flag_token_injection)
+    cp_note_class_with_consteval_block (current_class_type);
+
   /* We know the next token is '{'.  Let cp_parser_lambda_body handle it.  */
   cp_expr lam = cp_parser_lambda_expression (parser,
 					     /*consteval_block_p=*/true);
@@ -41583,8 +41730,7 @@ static void
 cp_class_work_queue (cp_parser *parser, tree type, bool spec, tree *thens)
 {
   type = TYPE_MAIN_VARIANT (type);
-  bool derived = (decorated_on_derived && TYPE_BINFO (type)
-		  && !processing_template_decl);
+  hash_set<tree> seen;
   ++function_depth;
   vec_safe_push (decorator_roots, NULL_TREE);
   unsigned root = decorator_roots->length () - 1;
@@ -41605,10 +41751,13 @@ cp_class_work_queue (cp_parser *parser, tree type, bool spec, tree *thens)
 	    }
 	  decorator_class_complete->truncate (k);
 	}
-      if (round == 0 && derived)
+      /* A metafunction may add a base (add_base): collect in every
+	 round; SEEN keeps what has run.  */
+      if (decorated_on_derived && TYPE_BINFO (type)
+	  && !processing_template_decl)
 	{
 	  auto_vec<tree> hooks;
-	  hash_set<tree> seen, visited;
+	  hash_set<tree> visited;
 	  cp_on_derived_collect (TYPE_BINFO (type), &hooks, &seen, &visited);
 	  for (tree e : hooks)
 	    {

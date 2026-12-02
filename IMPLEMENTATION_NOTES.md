@@ -6596,3 +6596,193 @@ in KNOWN_ISSUES (open-entity section). `reserved-scopes.C` was removed.
 New: `open-entity-class.C`, `open-entity-added-decorated.C`,
 `open-entity-queue-order.C`, `open-entity-queue-limit.C`,
 `open-entity-frozen.C`, `open-entity-spec.C`, `open-entity-function.C`.
+
+## add_base: adding bases to an open class
+
+Branch `add-base` on `cf2879792a2`. A class is open between its `{` and
+its completion; today it can be changed from a consteval block in its body
+and from on_class_completing / on_derived metafunctions. `add_base`
+appends a direct base to it. Tests: `token-injection/add-base-*.C` (basic,
+access, virtual, polymorphic, init, init-neg, neg, template, on-derived,
+more).
+
+### API (`<meta>`, with `-ftoken-injection`)
+
+```cpp
+namespace std::meta {
+  enum class access_kind { public_, protected_, private_ };
+  struct base_options {
+    access_kind access = access_kind::public_;
+    bool is_virtual = false;
+  };
+  consteval info define_base(info type, base_options = {});
+  consteval info add_base(info cls, info base, token_sequence init = {});
+}
+```
+
+- `define_base` makes a base description (like `data_member_spec`): a
+  value, not attached to a class. `==` compares type, access and
+  virtualness; `display_string_of` gives `<base description of B>`. No
+  other query takes it (`type_of` throws "reflection does not have a
+  type").
+- `add_base(cls, base, init)`: `base` is a description or a class type
+  (public, non-virtual, also for a class-key `class`). It returns the
+  reflection of the new direct base relationship, the element `bases_of`
+  yields for it.
+- The names follow `<meta>`: the enumerators are spelled like
+  `class_key { class_, struct_, union_ }` (the keywords cannot be used);
+  `base_options` mirrors `data_member_options` (plain members with
+  defaults, designated initializers).
+- Builtins `__builtin_define_base (info, int access, bool virtual)` and
+  `__builtin_add_base (info cls, info base, info tokens)`
+  (`CP_BUILT_IN_DEFINE_BASE`, `CP_BUILT_IN_ADD_BASE`; `decl.cc`,
+  evaluation in `constexpr.cc`: `cxx_eval_define_base`,
+  `cxx_eval_add_base`). Errors are hard errors at the user's call
+  (`cx_user_call_location`), as for queue_injection and annotate.
+
+### Checks (`cxx_eval_add_base`)
+
+Where queue_injection is allowed (`ctx->global->consteval_block`: a
+consteval block, a decorator or a metafunction it attaches, a macro);
+never in a speculative evaluation. `cls` must be a class, not a union,
+being defined (`TYPE_BEING_DEFINED`, binfo made) and not complete:
+"cannot add a base to 'X': class is already complete" (also from a
+member function body, parsed after completion) / "... class is not being
+defined" (only declared). The base: a class type (typedefs and cv are
+stripped), not the class itself, complete (`complete_type_or_maybe_complain`
+instantiates a template specialization), not an anonymous struct, not
+final, not already a direct base ("duplicate base type 'B' invalid",
+whether written in the base-clause or added). The initializer is empty or
+starts with `(` or `{`.
+
+### How a base is appended (`cp_append_base`, `decl.cc`)
+
+`xref_basetypes` has built the binfo of the class from the base-clause
+before the member-specification. Rebuilding it with `xref_basetypes` on
+the longer list would replace every base binfo, and the binfos of the
+existing bases may already be referenced (`bases_of` results in constants,
+`BASELINK`s of lookups done in earlier member declarations). So the
+existing binfos are kept:
+
+- a new binfo for the class with one more slot (the embedded base vector
+  of a `TREE_BINFO` cannot grow): the header of the old one copied, the
+  old base binfos pushed, the accesses vector rebuilt with the new access
+  and the annotation slots of written bases moved by one (annotations of
+  base I are at N + I);
+- `BINFO_INHERITANCE_CHAIN` of direct and virtual bases that pointed to
+  the old binfo is redirected, `TYPE_BINFO` of every variant updated;
+- the new base is copied with `copy_binfo` after the last binfo of the
+  inheritance graph order chain, after reserving room in
+  `CLASSTYPE_VBASECLASSES`, so the chain and the virtual base order are
+  what `xref_basetypes` would have built for the full list;
+- the flags `xref_basetypes` sets from a base-clause: non-layout-POD,
+  non-aggregate (non-public, virtual, any virtual base, before C++17),
+  `TYPE_HAS_NEW_OPERATOR` and friends, diamond (also when a virtual base
+  of the new base was already there), repeated base;
+  `-Wmultiple-inheritance`, `-Wvirtual-inheritance`.
+
+Everything else is computed at completion from the binfo as for a written
+base: layout and empty bases, vtables and primary bases, overriding
+(`check_methods` runs then, so a member function declared before the
+addition, also with `override`, overrides a virtual function of the added
+base), `TYPE_POLYMORPHIC_P`, abstractness, the implicit special members,
+inherited constructors (`using B::B;` after the addition: `B` is found
+through the base), "direct base inaccessible due to ambiguity".
+
+Name lookup into the class walks the binfo, so later member declarations
+and everything parsed at completion (member function bodies, NSDMIs,
+default arguments, noexcept-specifiers) see the base. Members declared
+before the addition keep what their lookups found (`add-base-basic.C`:
+`type before;` is `::type`, `type after;` the base's).
+
+`bases_of` (`eval_bases_of`) accepts a class being defined with
+`-ftoken-injection`, as `members_of` does, and sees the bases so far.
+
+### Base initializers
+
+Mem-initializer lists of constructors are parsed with the function body
+(at completion for in-class definitions). `cp_note_added_base_init`
+records `(base type, tokens)` for the class (`added_base_inits`, keyed by
+the class). `emit_mem_initializers` (after the delegating-constructor
+return) calls `cp_add_base_mem_initializers` (`parser.cc`): for a
+**user-provided** constructor, each added base with an initializer that
+the list does not name (a `TREE_BINFO` purpose of that type) gets a
+mem-initializer `binfo, init`, where `init` is parsed from the tokens by
+`cp_parse_base_initializer` with a parser of its own, as
+`cp_parser_mem_initializer` parses what follows the mem-initializer-id
+(braced list or parenthesized expression list, `in_base_initializer` set,
+nothing may follow). The tokens are parsed once per constructor, in its
+scope (members, and parameters of that constructor). In a class template
+specialization the names of the template parameters are bound to the
+arguments (partial specializations included), as in tokens a consteval
+block injects (M6). `sort_mem_initializers` then orders by bases, so the
+construction order is that of the bases.
+
+Decision (implementation, brief: "pick the simplest sound behaviour"):
+only user-provided constructors use the initializer. An implicit or
+defaulted default constructor would default-initialize the base, and its
+properties (deleted, trivial, constexpr, noexcept) are computed from that
+by `synthesized_method_walk`; applying the initializer there would make
+them wrong (a trivial default constructor would not run it at all).
+Likewise constructors inherited from another base. So at completion
+(`cp_check_added_base_inits`, end of `finish_struct_1`): a class with an
+added base with an initializer and an implicit default constructor
+(`CLASSTYPE_LAZY_DEFAULT_CTOR` or an artificial one), a defaulted one, or
+a constructor inherited from a different base is an error ("implicit
+default constructor of 'S' does not use the initializer of the base 'B'
+added by 'add_base'", note "declare a user-provided default constructor,
+or a deleted one"). Deleted constructors are fine; copy and move
+constructors copy the base as usual; constructors inherited from the
+base itself initialize it themselves. Without an initializer nothing
+changes (the base is default-initialized where not named).
+
+### Decorators: on_derived
+
+`cp_decorated_class_closing` collects the on_derived metafunctions of the
+bases after the members' on_class_completing ones, so a base added in the
+body or by an on_class_completing metafunction runs its on_derived
+metafunctions like a written one. The collection is now repeated until
+nothing new is found, so a base added by an on_derived metafunction runs
+its own (each metafunction still once per class).
+
+### Class templates
+
+A member consteval block of a class template runs per specialization
+(M6), during `instantiate_class_template`, while the specialization is
+being defined: `add_base` changes only that specialization, and the base
+may depend on the arguments (`add_base(^^Box, ^^Extra)`,
+`if (is_polymorphic_type(^^T)) add_base(...)`). Members of the template
+are checked at its definition, where the base does not exist: they name
+its members as members of a dependent base, through `this->` or a
+qualified name. For that, a class template with a member consteval block
+counts as having a dependent base (`cp_note_class_with_consteval_block`
+in `cp_parser_consteval_block`, `any_dependent_bases_p`), so `this->e`
+waits for the instantiation instead of "has no member named 'e'". Members
+the block injects are parsed per specialization and see the base
+unqualified.
+
+### Base descriptions in the compiler
+
+`REFLECT_BASE_SPEC` (`cp-tree.h`), handle a `TREE_VEC` of three:
+`BASE_SPEC_TYPE` (main variant), `BASE_SPEC_ACCESS` (`access_*_node`),
+`BASE_SPEC_VIRTUAL` (boolean node). Added next to `REFLECT_DECL_SPEC`
+where that one is special: `compare_reflections`, `display_string_of`,
+`%E`, mangling (`sorry`), visibility (TU-local), the template argument
+hash (the type), `tsubst_expr` (unchanged), `value_dependent_expression_p`
+(never).
+
+### Decisions taken where the brief was silent
+
+| Point | Choice |
+|---|---|
+| Shape of `base_options` | `access_kind access = access_kind::public_; bool is_virtual = false;`, a new `enum class access_kind { public_, protected_, private_ }` |
+| Errors | hard errors at the call, not `meta::exception` (as queue_injection) |
+| Return of `add_base` | the `REFLECT_BASE` of the new direct base (equal to `bases_of(cls)[n]`) |
+| Old binfo | replaced, existing base binfos kept (see above) |
+| Initializer | user-provided constructors only; implicit/defaulted default constructor or constructors inherited from another base: error at completion |
+| Template parameters in the initializer | bound by name in specializations, as in M6 injections |
+| on_derived of bases added by on_derived | run (collection repeated) |
+| Class templates | a member consteval block makes the template behave as if it had a dependent base |
+| Queries on a description | only `==` and `display_string_of` |
+
+KNOWN_ISSUES 323-330.

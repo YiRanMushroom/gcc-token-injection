@@ -8218,6 +8218,10 @@ finish_struct_1 (tree t)
 	  TYPE_TRANSPARENT_AGGR (t) = 0;
 	}
     }
+
+  /* add_base: bases added with an initializer.  */
+  if (flag_token_injection)
+    cp_check_added_base_inits (t);
 }
 
 /* When T was built up, the member declarations were added in reverse

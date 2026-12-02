@@ -1597,6 +1597,10 @@ emit_mem_initializers (tree mem_inits)
       && ! DECL_INHERITED_CTOR (current_function_decl))
     flags |= LOOKUP_DEFAULTED;
 
+  /* add_base: the default initializers of added bases.  */
+  if (flag_token_injection)
+    mem_inits = cp_add_base_mem_initializers (current_class_type, mem_inits);
+
   /* Sort the mem-initializers into the order in which the
      initializations should be performed.  */
   mem_inits = sort_mem_initializers (current_class_type, mem_inits);

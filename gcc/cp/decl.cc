@@ -5993,6 +5993,30 @@ cxx_init_decl_processing (void)
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
 
+      /* add_base: consteval info __builtin_define_base (info type,
+	 int access, bool virt);
+	 consteval info __builtin_add_base (info cls, info base, info init);  */
+      fn = add_builtin_function ("__builtin_define_base",
+				 build_function_type_list (meta_info_type_node,
+							   meta_info_type_node,
+							   integer_type_node,
+							   boolean_type_node,
+							   NULL_TREE),
+				 CP_BUILT_IN_DEFINE_BASE,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      fn = add_builtin_function ("__builtin_add_base",
+				 build_function_type_list (meta_info_type_node,
+							   meta_info_type_node,
+							   meta_info_type_node,
+							   meta_info_type_node,
+							   NULL_TREE),
+				 CP_BUILT_IN_ADD_BASE,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+
       /* M4, M5: consteval void __builtin_immediate_injection (info seq);
 	 consteval info __builtin_macro_expansion_context ();
 	 consteval const char *__builtin_token_source_text (info seq);  */
@@ -19275,6 +19299,228 @@ xref_basetypes (tree ref, tree base_list)
 }
 
 
+/* add_base (std::meta::add_base, see "add_base" in IMPLEMENTATION_NOTES.md):
+   append the direct base BASETYPE, with ACCESS (an access_*_node) and
+   virtual if VIA_VIRTUAL, after the direct bases of the class REF, which
+   is being defined (xref_basetypes has made its binfo).  The caller has
+   checked the base as a base-specifier would be (a complete class type,
+   not final, not REF, not already a direct base).  The binfos of the
+   existing bases are kept; the binfo of REF is replaced by one with room
+   for the new base, and the new base is copied after the existing ones,
+   as xref_basetypes would have done for the longer base list (inheritance
+   graph order, order of CLASSTYPE_VBASECLASSES).  Returns the binfo of the
+   new direct base.  */
+
+tree
+cp_append_base (tree ref, tree basetype, tree access, bool via_virtual)
+{
+  tree old_binfo = TYPE_BINFO (ref);
+  gcc_assert (old_binfo && TYPE_MAIN_VARIANT (ref) == ref);
+  unsigned n = BINFO_N_BASE_BINFOS (old_binfo);
+  unsigned nacc = vec_safe_length (BINFO_BASE_ACCESSES (old_binfo));
+  /* The annotations of base I are at N + I, for the first NANN bases.  */
+  unsigned nann = nacc > n ? nacc - n : 0;
+
+  tree binfo = make_tree_binfo (n + 1);
+  memcpy ((void *) binfo, (void *) old_binfo,
+	  offsetof (struct tree_binfo, base_binfos));
+  tree b;
+  for (unsigned i = 0; BINFO_BASE_ITERATE (old_binfo, i, b); ++i)
+    BINFO_BASE_APPEND (binfo, b);
+  vec<tree, va_gc> *acc = NULL;
+  vec_alloc (acc, n + 1 + nann);
+  for (unsigned i = 0; i < n; ++i)
+    acc->quick_push (BINFO_BASE_ACCESS (old_binfo, i));
+  acc->quick_push (access);
+  for (unsigned i = 0; i < nann; ++i)
+    acc->quick_push ((*BINFO_BASE_ACCESSES (old_binfo))[n + i]);
+  BINFO_BASE_ACCESSES (binfo) = acc;
+
+  /* Direct bases and virtual bases point back to the binfo of REF.  */
+  tree igo_prev = binfo;
+  for (tree c = TREE_CHAIN (binfo); c; c = TREE_CHAIN (c))
+    {
+      if (BINFO_INHERITANCE_CHAIN (c) == old_binfo)
+	BINFO_INHERITANCE_CHAIN (c) = binfo;
+      igo_prev = c;
+    }
+  for (tree v = TYPE_MAIN_VARIANT (ref); v; v = TYPE_NEXT_VARIANT (v))
+    TYPE_BINFO (v) = binfo;
+
+  unsigned had_vbases = vec_safe_length (CLASSTYPE_VBASECLASSES (ref));
+  unsigned new_vbases = ((via_virtual ? 1 : 0)
+			 + vec_safe_length (CLASSTYPE_VBASECLASSES (basetype)));
+  if (new_vbases)
+    vec_safe_reserve (CLASSTYPE_VBASECLASSES (ref), new_vbases);
+
+  tree base_binfo = copy_binfo (TYPE_BINFO (basetype), basetype, ref,
+				&igo_prev, via_virtual);
+  if (!BINFO_INHERITANCE_CHAIN (base_binfo))
+    BINFO_INHERITANCE_CHAIN (base_binfo) = binfo;
+  BINFO_BASE_APPEND (binfo, base_binfo);
+
+  /* What xref_basetypes sets from the base-clause.  */
+  CLASSTYPE_NON_LAYOUT_POD_P (ref) = true;
+  if (cxx_dialect < cxx17 || access != access_public_node || via_virtual
+      || CLASSTYPE_VBASECLASSES (ref))
+    CLASSTYPE_NON_AGGREGATE (ref) = true;
+  TYPE_HAS_NEW_OPERATOR (ref) |= TYPE_HAS_NEW_OPERATOR (basetype);
+  TYPE_HAS_ARRAY_NEW_OPERATOR (ref) |= TYPE_HAS_ARRAY_NEW_OPERATOR (basetype);
+  TYPE_GETS_DELETE (ref) |= TYPE_GETS_DELETE (basetype);
+  TYPE_HAS_CONVERSION (ref) |= TYPE_HAS_CONVERSION (basetype);
+  CLASSTYPE_DIAMOND_SHAPED_P (ref) |= CLASSTYPE_DIAMOND_SHAPED_P (basetype);
+  CLASSTYPE_REPEATED_BASE_P (ref) |= CLASSTYPE_REPEATED_BASE_P (basetype);
+  if (vec_safe_length (CLASSTYPE_VBASECLASSES (ref))
+      < had_vbases + new_vbases)
+    /* A virtual base of the new base was already there.  */
+    CLASSTYPE_DIAMOND_SHAPED_P (ref) = 1;
+  if (!CLASSTYPE_REPEATED_BASE_P (ref))
+    {
+      for (b = binfo; b; b = TREE_CHAIN (b))
+	{
+	  if (TYPE_MARKED_P (BINFO_TYPE (b)))
+	    {
+	      CLASSTYPE_REPEATED_BASE_P (ref) = 1;
+	      break;
+	    }
+	  TYPE_MARKED_P (BINFO_TYPE (b)) = 1;
+	}
+      for (b = binfo; b; b = TREE_CHAIN (b))
+	if (TYPE_MARKED_P (BINFO_TYPE (b)))
+	  TYPE_MARKED_P (BINFO_TYPE (b)) = 0;
+	else
+	  break;
+    }
+
+  if (n + 1 > 1)
+    warning (OPT_Wmultiple_inheritance,
+	     "%qT defined with multiple direct bases", ref);
+  if (via_virtual)
+    warning (OPT_Wvirtual_inheritance,
+	     "%qT defined with direct virtual base", ref);
+  return base_binfo;
+}
+
+/* add_base: the default initializers of the bases added with an
+   initializer, keyed by the class: a TREE_LIST, purpose the base type,
+   value the TOKEN_SEQ (it starts with ( or {), in the order of addition.  */
+static GTY(()) hash_map<tree, tree> *added_base_inits;
+
+/* Remember the initializer tokens SEQ of the base BASETYPE that add_base
+   has added to REF.  */
+
+void
+cp_note_added_base_init (tree ref, tree basetype, tree seq)
+{
+  if (!added_base_inits)
+    added_base_inits = hash_map<tree, tree>::create_ggc (8);
+  bool existed;
+  tree &l = added_base_inits->get_or_insert (TYPE_MAIN_VARIANT (ref),
+					      &existed);
+  tree e = build_tree_list (basetype, seq);
+  l = existed ? chainon (l, e) : e;
+}
+
+/* The default initializers of the bases added to REF (see above), or
+   NULL_TREE.  */
+
+tree
+cp_added_base_inits (tree ref)
+{
+  if (!added_base_inits || !CLASS_TYPE_P (ref))
+    return NULL_TREE;
+  tree *l = added_base_inits->get (TYPE_MAIN_VARIANT (ref));
+  return l ? *l : NULL_TREE;
+}
+
+/* add_base: class templates (and classes nested in templates) with a
+   member consteval block, which may add bases to each specialization: for
+   name lookup they are treated as having a dependent base.  */
+static GTY(()) hash_set<tree> *consteval_block_classes;
+
+void
+cp_note_class_with_consteval_block (tree type)
+{
+  if (!consteval_block_classes)
+    consteval_block_classes = hash_set<tree>::create_ggc (8);
+  consteval_block_classes->add (TYPE_MAIN_VARIANT (type));
+}
+
+bool
+cp_class_with_consteval_block_p (tree type)
+{
+  return (consteval_block_classes
+	  && consteval_block_classes->contains (TYPE_MAIN_VARIANT (type)));
+}
+
+/* REF has just been completed.  Only user-provided constructors use the
+   initializer of a base added with one: an implicit or defaulted default
+   constructor, or a constructor inherited from another base, would
+   default-initialize the base instead, and the properties of such a
+   constructor (deleted, trivial, constexpr, noexcept) were computed from
+   that default-initialization.  So REF must not have them (deleted ones
+   are fine).  */
+
+void
+cp_check_added_base_inits (tree ref)
+{
+  tree inits = cp_added_base_inits (ref);
+  if (!inits)
+    return;
+  bool lazy = CLASSTYPE_LAZY_DEFAULT_CTOR (ref);
+  tree first = TREE_PURPOSE (inits);
+  for (tree fn : ovl_range (CLASSTYPE_CONSTRUCTORS (ref)))
+    {
+      fn = STRIP_TEMPLATE (fn);
+      if (TREE_CODE (fn) != FUNCTION_DECL || DECL_DELETED_FN (fn))
+	continue;
+      if (DECL_INHERITED_CTOR (fn))
+	{
+	  tree from = DECL_INHERITED_CTOR_BASE (fn);
+	  for (tree e = inits; e; e = TREE_CHAIN (e))
+	    if (!same_type_p (TREE_PURPOSE (e), from))
+	      {
+		auto_diagnostic_group d;
+		error_at (DECL_SOURCE_LOCATION (fn),
+			  "constructor of %qT inherited from %qT does not "
+			  "use the initializer of the base %qT added by "
+			  "%<add_base%>", ref, from, TREE_PURPOSE (e));
+		inform (DECL_SOURCE_LOCATION (TYPE_NAME (ref)),
+			"only user-provided constructors use it");
+		return;
+	      }
+	}
+      else if (!lazy && default_ctor_p (fn) && !user_provided_p (fn))
+	{
+	  auto_diagnostic_group d;
+	  if (DECL_ARTIFICIAL (fn))
+	    lazy = true;
+	  else
+	    {
+	      error_at (DECL_SOURCE_LOCATION (fn),
+			"defaulted default constructor of %qT does not use "
+			"the initializer of the base %qT added by "
+			"%<add_base%>", ref, first);
+	      inform (DECL_SOURCE_LOCATION (TYPE_NAME (ref)),
+		      "declare a user-provided default constructor, or a "
+		      "deleted one");
+	      return;
+	    }
+	}
+    }
+  if (lazy)
+    {
+      auto_diagnostic_group d;
+      error_at (DECL_SOURCE_LOCATION (TYPE_NAME (ref)),
+		"implicit default constructor of %qT does not use the "
+		"initializer of the base %qT added by %<add_base%>",
+		ref, first);
+      inform (DECL_SOURCE_LOCATION (TYPE_NAME (ref)),
+	      "declare a user-provided default constructor, or a deleted "
+	      "one");
+    }
+}
+
 /* Copies the enum-related properties from type SRC to type DST.
    Used with the underlying type of an enum and the enum itself.  */
 static void

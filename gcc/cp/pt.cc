@@ -2224,6 +2224,9 @@ iterative_hash_template_arg (tree arg, hashval_t val)
 	return token_seq_hash (REFLECT_EXPR_HANDLE (arg), val);
       if (REFLECT_EXPR_KIND (arg) == REFLECT_DECL_SPEC)
 	return val;
+      if (REFLECT_EXPR_KIND (arg) == REFLECT_BASE_SPEC)
+	return iterative_hash_template_arg
+		 (BASE_SPEC_TYPE (REFLECT_EXPR_HANDLE (arg)), val);
       if (REFLECT_EXPR_KIND (arg) == REFLECT_BASE)
 	{
 	  tree binfo = REFLECT_EXPR_HANDLE (arg);
@@ -24364,8 +24367,10 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
       {
 	tree h = REFLECT_EXPR_HANDLE (t);
 	reflect_kind kind = REFLECT_EXPR_KIND (t);
-	if (kind == REFLECT_TOKENS || kind == REFLECT_DECL_SPEC)
-	  /* Tokens are not parsed, so there is nothing to substitute.  */
+	if (kind == REFLECT_TOKENS || kind == REFLECT_DECL_SPEC
+	    || kind == REFLECT_BASE_SPEC)
+	  /* Tokens are not parsed, so there is nothing to substitute.  A
+	     base description is made by evaluation, never dependent.  */
 	  RETURN (t);
 	if (TYPE_P (h) || TREE_CODE (h) == NAMESPACE_DECL)
 	  h = tsubst (h, args, complain, in_decl);
@@ -31108,6 +31113,7 @@ value_dependent_expression_p (tree expression)
 	 a value-dependent or type-dependent id-expression.  */
       if (REFLECT_EXPR_KIND (expression) == REFLECT_BASE
 	  || REFLECT_EXPR_KIND (expression) == REFLECT_DECL_SPEC
+	  || REFLECT_EXPR_KIND (expression) == REFLECT_BASE_SPEC
 	  || REFLECT_EXPR_KIND (expression) == REFLECT_TOKENS)
 	/* Direct base relationship isn't value-dependent and calling
 	   uses_template_parms on TREE_BINFO leads to ICEs.  Tokens are
