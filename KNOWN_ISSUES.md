@@ -1636,3 +1636,7 @@ the arguments of an expression macro call that waits (223).
      define_outside per specialization is always an error.
 265. **define_outside of a member is parsed while the class is
      incomplete** (right after the member, in the enclosing namespace).
+266. **Annotations survive replacement only at namespace and class scope**
+     (not at block scope, for decorated class templates' specializations or
+     transformed function templates); `std::meta::annotate` is not on this
+     branch.

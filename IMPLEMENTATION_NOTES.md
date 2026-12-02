@@ -4701,3 +4701,19 @@ after the head, or attached with `on_instantiation`).
   `neg-decorator-result.C`.
 
 KNOWN_ISSUES 263-265.
+
+### 7. Annotations survive replacement
+
+User decision. `cp_metaclass_chain` collects the annotations of every
+prototype it parses (`cp_collect_annotations`: the first, and each one
+parsed again after a `now` edit), without duplicates (equal type and
+`cp_tree_equal` values), into `decorator_annotations` (saved around
+nested declarations). After the final declaration,
+`cp_transfer_annotations` adds them to the final entity (decl attributes,
+or the type's for a class, the pattern's for a template) when it has the
+same name and kind as the prototype, skipping equal annotations it already
+has (written again by the result's tokens); otherwise "annotations of 'x'
+are lost: the decorator's result does not declare 'x'" (warning).
+`std::meta::annotate` does not exist on this branch; annotations it would
+add to a prototype are collected the same way. Only at namespace and class
+scope (the chain of section 5). Test `decorators/annotations-survive.C`.

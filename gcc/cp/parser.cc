@@ -39184,6 +39184,102 @@ cp_parser_metaclass_stage (cp_parser *parser, bool member_p, tree seq,
    TREE_LIST, reversed), and the location of the decorators.  */
 static GTY(()) tree decorator_thens;
 
+/* Annotations survive replacement (user decision): the annotations of the
+   prototypes of the declaration being parsed (a TREE_LIST of annotation
+   attributes), moved to the final entity.  */
+static GTY(()) tree decorator_annotations;
+
+/* The attribute list that holds the annotations of the entity X.  */
+
+static tree *
+cp_annotation_holder (tree x)
+{
+  if (TREE_CODE (x) == TEMPLATE_DECL)
+    x = DECL_TEMPLATE_RESULT (x);
+  if (TREE_CODE (x) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (x))
+    x = TREE_TYPE (x);
+  if (TYPE_P (x))
+    return &TYPE_ATTRIBUTES (TYPE_MAIN_VARIANT (x));
+  if (DECL_P (x))
+    return &DECL_ATTRIBUTES (x);
+  return NULL;
+}
+
+/* Whether the annotation attributes A and B have equal values.  */
+
+static bool
+cp_annotations_equal_p (tree a, tree b)
+{
+  tree va = TREE_VALUE (TREE_VALUE (a)), vb = TREE_VALUE (TREE_VALUE (b));
+  return (same_type_p (TREE_TYPE (va), TREE_TYPE (vb))
+	  && cp_tree_equal (va, vb));
+}
+
+/* Add the annotations of PROTO to DECORATOR_ANNOTATIONS.  */
+
+static void
+cp_collect_annotations (tree proto)
+{
+  tree *h = proto ? cp_annotation_holder (proto) : NULL;
+  if (!h)
+    return;
+  for (tree a = *h; (a = lookup_annotation (a)); a = TREE_CHAIN (a))
+    {
+      bool dup = false;
+      for (tree b = decorator_annotations; b && !dup; b = TREE_CHAIN (b))
+	dup = cp_annotations_equal_p (a, TREE_VALUE (b));
+      if (!dup)
+	decorator_annotations = chainon (decorator_annotations,
+					 build_tree_list (NULL_TREE, a));
+    }
+}
+
+/* Move ANNOTS (cp_collect_annotations) to ENTITY, the final entity of a
+   declaration whose first prototype was PROTO: the entity declared with
+   the same name and of the same kind; equal annotations are not added
+   twice.  */
+
+static void
+cp_transfer_annotations (tree annots, tree proto, tree entity,
+			 location_t loc)
+{
+  if (!annots)
+    return;
+  tree pname = DECL_NAME (TYPE_P (proto) ? TYPE_NAME (proto) : proto);
+  auto kind = [] (tree x)
+    {
+      if (TREE_CODE (x) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (x))
+	x = TREE_TYPE (x);
+      return TYPE_P (x) ? (int) RECORD_TYPE : (int) TREE_CODE (x);
+    };
+  tree ename = (entity
+		? DECL_NAME (TYPE_P (entity) ? TYPE_NAME (entity) : entity)
+		: NULL_TREE);
+  if (!entity || ename != pname || kind (entity) != kind (proto))
+    {
+      warning_at (loc, 0, "annotations of %qE are lost: the decorator%'s "
+		  "result does not declare %qE", pname, pname);
+      return;
+    }
+  tree *h = cp_annotation_holder (entity);
+  if (!h)
+    return;
+  for (tree t = annots; t; t = TREE_CHAIN (t))
+    {
+      tree a = TREE_VALUE (t);
+      bool dup = false;
+      for (tree b = *h; !dup && (b = lookup_annotation (b));
+	   b = TREE_CHAIN (b))
+	dup = cp_annotations_equal_p (a, b);
+      if (!dup)
+	{
+	  tree na = copy_node (a);
+	  TREE_CHAIN (na) = *h;
+	  *h = na;
+	}
+    }
+}
+
 /* TOKENS with MEMBERS added before the closing brace of the class body,
    or null if TOKENS is not a class definition.  */
 
@@ -39252,13 +39348,17 @@ cp_metaclass_chain (cp_parser *parser, bool member_p, tree proto,
 		"or of a class template");
       return false;
     };
+  cp_collect_annotations (proto);
   auto reparse = [&] ()
     {
       if (!stale)
 	return true;
+      cp_collect_annotations (proto);
       int errs = errorcount;
       proto = cp_parser_metaclass_stage (parser, member_p, tokens, name, loc);
       stale = false;
+      if (proto)
+	cp_collect_annotations (proto);
       return proto && errorcount == errs;
     };
   ++function_depth;
@@ -40435,6 +40535,8 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
 
   tree saved_thens = decorator_thens;
   decorator_thens = NULL_TREE;
+  tree saved_annots = decorator_annotations;
+  decorator_annotations = NULL_TREE;
   tree seq = (where == 2 && head
 	      ? cp_metaclass_run (parser, proto, exprs, head, NULL_TREE, loc)
 	      : where == 2
@@ -40443,6 +40545,9 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
   tree thens = nreverse (decorator_thens);
   decorator_thens = saved_thens;
   vec_safe_push (decorator_roots, thens);
+  tree annots = decorator_annotations;
+  decorator_annotations = saved_annots;
+  vec_safe_push (decorator_roots, annots);
   /* After an error the declaration stays as written.  */
   if (!seq)
     {
@@ -40452,9 +40557,10 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
   vec_safe_push (decorator_roots, seq);
   tree mark = cp_decorated_mark (where);
   cp_parser_metaclass_final (parser, where, seq, loc);
-  if (voids || thens)
+  if (voids || thens || annots)
     {
       tree entity = cp_decorated_new_entity (where, mark);
+      cp_transfer_annotations (annots, proto, entity, loc);
       if (entity && thens)
 	cp_metaclass_run_thens (parser, where, thens, entity, loc);
       if (entity && voids)
