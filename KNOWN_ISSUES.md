@@ -1543,3 +1543,51 @@ the arguments of an expression macro call that waits (223).
      friend step is off.
 244. **`cp_parser_macro_call_expr_macro_p`** (parser.cc) has no caller
      (older than this mode).
+
+## Structured native interface (2026-12-02)
+
+168 (entity and value tokens lose their identity) holds for the text
+interface only; the structured interface carries bound elements both ways.
+
+245. **No dg test of a structured call.** It needs a shared library; the
+     positive path, invalid handles and the version check are CTests of
+     `contrib/token-injection/example`. dg covers selection and signature
+     errors only.
+246. **Not compiled or run on Windows** in this round. No `_WIN32` code
+     was added (the call goes through the function pointer type, as for
+     the text interface), and `parser.cc` includes the C header from
+     `contrib/` by a relative path: a source tree without `contrib/` does
+     not build.
+247. **Handles are never reused within a call.** Every `seq_at`,
+     `token_entity`, `type_of`, member listed, ... makes a new entry; a
+     loop that queries the same thing a million times grows the table by a
+     million entries until the call returns. Two handles of the same
+     reflection are not equal as integers, and there is no function that
+     compares reflections or tokens.
+248. **Small API.** No access context (members are listed unchecked), no
+     bases, enumerators, parameters, template arguments, annotations,
+     source locations, `split_commas` or token equality; no way to make a
+     reflection from a name (`^^name` must be passed in as an entity
+     token). Strings are returned as the compiler spells them (no
+     u8 variants).
+249. **Failures with std::meta meaning are not errors.** A failed query
+     returns 0 / NULL and sets `last_error`; native code that ignores it
+     and passes the 0 on gets the invalid-handle error at the call
+     ("type_of: …" is then lost unless the code reports it). The C++ layer
+     throws on every failure.
+250. **`token_value_text`** spells integer and floating constants only
+     (as `expr_as_string` prints them); a value token of class type and
+     parse-cache elements give NULL. Value tokens and parse-cache elements
+     can only be passed through (`seq_append_token`), not rebuilt.
+251. **The signature check is by name**: a class `tin_result` or `tin_api`
+     of the global namespace, as for `std::meta::native_result`; a
+     user-defined class with that name and another layout is accepted.
+252. **An exception leaving a native function** that uses the C table
+     directly still kills the compiler (163); `tin::run` catches them.
+253. **Typed layer**: the ability set of a kind is not canonicalized (the
+     order of the abilities makes the type), kinds have no `==`, five
+     kinds only; `get_parent` of a type without parent fails with a
+     message, not a narrower kind.
+254. **`display_string_of` of a sequence with entity tokens** prints them
+     as `^^float`, which is not how they parse when injected (they are the
+     entity, not a reflect-expression).

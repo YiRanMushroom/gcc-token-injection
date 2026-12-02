@@ -4313,3 +4313,219 @@ the default, 1 = lexical).  Default mode unchanged.  Tests:
 - A macro declared after the template is not found (ordinary lookup at
   the definition): "macro %qE has not been declared" at the definition.
 - The option does not imply `-fproc-macro`; without it nothing changes.
+
+## Structured native interface
+
+User design of 2026-12-02 (paper, "A structured interface"). Branch
+`native-structured`, cut from the mainline `eb3eedac585`. The text
+interface of X4 (`std::meta::native_result fn(const char*)`) is unchanged
+and keeps working; this adds a second interface through which bound
+elements cross the boundary in both directions and native code can ask
+reflection questions.
+
+    // token_injection_native.h, plain C
+    extern "C" tin_result make_accessors (const tin_api *api, tin_seq args,
+                                          tin_seq *result);
+    struct Shape { geo::Inner in; float w;
+      consteval { std::meta::queue_injection (
+        std::meta::native_call (^^make_accessors, ^^{ \(^^Shape) })); } };
+
+### What exists
+
+- `contrib/token-injection/include/token_injection_native.h` (C99 and C++,
+  only `<stdint.h>`): handle types `tin_handle` = `uint32_t`, `tin_seq`,
+  `tin_token`, `tin_info` (typedefs of it; 0 is never valid); `tin_result
+  { bool ok; const char *text; }` (layout of `std::meta::native_result`);
+  `TIN_TOKEN_*` (the values of `std::meta::token_kind`); `tin_api`, a table
+  of C function pointers whose first members are `uint32_t version`
+  (`TIN_API_VERSION`, 1) and `uint32_t size` (`sizeof (tin_api)` of the
+  compiler); new members are only appended. Functions, version 1:
+  - token level: `seq_size`, `seq_at` (a new token handle), `token_kind`,
+    `token_spelling` (NULL for a bound element), `token_entity` (the
+    reflection behind an entity token, 0 otherwise), `token_value_text`
+    (integer and floating constants of value tokens, `expr_as_string`);
+  - reflections, with the names and semantics of `std::meta`:
+    `identifier_of`, `display_string_of`, `has_identifier`, `is_type`,
+    `is_class_type`, `is_namespace`, `is_function`, `is_variable`,
+    `is_nonstatic_data_member`, `is_class_member`, `type_of`, `parent_of`,
+    `dealias`, `members_of`, `nonstatic_data_members_of` (access unchecked;
+    they return the count and fill `min(count, cap)` entries of a caller
+    array, `UINT32_MAX` after a failure);
+  - building: `seq_new`, `seq_append_text` (lexed like `tokenize`, no
+    preprocessing), `seq_append_entity` (an entity token for a reflection
+    handle), `seq_append_seq`, `seq_append_token` (tokens as they are,
+    bound elements stay bound elements);
+  - `last_error`: the message of the last failed call.
+- The native function returns `{ true, NULL }` after storing the handle of
+  its result in `*result` (0: the empty sequence), or `{ false, message }`
+  (thrown as `std::meta::exception`, as for the text interface).
+- `contrib/token-injection/include/token_injection_native.hpp` (C++17, on
+  the C header only): see "C++ layer" below.
+- Example: `contrib/token-injection/example/structured.cpp` with
+  `make_accessors` (the C table directly) and `describe_fields` (the typed
+  C++ layer), two error-path functions, `main.cpp` uses both, `errors.cpp`
+  and three new CTests.
+
+### Selection of the interface (decision)
+
+By the declared signature of `fn`, which the compiler sees. No second
+`native_call` function: `native_signature (fn)` in `parser.cc` gives 1 for
+`R fn(const char*)` and 2 for `R fn(const tin_api*, U, U*)` where `R` is
+`std::meta::native_result` or a class `tin_result` of the global namespace
+(either for either interface), `tin_api` a class of the global namespace,
+`U` a 32-bit unsigned integer type and the first pointer to const.
+Anything else is the error "does not have the signature
+'std::meta::native_result(const char*)' or 'tin_result(const tin_api*,
+tin_seq, tin_seq*)'". The check is by name, like the existing one for
+`native_result`; the user's translation unit includes the same C header as
+the library (the example's `macros.h` does).
+
+- `<meta>`: `native_call` calls `source_text_of(__args)` only if
+  `__builtin_token_query(7, __fn)` (new: "is a structured native
+  function") is 0. For the structured interface the argument may be any
+  sequence: interpolations, concatenations, `tokenize` results.
+- The builtin (`__builtin_token_seq (10, …)`) decides again from the
+  declaration; for the text interface it still refuses a sequence that is
+  not one piece of source text.
+
+### How a call works (`native_call` in `parser.cc`)
+
+- Lookup, loading and the signature/symbol errors are shared with the text
+  interface (`native_function_of`, `native_signature`, then the loop over
+  the libraries).
+- `native_session`: `entries` (handle H is `entries[H-1]`: kind `'s'`
+  with a `vec<cp_token, va_gc>*`, `'t'` with a copy of the `cp_token`,
+  `'i'` with a `REFLECT_EXPR`), `strings` (every string handed out,
+  `xstrdup`ed, freed after the call), `last_error`, and `invalid` (the
+  first invalid handle). `native_cur` points to the running session (saved
+  and restored, although a native function cannot start another call).
+- The arguments are a copy of the argument vector (handle 1), so appending
+  to it does not change the caller's sequence. A token handle is a copy of
+  the token, so it stays valid when its sequence grows.
+- The table is one `static const tin_api` of `static` functions in
+  `parser.cc`; the header is included from `contrib/` by a relative path
+  (`#include "../../contrib/token-injection/include/token_injection_native.h"`),
+  so the compiler and libraries use one definition.
+- Invalid handles: `native_get` checks range and kind, records "seq_at:
+  12345 is not a valid token sequence handle" and returns NULL, the API
+  function returns 0/NULL; after the native function returns, the compiler
+  reports "'native_call': 'fn' used an invalid handle: …" at the call and
+  the call is not a constant. A result handle that is not a sequence is
+  the error "returned N, which is not a valid token sequence handle".
+- Reflection queries: `native_reflect_query (loc, ctx, op, r, &err)` in
+  `reflect.cc` (declared in `cp-tree.h`). It calls the `eval_*` functions
+  of the metafunctions but never throws: the precondition that would throw
+  (`has_identifier`, `has_type`, `has_parent`, complete class) is checked
+  first and the std::meta message is returned in `err`, which the API
+  stores as `last_error` ("type_of: reflection does not have a type"). A
+  `std::meta::exception` object made during the evaluation would have to
+  be thrown somewhere; none is made. `members_of` uses
+  `access_context::unchecked()` (a constructor of two null reflections),
+  `ctx` is the evaluation that runs `native_call` (for `class_members_of`).
+  Function-body and class-definition reflections (X1) are nothing to these
+  queries, as for the metafunctions. `identifier_of_name` and
+  `display_string_text` were split out of `eval_identifier_of` and
+  `eval_display_string_of` for this.
+- Result: the tokens of the result entry become the result sequence as
+  they are. Entity tokens made by `seq_append_entity` are
+  `CPP_PREPARSED_EXPR` holding the `REFLECT_EXPR` at the location of the
+  call, i.e. what `\(r)` makes; injecting them gets the M3 meaning (a type
+  becomes a `CPP_DECLTYPE` token, a member `[: r :]`, …). Entity tokens of
+  the argument passed through `seq_append_token`/`seq_append_seq` are the
+  original tokens.
+- One evaluation is one call, speculative evaluations do not call
+  (unchanged, `cxx_constexpr_begin_native_call`).
+
+### Bug fixed on the way: member order of a class being defined
+
+`class_members_of` returned the members of a class that is still being
+defined (P4380R1 2.4, `TYPE_BEING_DEFINED`) in reverse order of
+declaration: `finish_member_declaration` prepends every member but the
+`TYPE_DECL`s, and `unreverse_member_declarations` fixes the order only
+when the class is complete. The example's `describe_fields`, called in a
+consteval block of the class, listed `weight` before `id`. Now the leading
+non-`TYPE_DECL` part of `TYPE_FIELDS` is reversed when the class is being
+defined; this applies to `std::meta::members_of` and
+`nonstatic_data_members_of` too.
+
+### Bug fixed on the way: long lines in lexed text
+
+`lex_text_into_tokens` (used by `tokenize`, the text interface's result
+and `seq_append_text`) crashed with "internal compiler error: in
+linemap_add" for a line of a few hundred characters (the first probe of
+the structured API, a 400-character string literal, and equally
+`tokenize` of such a string). The C++ front end has read the whole main
+file before any constant evaluation, so the line table is at depth 0; a
+long line in the pushed buffer makes the lexer start a new map
+(`linemap_line_start` -> `linemap_add (LC_RENAME)`), and `linemap_add`
+asserts that a rename does not happen at depth 0. The locations of these
+tokens are replaced by the location of the call anyway, so
+`lex_text_into_tokens` raises `line_table->depth` to 1 while it lexes
+and restores it afterwards. Test: `tokenize-long-line.C`.
+
+### C++ layer (`token_injection_native.hpp`)
+
+- (a) `tin::info`, `tin::token` (`kind()`, `spelling()` and `value_text()`
+  as optionals, `entity()`), `tin::token_sequence` (default constructor =
+  `seq_new`, `size`, `[]`, range-for, `+= "text"` lexed, `+= info` entity
+  token, `+= seq`, `+= token`); free functions with the std::meta names
+  (`identifier_of`, `display_string_of`, `has_identifier`, `is_type`,
+  `is_class_type`, …, `type_of`, `parent_of`, `dealias`, `members_of`,
+  `nonstatic_data_members_of` returning `std::vector<info>`). A failed
+  query throws `tin::exception` with `last_error`.
+- `tin::run<Required = TIN_API_VERSION>(api, args, result, f)`: checks
+  `api->version >= Required` ("the native library needs version 99 of the
+  structured interface; the compiler provides 1"), makes `api` current
+  (a `thread_local`, so the free functions need no API argument, like
+  std::meta), calls `f(token_sequence) -> token_sequence`, stores the
+  result, and turns any exception into `{ false, what() }`.
+- (b) `tin::typed`, in the style of metalib: `handle` (any reflection) with
+  `try_into<K>()` returning `result<K>` (value or message, `unwrap()`
+  throws) and `into<K>()`; `kind<Abilities...>` derives from `handle` and
+  from each ability as a CRTP base `template <class Self> struct A`, which
+  contributes member functions and optionally a requirement
+  (`static bool check(info)` and the text for the message); a kind
+  converts implicitly to any kind with a subset of its abilities;
+  `K::holds`, `K::try_from`, `typed::try_make<K>(info)`. Abilities:
+  `displayable`, `identifiable` (`try_get_identifier`), `parented`
+  (`try_get_parent` -> `handle`), `typed_entity` (`get_type` -> `type`),
+  `type_entity`, `class_record` (`get_members<K>()`, `get_data_members()`),
+  `class_member` (`get_class`), `nonstatic_data`, `function_entity`,
+  `namespace_entity`. Kinds: `type`, `class_type`, `data_member`,
+  `member_function`, `namespace_`. A failed narrowing says
+  "reflection 'int' is not a class type". Kinds named in ability bodies
+  are made dependent on `Self` (`D<K>`), because the kinds are complete
+  only after the abilities are defined.
+- Differences from metalib: runtime C++17 instead of consteval with
+  `std::meta::info`; abilities are CRTP templates (no deducing this); the
+  ability set is not canonicalized (two orders are two types, convertible
+  both ways); no `==`; five kinds only.
+
+### Example output
+
+`make_accessors` for `struct Shape { geo::Inner in; float w; }` (printed
+with `display_string_of` of the returned sequence; `^^geo::Inner` and
+`^^float` are entity tokens, not text):
+
+    ^^geo::Inner const& get_in() const { return in; }void set_in(^^geo::Inner const& v) { in = v; }^^float const& get_w() const { return w; }void set_w(^^float const& v) { w = v; }
+
+Injected into `Shape`, where `Inner` is not visible by its name, the
+accessors compile and work (`s.set_in (geo::Inner {8}); s.get_in ().a`).
+
+### Tests
+
+- `g++.dg/token-injection/native-call-structured.C`: selection (structured
+  signatures with either linkage and `std::meta::native_result` as return
+  type accepted, with interpolated, concatenated and `tokenize`d
+  arguments), seven wrong signatures, the source-text rule still applying
+  to them, `tin_result` for the text interface, layout checks of the C
+  header. The existing `native-call-*.C` pass unchanged (the signature
+  message only gained " or '…'").
+- Positive path and error paths needing a library: CTest of the example
+  (`app` with a self-check of its output, `structured_not_class`,
+  `structured_version`, `structured_bad_handle`, and `missing_file` of the
+  text interface).
+- The C header compiles as C99 (`gcc -std=c99 -pedantic -Wall`).
+- Windows: no `_WIN32`-specific code was added; the call goes through the
+  real function pointer type as before. Not compiled for Windows in this
+  round.
