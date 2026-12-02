@@ -9383,6 +9383,14 @@ trees_out::decl_node (tree decl, walk_kind ref)
       return false;
     }
 
+  /* A data member removed by std::meta::remove cannot be found in its
+     class: write it by value (get_merge_kind makes it MK_unique).  Other
+     removed members cannot be written by value; the bodies of consteval
+     blocks, which name them, are not written (write_function_def).  */
+  if (TREE_CODE (decl) == FIELD_DECL
+      && flag_token_injection && cp_removed_member_p (decl))
+    return true;
+
   switch (TREE_CODE (decl))
     {
     default:
@@ -11688,6 +11696,13 @@ trees_in::key_local_type (const merge_key& key, tree fn, tree name)
 merge_kind
 trees_out::get_merge_kind (tree decl, depset *dep)
 {
+  /* A member removed by std::meta::remove is no longer in its class, so
+     it cannot be found there by name or index; it is still reachable
+     (reflections of it, the bodies of consteval blocks that removed it).
+     Stream it as a declaration of its own.  */
+  if (flag_token_injection && cp_removed_member_p (decl))
+    return MK_unique;
+
   if (!dep)
     {
       if (VAR_OR_FUNCTION_DECL_P (decl))
@@ -13295,19 +13310,30 @@ trees_out::write_function_def (tree decl)
 {
   tree_node (DECL_RESULT (decl));
 
+  /* The body of a consteval block outside a template has been evaluated
+     where it appeared and is never needed again; it may name members it
+     removed with std::meta::remove, which cannot be streamed.  Write it
+     as a declaration without a body.  */
+  bool dead_block = (LAMBDA_FUNCTION_P (decl)
+		     && LAMBDA_EXPR_CONSTEVAL_BLOCK_P
+			  (CLASSTYPE_LAMBDA_EXPR (DECL_CONTEXT (decl)))
+		     && !(DECL_TEMPLATE_INFO (decl)
+			  && uses_template_parms (DECL_TI_ARGS (decl))));
+
   {
     /* The function body for a non-inline function or function template
        is ignored for determining exposures.  This should only matter
        for templates (we don't emit the bodies of non-inline functions
        to begin with).  */
     auto ovr = dep_hash->ignore_exposure_if (!DECL_DECLARED_INLINE_P (decl));
-    tree_node (DECL_INITIAL (decl));
-    tree_node (DECL_SAVED_TREE (decl));
+    tree_node (dead_block ? NULL_TREE : DECL_INITIAL (decl));
+    tree_node (dead_block ? NULL_TREE : DECL_SAVED_TREE (decl));
   }
 
   tree_node (DECL_FRIEND_CONTEXT (decl));
 
-  constexpr_fundef *cexpr = retrieve_constexpr_fundef (decl);
+  constexpr_fundef *cexpr
+    = dead_block ? nullptr : retrieve_constexpr_fundef (decl);
 
   if (streaming_p ())
     u (cexpr != nullptr);
@@ -13387,7 +13413,9 @@ trees_in::read_function_def (tree decl, tree maybe_template)
   pdata.decl = maybe_template;
 
   tree maybe_dup = odr_duplicate (maybe_template, DECL_SAVED_TREE (decl));
-  bool installing = maybe_dup && !DECL_SAVED_TREE (decl);
+  /* The body of an evaluated consteval block is not written
+     (write_function_def): nothing to install.  */
+  bool installing = maybe_dup && !DECL_SAVED_TREE (decl) && saved;
 
   constexpr_fundef cexpr;
   if (u ())
@@ -13695,6 +13723,10 @@ trees_out::write_class_def (tree defn)
 	 decls here as any such decls should already have been added and
 	 ignored above.  */
       tree_list (CLASSTYPE_DECL_LIST (type), true);
+
+      /* The decorator state of the class (on_derived, on_instantiation,
+	 decorators of a class template), kept in tables of parser.cc.  */
+      tree_node (cp_module_class_side_data (type));
 
       if (TYPE_CONTAINS_VPTR_P (type))
 	{
@@ -14020,6 +14052,9 @@ trees_in::read_class_def (tree defn, tree maybe_template)
 	  *chain = build_tree_list (name, val);
 	}
       tree decl_list = tree_list (true);
+      tree side_data = tree_node ();
+      if (side_data && !get_overrun ())
+	cp_module_set_class_side_data (type, side_data);
 
       if (installing)
 	{

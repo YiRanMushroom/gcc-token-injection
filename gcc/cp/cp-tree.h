@@ -9781,6 +9781,8 @@ extern GTY(()) tree cxx_at_runtime_namespace;
 extern void cp_decorated_class_instantiated (tree);
 extern void cp_decorated_class_open (tree, tree, tree);
 extern bool cp_decorated_class_template_p (tree);
+extern tree cp_module_class_side_data (tree);
+extern void cp_module_set_class_side_data (tree, tree);
 extern bool cp_annotate_entity (location_t, tree, tree, bool = false);
 extern bool cp_deannotate_entity (location_t, tree, tree);
 extern tree cp_add_base_mem_initializers (tree, tree);

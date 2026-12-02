@@ -42295,6 +42295,148 @@ cp_decorated_class_template_p (tree pattern)
   return false;
 }
 
+/* Modules: the most general template whose pattern is TYPE, or null.  */
+
+static tree
+cp_module_pattern_template (tree type)
+{
+  if (!CLASSTYPE_TEMPLATE_INFO (type)
+      || TREE_CODE (CLASSTYPE_TI_TEMPLATE (type)) != TEMPLATE_DECL)
+    return NULL_TREE;
+  tree tmpl = most_general_template (CLASSTYPE_TI_TEMPLATE (type));
+  if (!tmpl || TREE_TYPE (tmpl) != type)
+    return NULL_TREE;
+  return tmpl;
+}
+
+/* Modules: the decorator state attached to the class TYPE (a class or
+   the pattern of a class template) that the translation-unit tables
+   above hold and an importer needs, for the class definition in a CMI
+   (trees_out::write_class_def), or null if there is none.  A TREE_VEC:
+   0 the on_derived metafunctions (TREE_LIST, values only), 1 the
+   on_instantiation metafunctions of the template (likewise), 2 the
+   decorators after the template-head (the TREE_VEC of
+   decorated_class_specs), 3 the decorated members of the template
+   (TREE_LIST of TREE_VEC (member, decorators)), 4 non-null if the
+   template is in decorated_class_templates.  Locations are not kept:
+   the reader uses the location of the class.  */
+
+tree
+cp_module_class_side_data (tree type)
+{
+  if (!CLASS_TYPE_P (type) || TYPE_MAIN_VARIANT (type) != type)
+    return NULL_TREE;
+  tree tmpl = cp_module_pattern_template (type);
+  tree v = make_tree_vec (5);
+  bool any = false;
+  auto values = [] (tree l) {
+    tree r = NULL_TREE;
+    for (; l; l = TREE_CHAIN (l))
+      r = tree_cons (NULL_TREE, TREE_VALUE (l), r);
+    return nreverse (r);
+  };
+  if (tree *l = decorated_on_derived ? decorated_on_derived->get (type) : NULL)
+    TREE_VEC_ELT (v, 0) = values (*l), any = true;
+  if (tree *l = (tmpl && decorated_on_instantiation
+		 ? decorated_on_instantiation->get (tmpl) : NULL))
+    TREE_VEC_ELT (v, 1) = values (*l), any = true;
+  if (tree *p = decorated_class_specs ? decorated_class_specs->get (type) : NULL)
+    TREE_VEC_ELT (v, 2) = TREE_PURPOSE (*p), any = true;
+  if (tree *m = (decorated_template_members
+		 ? decorated_template_members->get (type) : NULL))
+    {
+      tree r = NULL_TREE;
+      for (tree l = *m; l; l = TREE_CHAIN (l))
+	{
+	  tree e = make_tree_vec (2);
+	  TREE_VEC_ELT (e, 0) = TREE_VEC_ELT (TREE_VALUE (l), 0);
+	  TREE_VEC_ELT (e, 1) = TREE_VEC_ELT (TREE_VALUE (l), 1);
+	  r = tree_cons (NULL_TREE, e, r);
+	}
+      TREE_VEC_ELT (v, 3) = nreverse (r);
+      any = true;
+    }
+  if (tmpl && decorated_class_templates
+      && decorated_class_templates->contains (tmpl))
+    TREE_VEC_ELT (v, 4) = integer_one_node, any = true;
+  return any ? v : NULL_TREE;
+}
+
+/* Modules: DATA, the result of cp_module_class_side_data for TYPE in the
+   exporting translation unit, was read with the definition of TYPE: enter
+   it in the tables, unless TYPE has entries already (a definition read
+   twice).  */
+
+void
+cp_module_set_class_side_data (tree type, tree data)
+{
+  if (!data || TREE_CODE (data) != TREE_VEC || TREE_VEC_LENGTH (data) != 5)
+    return;
+  type = TYPE_MAIN_VARIANT (type);
+  tree tmpl = cp_module_pattern_template (type);
+  tree loc = size_int (DECL_SOURCE_LOCATION (TYPE_NAME (type)));
+  auto located = [loc] (tree l) {
+    tree r = NULL_TREE;
+    for (; l; l = TREE_CHAIN (l))
+      r = tree_cons (loc, TREE_VALUE (l), r);
+    return nreverse (r);
+  };
+  if (tree l = TREE_VEC_ELT (data, 0))
+    {
+      if (!decorated_on_derived)
+	decorated_on_derived = hash_map<tree, tree>::create_ggc (8);
+      bool existed;
+      tree &slot = decorated_on_derived->get_or_insert (type, &existed);
+      if (!existed)
+	slot = located (l);
+    }
+  if (tree l = TREE_VEC_ELT (data, 1))
+    if (tmpl)
+      {
+	if (!decorated_on_instantiation)
+	  decorated_on_instantiation = hash_map<tree, tree>::create_ggc (8);
+	bool existed;
+	tree &slot = decorated_on_instantiation->get_or_insert (tmpl, &existed);
+	if (!existed)
+	  slot = located (l);
+      }
+  if (tree exprs = TREE_VEC_ELT (data, 2))
+    {
+      if (!decorated_class_specs)
+	decorated_class_specs = hash_map<tree, tree>::create_ggc (8);
+      if (!decorated_class_specs->get (type))
+	decorated_class_specs->put (type, build_tree_list (exprs, loc));
+    }
+  if (tree l = TREE_VEC_ELT (data, 3))
+    {
+      if (!decorated_template_members)
+	decorated_template_members = hash_map<tree, tree>::create_ggc (16);
+      bool existed;
+      tree &slot = decorated_template_members->get_or_insert (type, &existed);
+      if (!existed)
+	{
+	  /* Written newest first, as cp_decorated_register_template_member
+	     keeps them.  */
+	  slot = NULL_TREE;
+	  for (; l; l = TREE_CHAIN (l))
+	    {
+	      tree v = make_tree_vec (3);
+	      TREE_VEC_ELT (v, 0) = TREE_VEC_ELT (TREE_VALUE (l), 0);
+	      TREE_VEC_ELT (v, 1) = TREE_VEC_ELT (TREE_VALUE (l), 1);
+	      TREE_VEC_ELT (v, 2) = loc;
+	      slot = tree_cons (NULL_TREE, v, slot);
+	    }
+	  slot = nreverse (slot);
+	}
+    }
+  if (TREE_VEC_ELT (data, 4) && tmpl)
+    {
+      if (!decorated_class_templates)
+	decorated_class_templates = hash_set<tree>::create_ggc (16);
+      decorated_class_templates->add (tmpl);
+    }
+}
+
 /* What waits for the completion of specializations of class templates:
    type -> TREE_VEC (operations of the class in the form of
    cp_metaclass_run_thens, TREE_LIST of TREE_VEC (member, operations,
