@@ -1645,3 +1645,17 @@ modules.
      gets two table entries in the importer (harmless). A token sequence
      read from a module owns its vector (an append in the importer copies
      it once). Header units were not tried.
+
+## Interpolation of classes convertible to info (2026-12-02)
+
+260. **The conversion error is reported inside `<meta>`**
+     (`std::meta::__interp`), with "required from here" at the
+     interpolation and a following "called in a constant expression"
+     error, not at the interpolator itself.
+261. **Conversion function templates are not seen by the ambiguity
+     fallback**: a `template <class T> operator T()` that makes the
+     conversion to `info` ambiguous gives "cannot become a token" instead
+     of the ambiguity error.  An unconstrained `template <class T>
+     operator T()` is also convertible to `token_sequence` and takes that
+     case first (order 1 before 2); constrain it to `info` to get an
+     entity token.
