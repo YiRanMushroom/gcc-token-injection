@@ -6,6 +6,7 @@
 
 namespace N {}
 struct S {};
+S s_complete;   // { dg-message "required to be complete here" } deferred class completion: S is complete, so the injection fails
 template <class T> struct T1 {};
 
 // TODO(diag): assumed an uncaught std::meta::exception from the call (as other

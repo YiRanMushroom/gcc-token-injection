@@ -44309,7 +44309,11 @@ cp_class_may_defer_p (tree type, tree metaclass)
       || decorator_proto_depth
       /* The final declaration of a decorated declaration.  */
       || decorator_fin_hold
-      || !cp_lazy_class_kind_p (type))
+      || !cp_lazy_class_kind_p (type)
+      /* on_definition metafunctions wait for it (a decorated declaration
+	 of the class): they run at the closing brace, as before.  */
+      || (decorated_on_definition
+	  && decorated_on_definition->get (TYPE_MAIN_VARIANT (type))))
     return false;
   tree ctx = CP_DECL_CONTEXT (TYPE_MAIN_DECL (type));
   if (TYPE_P (ctx))
@@ -44441,6 +44445,7 @@ cp_complete_pending_class (tree type)
   push_nested_class (type);
   TYPE_BEING_DEFINED (type) = 1;
   class_binding_level->defining_class_p = 1;
+  rebind_class_using_decls (type);
 
   /* A parser of its own, reading nothing at the bottom; the late parsing
      pushes lexers for the saved tokens.  */
@@ -44455,6 +44460,8 @@ cp_complete_pending_class (tree type)
   f->parser = parser;
   f->prev = injection_parser_frames;
   injection_parser_frames = f;
+  /* #pragma in the saved tokens reads from the_parser (pragma_lex).  */
+  temp_override<cp_parser *> tp (the_parser, parser);
   parser->num_classes_being_defined = 1;
   for (cp_default_arg_entry &e : info->queues.funs_with_default_args)
     vec_safe_push (unparsed_funs_with_default_args, e);
@@ -44500,6 +44507,22 @@ cp_complete_pending_class (tree type)
   --function_depth;
   cp_completion_site = saved_site;
   input_location = saved_loc;
+}
+
+/* Complete the pending class whose late-parsed function definitions
+   include FN, if any.  */
+
+void
+cp_complete_class_defining (tree fn)
+{
+  for (unsigned i = 0; i < vec_safe_length (pending_classes); ++i)
+    if (pending_class_info *info = (*pending_classes)[i])
+      for (tree d : info->queues.funs_with_definitions)
+	if (STRIP_TEMPLATE (d) == fn)
+	  {
+	    cp_complete_pending_class (info->type);
+	    return;
+	  }
 }
 
 /* Complete every pending class, in the order of their closing braces, at

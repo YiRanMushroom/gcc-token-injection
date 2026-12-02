@@ -3334,6 +3334,20 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
       if (TREE_CODE (r) != FUNCTION_DECL)
 	break;
       msg = "function has no body written in this translation unit";
+      /* Deferred class completion: the body of a member function (or a
+	 hidden friend) of a pending class is parsed when it is completed.  */
+      if (DECL_LANG_SPECIFIC (r) && DECL_PENDING_INLINE_P (r))
+	{
+	  tree c = DECL_FRIEND_CONTEXT (r);
+	  if (!c)
+	    c = DECL_CONTEXT (r);
+	  if (c && CLASS_TYPE_P (c)
+	      && CLASSTYPE_PENDING_COMPLETION (TYPE_MAIN_VARIANT (c)))
+	    complete_type (c);
+	  else
+	    /* A hidden friend redeclared in its namespace.  */
+	    cp_complete_class_defining (r);
+	}
       if (token_reflection_of (loc, r, 3))
 	return get_reflection_raw (loc, r, REFLECT_FUNCTION_BODY);
       if (DECL_LANG_SPECIFIC (r) && DECL_PENDING_INLINE_P (r))

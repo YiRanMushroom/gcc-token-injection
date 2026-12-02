@@ -37,6 +37,7 @@ struct S {
   @note_def int m() { return 1; }
   @note_def int n();
 };
+static_assert(sizeof(S) == 1);  // completes S (deferred class completion): its members' on_finalize run
 static_assert(g1_has_def && !g2_has_def && m_has_def && !n_has_def);
 
 // decltype of a macro call (tentative parse, then the declared type of the

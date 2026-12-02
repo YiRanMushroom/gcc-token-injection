@@ -6118,6 +6118,39 @@ get_class_binding (tree name, cp_binding_level *scope)
   return binding;
 }
 
+/* Deferred class completion: the class TYPE, whose closing brace has been
+   parsed, is entered again to be completed.  Bind the names that its
+   using-declarations of non-functions declare to those using-declarations
+   in its class binding level, as they were bound when the declarations
+   were parsed (get_class_binding would bind what they name, and the copy
+   of an enumerator that handle_using_decl adds would then conflict).  */
+
+void
+rebind_class_using_decls (tree type)
+{
+  for (tree d = TYPE_FIELDS (type); d; d = DECL_CHAIN (d))
+    if (TREE_CODE (d) == USING_DECL
+	&& DECL_NAME (d)
+	&& USING_DECL_DECLS (d)
+	&& !is_overloaded_fn (USING_DECL_DECLS (d)))
+      {
+	tree name = DECL_NAME (d);
+	cxx_binding *binding = IDENTIFIER_BINDING (name);
+	if (!binding || binding->scope != class_binding_level)
+	  {
+	    binding = get_class_binding (name, class_binding_level);
+	    if (binding)
+	      {
+		binding->previous = IDENTIFIER_BINDING (name);
+		IDENTIFIER_BINDING (name) = binding;
+	      }
+	  }
+	if (binding && binding->value
+	    && strip_using_decl (binding->value) == USING_DECL_DECLS (d))
+	  binding->value = d;
+      }
+}
+
 /* Make the declaration(s) of X appear in CLASS scope under the name
    NAME.  Returns true if the binding is valid.  */
 

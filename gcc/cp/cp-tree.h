@@ -9792,6 +9792,7 @@ extern void cp_inject_at_instantiation (tree, bool, tree);
 extern int cp_inst_block_kind;
 extern void cp_maybe_parse_injected_body (tree);
 extern void cp_complete_pending_class (tree);
+extern void cp_complete_class_defining (tree);
 extern bool cp_complete_class_addition_ok (tree);
 extern location_t cp_completion_site;
 extern int cp_statement_context;
