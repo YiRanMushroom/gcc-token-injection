@@ -46,6 +46,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace std _GLIBCXX_VISIBILITY(default)
@@ -1162,6 +1164,187 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       return false;
     }
 
+    // Wire serialization (token injection extension; token_injection_wire.hpp
+    // and the structured native interface).  A wire type _Tp has
+    //   constexpr std::tuple<_Es...> to_wire() const;
+    //   static constexpr _Tp from_wire(_Es...);
+    //   static constexpr unsigned long long wire_check;  // 0: unchecked
+    // where every _E is a wire element: bool, an integer, a floating
+    // type, an enumeration, info, std::string or std::string_view,
+    // std::vector of a wire element, or a wire type.  The encoding of a
+    // value is a reflection: of an array object of info (a list: the
+    // check value, then the encoded elements; an empty vector is the null
+    // reflection); reflect_constant of bool, long long, unsigned long long,
+    // double, info; reflect_constant_string of a string.  The compiler
+    // converts it to and from TIN_VALUE_LIST for native code.
+    template<class _Tp>
+      concept __wire_type = requires (const _Tp& __t) {
+	__t.to_wire();
+	{ _Tp::wire_check } -> convertible_to<unsigned long long>;
+      };
+
+    template<class _Tp> struct __wire_vector : false_type { };
+    template<class _Tp, class _Ap>
+      struct __wire_vector<vector<_Tp, _Ap>> : true_type
+      { using value_type = _Tp; };
+
+    template<class _Tp>
+      consteval info __wire_encode(const _Tp& __v);
+
+    template<class _Ep>
+      consteval info
+      __wire_encode_elem(const _Ep& __e)
+      {
+	if constexpr (same_as<_Ep, info>)
+	  return reflect_constant(__e);
+	else if constexpr (same_as<_Ep, bool>)
+	  return reflect_constant(__e);
+	else if constexpr (is_integral_v<_Ep> && is_signed_v<_Ep>)
+	  return reflect_constant(static_cast<long long>(__e));
+	else if constexpr (is_integral_v<_Ep>)
+	  return reflect_constant(static_cast<unsigned long long>(__e));
+	else if constexpr (is_enum_v<_Ep>)
+	  return reflect_constant(static_cast<long long>(__e));
+	else if constexpr (is_floating_point_v<_Ep>)
+	  return reflect_constant(static_cast<double>(__e));
+	else if constexpr (same_as<_Ep, string> || same_as<_Ep, string_view>)
+	  return reflect_constant_string(string_view(__e));
+	else if constexpr (__wire_vector<_Ep>::value)
+	  {
+	    vector<info> __out;
+	    for (const auto& __x : __e)
+	      __out.push_back(__wire_encode_elem(__x));
+	    return __out.empty() ? info() : reflect_constant_array(__out);
+	  }
+	else
+	  {
+	    static_assert(__wire_type<_Ep>, "not a wire element type");
+	    return __wire_encode(__e);
+	  }
+      }
+
+    /// The encoding of the wire type value __v (a list).
+    template<class _Tp>
+      consteval info
+      __wire_encode(const _Tp& __v)
+      {
+	vector<info> __out;
+	__out.push_back(reflect_constant(
+	  static_cast<unsigned long long>(_Tp::wire_check)));
+	apply([&](const auto&... __e) {
+	    (__out.push_back(__wire_encode_elem(__e)), ...);
+	  }, __v.to_wire());
+	return reflect_constant_array(__out);
+      }
+
+    consteval string
+    __wire_kind(info __r)
+    {
+      if (__r == info())
+	return "an empty list";
+      info __t = dealias(remove_cv(type_of(__r)));
+      if (is_value(__r))
+	{
+	  if (__t == dealias(^^info)) return "a reflection";
+	  if (__t == ^^bool) return "a bool";
+	  if (__t == ^^long long) return "a signed integer";
+	  if (__t == ^^unsigned long long) return "an unsigned integer";
+	  if (__t == ^^double) return "a floating-point number";
+	}
+      else if ((is_object(__r) || is_variable(__r)) && is_array_type(__t))
+	{
+	  info __e = dealias(remove_cv(remove_extent(__t)));
+	  if (__e == ^^char) return "a string";
+	  if (__e == dealias(^^info)) return "a list";
+	}
+      return "an unknown kind";
+    }
+
+    template<class _Tp>
+      consteval _Tp __wire_decode(info __r);
+
+    template<class _Ep>
+      consteval _Ep
+      __wire_decode_elem(info __r, const string& __where)
+      {
+	auto __want = [&](const char* __kind) {
+	  if (__wire_kind(__r) != __kind)
+	    throw exception(__where + ": " + __kind + " expected, "
+			    + __wire_kind(__r) + " received", ^^_Ep);
+	};
+	if constexpr (same_as<_Ep, info>)
+	  return (__want("a reflection"), extract<info>(__r));
+	else if constexpr (same_as<_Ep, bool>)
+	  return (__want("a bool"), extract<bool>(__r));
+	else if constexpr ((is_integral_v<_Ep> && is_signed_v<_Ep>)
+			   || is_enum_v<_Ep>)
+	  return (__want("a signed integer"),
+		  static_cast<_Ep>(extract<long long>(__r)));
+	else if constexpr (is_integral_v<_Ep>)
+	  return (__want("an unsigned integer"),
+		  static_cast<_Ep>(extract<unsigned long long>(__r)));
+	else if constexpr (is_floating_point_v<_Ep>)
+	  return (__want("a floating-point number"),
+		  static_cast<_Ep>(extract<double>(__r)));
+	else if constexpr (same_as<_Ep, string> || same_as<_Ep, string_view>)
+	  return (__want("a string"), _Ep(extract<const char*>(__r)));
+	else if constexpr (__wire_vector<_Ep>::value)
+	  {
+	    _Ep __out;
+	    if (__r == info())
+	      return __out;
+	    __want("a list");
+	    size_t __n = extent(type_of(__r));
+	    const info* __p = extract<const info*>(__r);
+	    for (size_t __i = 0; __i < __n; ++__i)
+	      __out.push_back(__wire_decode_elem<
+		  typename __wire_vector<_Ep>::value_type>(
+		    __p[__i], __where + "[" + to_string(__i) + "]"));
+	    return __out;
+	  }
+	else
+	  {
+	    static_assert(__wire_type<_Ep>, "not a wire element type");
+	    __want("a list");
+	    return __wire_decode<_Ep>(__r);
+	  }
+      }
+
+    /// The value of the wire type _Tp that the list __r encodes: the
+    /// check value (unless either side's is 0), the number of elements
+    /// and their kinds must match; otherwise exception.
+    template<class _Tp>
+      consteval _Tp
+      __wire_decode(info __r)
+      {
+	using _Tup = remove_cvref_t<decltype(declval<const _Tp&>().to_wire())>;
+	constexpr size_t _Np = tuple_size_v<_Tup>;
+	string __name = "wire: " + string(display_string_of(^^_Tp));
+	if (__wire_kind(__r) != "a list")
+	  throw exception(__name + ": a list expected, " + __wire_kind(__r)
+			  + " received", ^^_Tp);
+	size_t __n = extent(type_of(__r));
+	const info* __p = extract<const info*>(__r);
+	if (__n != _Np + 1)
+	  throw exception(__name + ": " + to_string(_Np + 1)
+			  + " elements expected (the check value and "
+			  + to_string(_Np) + " members), " + to_string(__n)
+			  + " received", ^^_Tp);
+	if (__wire_kind(__p[0]) != "an unsigned integer")
+	  throw exception(__name + ": the check value expected first, "
+			  + __wire_kind(__p[0]) + " received", ^^_Tp);
+	unsigned long long __c = extract<unsigned long long>(__p[0]);
+	unsigned long long __mine = _Tp::wire_check;
+	if (__c && __mine && __c != __mine)
+	  throw exception(__name + ": check value " + to_string(__c)
+			  + " does not match " + to_string(__mine)
+			  + " (the members differ)", ^^_Tp);
+	return [&]<size_t... _Is>(index_sequence<_Is...>) {
+	    return _Tp::from_wire(__wire_decode_elem<tuple_element_t<_Is, _Tup>>(
+	      __p[_Is + 1], __name + ": element " + to_string(_Is + 1))...);
+	  }(make_index_sequence<_Np>());
+      }
+
     // What the compiler calls for the interpolator \(v).  The operand is
     // passed as it is written (an lvalue stays non-const), so that a class
     // operand is converted to info exactly as by static_cast<info>(v).
@@ -1185,6 +1368,10 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	else if constexpr (same_as<_Up, punctuator>)
 	  return token_sequence(__token_tag(),
 				__builtin_token_seq(5, int(__v)));
+	else if constexpr (__wire_type<_Up>)
+	  return token_sequence(__token_tag(),
+				__builtin_token_seq(14, ^^_Up,
+						    __wire_encode(__v)));
 	else if constexpr (is_class_v<_Up> && __has_info_conversion(^^_Up))
 	  {
 	    // A conversion to info that is ambiguous or not accessible: the

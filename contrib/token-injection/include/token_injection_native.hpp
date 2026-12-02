@@ -26,6 +26,12 @@
 //     });
 //   }
 //
+// Version 3 adds tin::invoke (info fn, args...) (call by reflection),
+// tin::extract<T>, tin::reflect_constant<T>, tin::substitute (t, {...}),
+// and wire types (tin::is_wire; token_injection_wire.hpp): class values
+// that cross the boundary as lists (invoke arguments and results,
+// tin::value_of<T> (token), tin::append_value).
+//
 // tin::run checks the version of the table, makes the API current for the
 // call, and turns a C++ exception (tin::exception for a failed query) into
 // { false, message }, which the compiler throws as std::meta::exception.
@@ -41,6 +47,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -295,6 +302,223 @@ enum class access
 
 namespace detail {
 
+inline const tin_api &
+api3 (const char *what)
+{
+  const tin_api &a = api ();
+  if (a.version < 3)
+    throw exception (std::string (what)
+                     + ": needs version 3 of the structured interface");
+  return a;
+}
+
+} // namespace detail
+
+/// Version 3: whether T is a wire type (to_wire, from_wire, wire_check;
+/// TIN_WIRE in token_injection_wire.hpp writes them).  A wire type crosses
+/// the boundary as a TIN_VALUE_LIST: tin::invoke arguments and results,
+/// value_of (token) and append_value.
+template <class T, class = void> struct is_wire : std::false_type { };
+template <class T>
+struct is_wire<T, std::void_t<decltype (std::declval<const T &> ().to_wire ()),
+                              decltype (T::wire_check)>>
+  : std::true_type { };
+
+namespace detail {
+
+template <class T> struct is_std_vector : std::false_type { };
+template <class T, class A>
+struct is_std_vector<std::vector<T, A>> : std::true_type { };
+
+template <class T, class = void> struct has_wire_name : std::false_type { };
+template <class T>
+struct has_wire_name<T, std::void_t<decltype (T::wire_name)>>
+  : std::true_type { };
+
+template <class T>
+std::string
+wire_name ()
+{
+  if constexpr (has_wire_name<T>::value)
+    return std::string ("wire: ") + T::wire_name;
+  else
+    return "wire: a wire type";
+}
+
+inline const char *
+wire_kind (const tin_value &v)
+{
+  switch (v.kind)
+    {
+    case TIN_VALUE_INFO: return "a reflection";
+    case TIN_VALUE_INT: return "a signed integer";
+    case TIN_VALUE_UINT: return "an unsigned integer";
+    case TIN_VALUE_DOUBLE: return "a floating-point number";
+    case TIN_VALUE_BOOL: return "a bool";
+    case TIN_VALUE_STRING: return "a string";
+    case TIN_VALUE_ARRAY: return "an array";
+    case TIN_VALUE_LIST: return "a list";
+    default: return "an unknown kind";
+    }
+}
+
+template <class T> tin_value wire_encode (const T &v);
+
+// Append the encoding of E to the list L.
+template <class E>
+void
+wire_append (tin_list l, const E &e)
+{
+  const tin_api &a = api ();
+  tin_value v {};
+  std::string str;
+  if constexpr (std::is_same_v<E, info>)
+    { v.kind = TIN_VALUE_INFO; v.handle = e.handle (); }
+  else if constexpr (std::is_same_v<E, bool>)
+    { v.kind = TIN_VALUE_BOOL; v.v.i = e; }
+  else if constexpr ((std::is_integral_v<E> && std::is_signed_v<E>)
+                     || std::is_enum_v<E>)
+    { v.kind = TIN_VALUE_INT; v.v.i = static_cast<int64_t> (e); }
+  else if constexpr (std::is_integral_v<E>)
+    { v.kind = TIN_VALUE_UINT; v.v.u = static_cast<uint64_t> (e); }
+  else if constexpr (std::is_floating_point_v<E>)
+    { v.kind = TIN_VALUE_DOUBLE; v.v.d = static_cast<double> (e); }
+  else if constexpr (std::is_same_v<E, std::string>
+                     || std::is_same_v<E, std::string_view>)
+    {
+      str = std::string (e);  // NUL-terminated; list_append copies it
+      v.kind = TIN_VALUE_STRING;
+      v.v.s = str.c_str ();
+    }
+  else if constexpr (is_std_vector<E>::value)
+    {
+      v.kind = TIN_VALUE_LIST;
+      v.handle = a.list_new ();
+      for (const auto &x : e)
+        wire_append (v.handle, x);
+    }
+  else
+    {
+      static_assert (is_wire<E>::value, "not a wire element type");
+      v = wire_encode (e);
+    }
+  if (!a.list_append (l, &v))
+    fail ("list_append");
+}
+
+/// The list of the wire type value V: the check value, then the elements
+/// of to_wire.
+template <class T>
+tin_value
+wire_encode (const T &v)
+{
+  const tin_api &a = api3 ("wire");
+  tin_value out {};
+  out.kind = TIN_VALUE_LIST;
+  out.handle = a.list_new ();
+  wire_append (out.handle, static_cast<unsigned long long> (T::wire_check));
+  std::apply ([&] (const auto &...e) { (wire_append (out.handle, e), ...); },
+              v.to_wire ());
+  return out;
+}
+
+template <class T> T wire_decode (const tin_value &v);
+
+template <class E>
+E
+wire_elem (const tin_value &v, const std::string &where)
+{
+  auto want = [&] (uint32_t kind, const char *name) {
+    if (v.kind != kind)
+      throw exception (where + ": " + name + " expected, " + wire_kind (v)
+                       + " received");
+  };
+  if constexpr (std::is_same_v<E, info>)
+    return want (TIN_VALUE_INFO, "a reflection"), info (v.handle);
+  else if constexpr (std::is_same_v<E, bool>)
+    return want (TIN_VALUE_BOOL, "a bool"), v.v.i != 0;
+  else if constexpr ((std::is_integral_v<E> && std::is_signed_v<E>)
+                     || std::is_enum_v<E>)
+    return want (TIN_VALUE_INT, "a signed integer"), static_cast<E> (v.v.i);
+  else if constexpr (std::is_integral_v<E>)
+    return want (TIN_VALUE_UINT, "an unsigned integer"),
+           static_cast<E> (v.v.u);
+  else if constexpr (std::is_floating_point_v<E>)
+    return want (TIN_VALUE_DOUBLE, "a floating-point number"),
+           static_cast<E> (v.v.d);
+  else if constexpr (std::is_same_v<E, std::string>
+                     || std::is_same_v<E, std::string_view>)
+    return want (TIN_VALUE_STRING, "a string"),
+           E (v.v.s ? v.v.s : "");
+  else if constexpr (is_std_vector<E>::value)
+    {
+      want (TIN_VALUE_LIST, "a list");
+      const tin_api &a = api ();
+      E out;
+      uint32_t n = a.list_size (v.handle);
+      for (uint32_t i = 0; i < n; ++i)
+        {
+          tin_value x {};
+          if (!a.list_at (v.handle, i, &x))
+            fail ("list_at");
+          out.push_back (wire_elem<typename E::value_type> (
+            x, where + "[" + std::to_string (i) + "]"));
+        }
+      return out;
+    }
+  else
+    {
+      static_assert (is_wire<E>::value, "not a wire element type");
+      want (TIN_VALUE_LIST, "a list");
+      return wire_decode<E> (v);
+    }
+}
+
+template <class T, class Tuple, std::size_t... I>
+T
+wire_build (const std::vector<tin_value> &xs, const std::string &name,
+            std::index_sequence<I...>)
+{
+  return T::from_wire (wire_elem<std::tuple_element_t<I, Tuple>> (
+    xs[I + 1], name + ": element " + std::to_string (I + 1))...);
+}
+
+/// The value of the wire type T that the list V holds: the check value
+/// (unless either is 0), the number of elements and their kinds must
+/// match; otherwise tin::exception.
+template <class T>
+T
+wire_decode (const tin_value &v)
+{
+  using Tuple = std::remove_cv_t<std::remove_reference_t<
+    decltype (std::declval<const T &> ().to_wire ())>>;
+  constexpr std::size_t n = std::tuple_size_v<Tuple>;
+  const tin_api &a = api3 ("wire");
+  std::string name = wire_name<T> ();
+  if (v.kind != TIN_VALUE_LIST)
+    throw exception (name + ": a list expected, " + wire_kind (v)
+                     + " received");
+  uint32_t got = a.list_size (v.handle);
+  if (got != n + 1)
+    throw exception (name + ": " + std::to_string (n + 1)
+                     + " elements expected (the check value and "
+                     + std::to_string (n) + " members), "
+                     + std::to_string (got) + " received");
+  std::vector<tin_value> xs (got);
+  for (uint32_t i = 0; i < got; ++i)
+    if (!a.list_at (v.handle, i, &xs[i]))
+      fail ("list_at");
+  if (xs[0].kind != TIN_VALUE_UINT)
+    throw exception (name + ": the check value expected first, "
+                     + wire_kind (xs[0]) + " received");
+  unsigned long long theirs = xs[0].v.u, mine = T::wire_check;
+  if (theirs && mine && theirs != mine)
+    throw exception (name + ": check value " + std::to_string (theirs)
+                     + " does not match " + std::to_string (mine)
+                     + " (the members differ)");
+  return wire_build<T, Tuple> (xs, name, std::make_index_sequence<n> ());
+}
+
 // One argument of invoke.  Strings are kept alive by the holder.
 struct arg_holder
 {
@@ -334,6 +558,8 @@ struct arg_holder
     v.handle = h;
     return v;
   }
+  template <class T, std::enable_if_t<is_wire<T>::value, int> = 0>
+  tin_value make (const T &v) { return wire_encode (v); }
   template <class T,
             class = std::enable_if_t<std::is_integral_v<T>
                                      && !std::is_same_v<T, bool>>>
@@ -389,6 +615,8 @@ from_value (const tin_value &v, const std::string &what)
         wrong ();
       return v.v.s ? std::string_view (v.v.s) : std::string_view ();
     }
+  else if constexpr (is_wire<R>::value)
+    return wire_decode<R> (v);
   else
     {
       static_assert (std::is_same_v<R, std::vector<info>>,
@@ -426,20 +654,6 @@ invoke (const char *name, const A &...args)
   return detail::from_value<R> (out, std::string ("invoke: std::meta::")
                                      + name);
 }
-
-namespace detail {
-
-inline const tin_api &
-api3 (const char *what)
-{
-  const tin_api &a = api ();
-  if (a.version < 3)
-    throw exception (std::string (what)
-                     + ": needs version 3 of the structured interface");
-  return a;
-}
-
-} // namespace detail
 
 /// Version 3: call the function, function template (deduction from the
 /// arguments) or specialization (made by substitute: explicit template
@@ -593,6 +807,32 @@ T extract (info r)
                             { reflect_type<T> () });
       return invoke<T> (ex, r);
     }
+}
+
+/// Version 3: the value of the value token T (\(v) in the argument of
+/// native_call): arithmetic types and bool, or a wire type.
+template <class T>
+T
+value_of (token t)
+{
+  tin_value v {};
+  if (!detail::api3 ("value_of").token_value (t.handle (), &v))
+    detail::fail ("value_of");
+  return detail::from_value<T> (v, "value_of");
+}
+
+/// Version 3: append a value token of the type TYPE (a reflection, e.g.
+/// lookup ("ns::S")) with the value V (a wire type, or arithmetic);
+/// injected, it is a prvalue of TYPE.
+template <class T>
+void
+append_value (token_sequence &s, info type, const T &v)
+{
+  const tin_api &a = detail::api3 ("append_value");
+  detail::arg_holder h;
+  tin_value x = h.make (v);
+  if (!a.seq_append_value (s.handle (), type.handle (), &x))
+    detail::fail ("append_value");
 }
 
 /// An exception that run() reports at a token (error_at) before failing.

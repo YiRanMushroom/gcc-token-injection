@@ -8832,6 +8832,35 @@ invoke_param_class (tree fns, unsigned i)
   return cls < 0 ? 2 : cls;
 }
 
+/* The parameter type at position I (without reference and cv) that every
+   candidate in FNS has, if it is not dependent; NULL_TREE otherwise.  */
+
+tree
+invoke_param_type (tree fns, unsigned i)
+{
+  tree type = NULL_TREE;
+  for (tree f : lkp_range (fns))
+    {
+      tree d = STRIP_TEMPLATE (f);
+      unsigned j = 0;
+      tree p;
+      for (p = FUNCTION_FIRST_USER_PARMTYPE (d);
+	   p && p != void_list_node && j < i; p = TREE_CHAIN (p), ++j)
+	if (PACK_EXPANSION_P (TREE_VALUE (p)))
+	  return NULL_TREE;
+      if (!p || p == void_list_node)
+	continue;
+      tree t = TREE_VALUE (p);
+      if (PACK_EXPANSION_P (t) || uses_template_parms (t))
+	return NULL_TREE;
+      t = TYPE_MAIN_VARIANT (non_reference (t));
+      if (type && !same_type_p (type, t))
+	return NULL_TREE;
+      type = t;
+    }
+  return type;
+}
+
 /* The value that the reflection R represents as an expression (as
    [: R :] gives it): R reflects a value or an object, or, if ENTITIES, a
    variable or an enumerator.  NULL_TREE otherwise.  */

@@ -56,6 +56,9 @@ static_assert (TIN_API_VERSION == 3);
 static_assert (offsetof (tin_api, invoke_info)
 	       == offsetof (tin_api, depend_on_file) + sizeof (void *));
 static_assert (offsetof (tin_api, invoke) == 2 * 4 + 27 * sizeof (void *));
+static_assert (TIN_VALUE_LIST == 9);
+static_assert (offsetof (tin_api, seq_append_value)
+	       == offsetof (tin_api, invoke_info) + 6 * sizeof (void *));
 static_assert (sizeof (tin_value) == 16 && offsetof (tin_value, v) == 8);
 static_assert (TIN_VALUE_ACCESS == 8 && TIN_ACCESS_CURRENT == 2);
 static_assert (offsetof (tin_api, version) == 0);

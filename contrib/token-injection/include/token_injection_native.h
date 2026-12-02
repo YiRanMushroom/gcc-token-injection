@@ -48,7 +48,10 @@
    Version 3 adds invoke_info, which calls a function given as a
    reflection (any constexpr or consteval function, a function template
    with deduction, or a specialization made by substitute: explicit
-   template arguments), and lookup of fundamental type names ("int").  */
+   template arguments), lookup of fundamental type names ("int"), and
+   lists of values (TIN_VALUE_LIST), through which values of class types
+   cross the boundary without any layout assumption (wire types, see
+   list_new below and token_injection_wire.hpp).  */
 
 #ifndef TOKEN_INJECTION_NATIVE_H
 #define TOKEN_INJECTION_NATIVE_H
@@ -69,6 +72,7 @@ typedef tin_handle tin_seq;    /* a token sequence */
 typedef tin_handle tin_token;  /* one token */
 typedef tin_handle tin_info;   /* a reflection */
 typedef tin_handle tin_array;  /* an array of reflections (version 2) */
+typedef tin_handle tin_list;   /* a list of values (version 3) */
 
 /* A value passed to or returned by invoke (version 2).  */
 enum
@@ -81,7 +85,8 @@ enum
   TIN_VALUE_BOOL = 5,    /* i: 0 or 1 */
   TIN_VALUE_STRING = 6,  /* s: NUL-terminated */
   TIN_VALUE_ARRAY = 7,   /* handle: an array of reflections */
-  TIN_VALUE_ACCESS = 8   /* i: TIN_ACCESS_*, a std::meta::access_context */
+  TIN_VALUE_ACCESS = 8,  /* i: TIN_ACCESS_*, a std::meta::access_context */
+  TIN_VALUE_LIST = 9     /* handle: a list of values (version 3) */
 };
 
 /* The access contexts invoke can pass (TIN_VALUE_ACCESS).  */
@@ -96,7 +101,7 @@ enum
 typedef struct tin_value
 {
   uint32_t kind;    /* TIN_VALUE_* */
-  uint32_t handle;  /* TIN_VALUE_INFO, TIN_VALUE_ARRAY */
+  uint32_t handle;  /* TIN_VALUE_INFO, TIN_VALUE_ARRAY, TIN_VALUE_LIST */
   union
   {
     int64_t i;
@@ -282,6 +287,42 @@ typedef struct tin_api
      appended when nothing matches without it.  */
   int32_t (*invoke_info) (tin_info fn, const tin_value *args,
                           uint32_t nargs, tin_value *out);
+
+  /* Lists of values (TIN_VALUE_LIST): any kinds, nested lists included.
+     list_append copies V (a string is copied at once); list_at stores
+     element I in *OUT (a string is owned by the compiler).  1, or 0
+     after a failure (invalid handle, index out of range).
+
+     Wire types.  A class T with
+       constexpr std::tuple<E...> to_wire () const;
+       static constexpr T from_wire (E...);
+       static constexpr unsigned long long wire_check;
+     (TIN_WIRE in token_injection_wire.hpp writes them) crosses the
+     boundary as a list: first the check value (UINT; 0 means unchecked),
+     then one value per element of to_wire: bool BOOL, signed integer
+     and enumeration INT, unsigned integer UINT, floating DOUBLE,
+     std::meta::info INFO, std::string / std::string_view STRING,
+     std::vector LIST of its elements, a wire type LIST.  The compiler
+     evaluates to_wire to send a value and calls from_wire to receive
+     one; a check value that differs (when neither is 0), a wrong number
+     of elements or a wrong kind is a failure ("wire: S: check value 1
+     does not match 2 (the members differ)").  Where they cross: a LIST
+     argument of invoke / invoke_info for a parameter of a wire type; a
+     result of a wire type is a LIST; \(v) of a wire type in the
+     argument of native_call is a value token that token_value reads;
+     seq_append_value makes a value token from a LIST.  */
+  tin_list (*list_new) (void);
+  int32_t (*list_append) (tin_list l, const tin_value *v);
+  uint32_t (*list_size) (tin_list l);
+  int32_t (*list_at) (tin_list l, uint32_t i, tin_value *out);
+  /* The value of the value token T (\(v)): INT, UINT, BOOL, DOUBLE, or
+     LIST for a wire type; 0 for any other token.  */
+  int32_t (*token_value) (tin_token t, tin_value *out);
+  /* Append a value token of the type TYPE (a reflection of a type) with
+     the value V: a wire type from a LIST (decoded at once: a mismatch is
+     a failure here), an arithmetic or enumeration type from INT, UINT,
+     BOOL or DOUBLE.  Injected, the token is a prvalue of TYPE.  */
+  int32_t (*seq_append_value) (tin_seq s, tin_info type, const tin_value *v);
 } tin_api;
 
 /* The signature of a structured native function.  */

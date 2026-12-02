@@ -76,5 +76,8 @@ tin_result read_text (const tin_api *, tin_seq, tin_seq *);
 // invoke by reflection (tin::invoke (info, ...), tin::extract; see
 // v3.cpp).
 tin_result v3_facts (const tin_api *, tin_seq, tin_seq *);
+// \(s) for a geo3::shape s (wire.hpp) -> facts about wire round trips
+// (see wire.cpp).
+tin_result wire_facts (const tin_api *, tin_seq, tin_seq *);
 
 #endif

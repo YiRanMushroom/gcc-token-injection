@@ -10,7 +10,7 @@ include(NativeMacros)
 # The native metafunctions: ordinary run-time code, loaded by the compiler.
 # structured.cpp uses the structured interface (token_injection_native.h
 # and the C++ layer token_injection_native.hpp).
-add_library(example_macros MODULE macros.cpp structured.cpp)
+add_library(example_macros MODULE macros.cpp structured.cpp wire_native.cpp)
 target_include_directories(example_macros PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 # The library is plain C++17; it does not need reflection.
@@ -66,6 +66,9 @@ set_tests_properties(structured_token_error PROPERTIES PASS_REGULAR_EXPRESSION
 # Version 3: invoke by reflection.
 add_test(NAME structured_v3 COMMAND ${compile_check}
   "${CMAKE_CURRENT_SOURCE_DIR}/v3.cpp")
+# Wire types: class values as lists, both directions.
+add_test(NAME structured_wire COMMAND ${compile_check}
+  "${CMAKE_CURRENT_SOURCE_DIR}/wire.cpp")
 # Ninja folds the .d files of the build into .ninja_deps, so compile
 # main.cpp once more with -MD -MF and look at that file.
 add_test(NAME depfile_compile COMMAND ${compile_check}
