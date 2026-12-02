@@ -356,11 +356,56 @@ static tree current_dump_scope;
 
 /* Dump a scope, if deemed necessary.  */
 
+/* X2: true if SCOPE is a reserved scope made for the prototype of a
+   decorated declaration, which diagnostics do not show: the namespace
+   __details_metafunction_generated and the numbered namespaces in it, a
+   class __details_metafunction_generated_N, and the reserved class of a
+   constructor prototype, named like the class it is nested in.  */
+
+static bool
+reserved_prototype_scope_p (tree scope)
+{
+  if (!flag_metaclass || !scope)
+    return false;
+  if (TREE_CODE (scope) == NAMESPACE_DECL)
+    {
+      if (!DECL_NAME (scope))
+	return false;
+      if (id_equal (DECL_NAME (scope), "__details_metafunction_generated"))
+	return true;
+      tree p = CP_DECL_CONTEXT (scope);
+      return (p && TREE_CODE (p) == NAMESPACE_DECL && DECL_NAME (p)
+	      && id_equal (DECL_NAME (p), "__details_metafunction_generated"));
+    }
+  if (CLASS_TYPE_P (scope) && TYPE_IDENTIFIER (scope))
+    {
+      if (startswith (IDENTIFIER_POINTER (TYPE_IDENTIFIER (scope)),
+		      "__details_metafunction_generated_"))
+	return true;
+      tree c = TYPE_CONTEXT (scope);
+      return (c && CLASS_TYPE_P (c)
+	      && TYPE_IDENTIFIER (c) == TYPE_IDENTIFIER (scope));
+    }
+  return false;
+}
+
+/* SCOPE, or the scope that encloses the reserved scopes it is in.  */
+
+static tree
+strip_reserved_prototype_scope (tree scope)
+{
+  while (reserved_prototype_scope_p (scope))
+    scope = (TYPE_P (scope) ? CP_TYPE_CONTEXT (scope)
+	     : CP_DECL_CONTEXT (scope));
+  return scope;
+}
+
 static void
 dump_scope (cxx_pretty_printer *pp, tree scope, int flags)
 {
   int f = flags & (TFF_SCOPE | TFF_CHASE_TYPEDEF);
 
+  scope = strip_reserved_prototype_scope (scope);
   if (scope == NULL_TREE || scope == current_dump_scope)
     return;
 
@@ -1477,6 +1522,15 @@ dump_decl (cxx_pretty_printer *pp, tree t, int flags)
 	  break;
 	}
       if (TYPE_DECL_ALIAS_P (t)
+	  && reserved_prototype_scope_p (CP_DECL_CONTEXT (t)))
+	{
+	  /* X2: a template parameter of a decorated function template,
+	     bound by an alias in the reserved scope of the transformation:
+	     just its name.  */
+	  dump_decl (pp, DECL_NAME (t), flags);
+	  break;
+	}
+      if (TYPE_DECL_ALIAS_P (t)
 	  && (flags & TFF_DECL_SPECIFIERS
 	      || flags & TFF_CLASS_KEY_OR_ENUM))
 	{
@@ -2226,6 +2280,14 @@ dump_function_name (cxx_pretty_printer *pp, tree t, int flags)
 
   if (TREE_CODE (t) == TEMPLATE_DECL)
     t = DECL_TEMPLATE_RESULT (t);
+
+  /* X2: a transformed member of a decorated member function template is
+     shown as the specialization it is the transformation of.  */
+  if (tree spec = cp_decorated_spec_of_name (name))
+    {
+      dump_function_name (pp, spec, flags);
+      return;
+    }
 
   /* Don't let the user see __comp_ctor et al.  */
   if (DECL_CONSTRUCTOR_P (t)
@@ -4568,14 +4630,15 @@ static void
 maybe_print_injection_context (diagnostics::text_sink &text_output)
 {
   int it = -2;
-  location_t loc;
+  location_t loc, decl_site;
   tree macro;
-  struct site { location_t loc; tree macro; };
+  struct site { location_t loc; tree macro; location_t decl_site; };
   auto_vec<site, 8> sites;
   if (cp_macro_evaluating_name)
-    sites.safe_push ({ cp_macro_evaluating_site, cp_macro_evaluating_name });
-  while (next_token_injection_site (&it, &loc, &macro))
-    sites.safe_push ({ loc, macro });
+    sites.safe_push ({ cp_macro_evaluating_site, cp_macro_evaluating_name,
+		       UNKNOWN_LOCATION });
+  while (next_token_injection_site (&it, &loc, &macro, &decl_site))
+    sites.safe_push ({ loc, macro, decl_site });
   for (unsigned i = 0; i < sites.length (); ++i)
     {
       pretty_printer *const pp = text_output.get_printer ();
@@ -4592,6 +4655,13 @@ maybe_print_injection_context (diagnostics::text_sink &text_output)
       else
 	pp_verbatim (pp, G_("in token sequence injected here"));
       pp_newline (pp);
+      if (sites[i].macro && sites[i].decl_site != UNKNOWN_LOCATION)
+	{
+	  auto_context_line sentinel2 (text_output, sites[i].decl_site);
+	  pp_verbatim (pp, G_("macro %qE was declared by the result of the "
+			      "decorators here"), sites[i].macro);
+	  pp_newline (pp);
+	}
     }
 }
 

@@ -556,7 +556,12 @@ push_inline_template_parms_recursive (tree parmlist, int levels)
 
 tree cp_region_args;
 
-/* True if DECL is a variable declared in the region being parsed.  */
+/* The function (the specialization) whose region is being parsed.  */
+
+tree cp_region_fn;
+
+/* True if DECL is a variable declared in the region being parsed (also
+   when it is named in a lambda of the region).  */
 
 bool
 cp_region_local_p (tree decl)
@@ -564,8 +569,8 @@ cp_region_local_p (tree decl)
   return (cp_region_args
 	  && processing_template_decl
 	  && VAR_P (decl)
-	  && DECL_CONTEXT (decl) == current_function_decl
-	  && current_function_decl
+	  && cp_region_fn
+	  && DECL_CONTEXT (decl) == cp_region_fn
 	  && local_specializations
 	  && !local_specializations->get (decl));
 }
@@ -593,6 +598,7 @@ cp_region_begin (tree parms, tree args)
 {
   if (!cp_region_decls)
     cp_region_decls = new hash_set<tree>;
+  cp_region_fn = current_function_decl;
   /* The declarations in scope, innermost first.  */
   auto_vec<tree> visible;
   for (cp_binding_level *b = current_binding_level; b; b = b->level_chain)
@@ -655,8 +661,10 @@ cp_region_begin (tree parms, tree args)
 void
 cp_region_end (int levels)
 {
-  poplevel (0, 0, 0);
-  poplevel (0, 0, 0);
+  /* Reversed, as do_poplevel does: the names of a structured binding
+     follow its base in DECL_CHAIN (tsubst_decomp_names).  */
+  poplevel (0, 1, 0);
+  poplevel (0, 1, 0);
   for (int i = 0; i < levels; ++i)
     {
       --processing_template_decl;
@@ -683,6 +691,19 @@ cp_region_known_r (tree *tp, int *walk_subtrees, void *)
   tree t = *tp;
   if (TYPE_P (t))
     *walk_subtrees = 0;
+  /* In a lambda of the region: a capture stands for the variable it
+     captures; an init-capture is not known.  */
+  if (VAR_P (t) && is_capture_proxy (t) && !local_specializations->get (t))
+    {
+      if (!is_normal_capture_proxy (t))
+	return t;
+      tree v = DECL_CAPTURED_VARIABLE (t);
+      if (cp_region_known_r (&v, walk_subtrees, NULL))
+	return t;
+      tree *m = local_specializations->get (v);
+      local_specializations->put (t, m ? *m : v);
+      return NULL_TREE;
+    }
   if (VAR_P (t)
       && DECL_FUNCTION_SCOPE_P (t)
       && !DECL_HAS_VALUE_EXPR_P (t)
@@ -726,7 +747,8 @@ cp_region_known_expr (tree expr)
   temp_override<tree> ova (cp_region_args);
   tree args = cp_region_args;
   local_specialization_stack lss (lss_copy);
-  cp_walk_tree (&expr, cp_region_known_r, NULL, NULL);
+  if (cp_walk_tree (&expr, cp_region_known_r, NULL, NULL))
+    return error_mark_node;
   /* Not in a region while substituting.  */
   cp_region_args = NULL_TREE;
   int errs = errorcount;
@@ -17628,6 +17650,12 @@ tsubst (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	       /* The { } of an expansion-statement is considered a template
 		  definition.  */
 	       || in_expansion_stmt_p ())
+	r = retrieve_local_specialization (decl);
+      else if (DECL_FUNCTION_SCOPE_P (decl)
+	       && local_specializations
+	       && retrieve_local_specialization (decl))
+	/* -ftoken-injection: a typedef of a part of a block that waited
+	   for the instantiation (its context is the specialization).  */
 	r = retrieve_local_specialization (decl);
       else
 	/* The typedef is from a non-template context.  */

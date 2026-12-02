@@ -5328,6 +5328,28 @@ select_method_for_call (tree instance, tree fns, vec<tree, va_gc> **args,
   return fn == error_mark_node ? NULL_TREE : fn;
 }
 
+/* X2: the note for DC, a specialization of a decorated function template
+   discarded because its transformed form was not accepted.  */
+
+static void
+decorated_discard_inform (tree dc)
+{
+  tree t = cp_decorated_transform (dc);
+  if (t && t != error_mark_node)
+    for (tree f : lkp_range (t))
+      if (TREE_CODE (f) == FUNCTION_DECL && macro_expr_annotation (f))
+	{
+	  inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: its "
+		  "transformed form is an expression macro, which a function "
+		  "call does not select", dc);
+	  inform (DECL_SOURCE_LOCATION (f), "the expression macro %qD",
+		  f);
+	  return;
+	}
+  inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: its "
+	  "transformed form does not accept the arguments", dc);
+}
+
 /* Return an expression for a call to FN (a namespace-scope function,
    or a static member function) with the ARGS.  This may change
    ARGS.  */
@@ -5388,8 +5410,7 @@ build_new_function_call (tree fn, vec<tree, va_gc> **args,
 		 "candidates were discarded after their decorators "
 		 "transformed them", fn);
 	  for (tree dc : decorated_discarded)
-	    inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: its "
-		    "transformed form does not accept the arguments", dc);
+	    decorated_discard_inform (dc);
 	}
       return error_mark_node;
     }
@@ -5591,6 +5612,78 @@ keep_unused_object_arg (tree result, tree obj, tree fn)
 
 /* Build a new call to operator().  This may change ARGS.  */
 
+/* X2: the call of T, the transformed form of FN (a specialization of a
+   decorated operator function template), with the operands ARGS (the
+   object first for a member).  */
+
+static tree
+decorated_operator_call_1 (tree fn, tree t, vec<tree, va_gc> *args,
+			   tsubst_flags_t complain)
+{
+  releasing_vec v (make_tree_vector_copy (args));
+  if (DECL_FUNCTION_MEMBER_P (fn))
+    {
+      tree obj = (*v)[0];
+      v->ordered_remove (0);
+      tree binfo = TYPE_BINFO (DECL_CONTEXT (fn));
+      tree bl = build_baselink (binfo, binfo, t, NULL_TREE);
+      return build_new_method_call (obj, bl, &v, NULL_TREE, LOOKUP_NORMAL,
+				    NULL, complain);
+    }
+  return build_new_function_call (t, &v, complain);
+}
+
+/* X2: *CANDP, selected among CANDIDATES for an operator expression or a
+   call of an object with the operands ARGS (the object first), may be a
+   specialization of a decorated operator function template: it is used
+   in its transformed form, or discarded and the resolution redone, as in
+   build_new_function_call.  Returns the call of the transformed form, or
+   error_mark_node when every candidate was discarded, or NULL_TREE with
+   *CANDP the candidate to use as usual.  */
+
+static tree
+decorated_operator_call (z_candidate **candp, z_candidate *&candidates,
+			 vec<tree, va_gc> *args, bool *any_viable_p,
+			 tsubst_flags_t complain)
+{
+  z_candidate *cand = *candp;
+  auto_vec<tree> discarded;
+  while (cand && flag_metaclass && !(complain & tf_any_viable)
+	 && TREE_CODE (cand->fn) == FUNCTION_DECL
+	 && !cand->rewritten ()
+	 && cp_decorated_spec_p (cand->fn))
+    {
+      tree t = cp_decorated_transform (cand->fn);
+      if (!t || t == cand->fn)
+	break;
+      if (TREE_CODE (t) == TEMPLATE_DECL && DECL_FUNCTION_TEMPLATE_P (t))
+	t = ovl_make (t);
+      if (t != error_mark_node && OVL_P (t)
+	  && (decorated_operator_call_1 (cand->fn, t, args, tf_none)
+	      != error_mark_node))
+	return decorated_operator_call_1 (cand->fn, t, args, complain);
+      discarded.safe_push (cand->fn);
+      cand->viable = 0;
+      candidates = splice_viable (candidates, false, any_viable_p);
+      cand = *any_viable_p ? tourney (candidates, complain) : NULL;
+    }
+  *candp = cand;
+  if (!cand && !discarded.is_empty ())
+    {
+      if (complain & tf_error)
+	{
+	  auto_diagnostic_group d;
+	  error ("no matching function for call to %qD: the remaining "
+		 "candidates were discarded after their decorators "
+		 "transformed them", discarded[0]);
+	  for (tree dc : discarded)
+	    decorated_discard_inform (dc);
+	}
+      return error_mark_node;
+    }
+  return NULL_TREE;
+}
+
 tree
 build_op_call (tree obj, vec<tree, va_gc> **args, tsubst_flags_t complain)
 {
@@ -5719,6 +5812,15 @@ build_op_call (tree obj, vec<tree, va_gc> **args, tsubst_flags_t complain)
   else
     {
       cand = tourney (candidates, complain);
+      if (cand && flag_metaclass)
+	{
+	  releasing_vec ops;
+	  vec_safe_push (ops, obj);
+	  vec_safe_splice (ops, *args);
+	  if (tree d = decorated_operator_call (&cand, candidates, ops,
+						&any_viable_p, complain))
+	    return d;
+	}
       if (cand == 0)
 	{
           if (complain & tf_error)
@@ -7638,6 +7740,16 @@ build_new_op (const op_location_t &loc, enum tree_code code, int flags,
   else
     {
       cand = tourney (candidates, complain);
+      if (cand && flag_metaclass)
+	if (tree d = decorated_operator_call (&cand, candidates, arglist,
+					      &any_viable_p, complain))
+	  {
+	    /* In a template, the expression is resolved again at the
+	       instantiation.  */
+	    if (overload)
+	      *overload = NULL_TREE;
+	    return d;
+	  }
       if (cand == 0)
 	{
 	  if (complain & tf_error)
@@ -8035,6 +8147,19 @@ build_op_subscript (const op_location_t &loc, tree obj,
   else
     {
       cand = tourney (candidates, complain);
+      if (cand && flag_metaclass)
+	{
+	  releasing_vec ops;
+	  vec_safe_push (ops, obj);
+	  vec_safe_splice (ops, *args);
+	  if (tree d = decorated_operator_call (&cand, candidates, ops,
+						&any_viable_p, complain))
+	    {
+	      if (overload)
+		*overload = NULL_TREE;
+	      return d;
+	    }
+	}
       if (cand == 0)
 	{
 	  if (complain & tf_error)
@@ -12503,9 +12628,7 @@ build_new_method_call (tree instance, tree fns, vec<tree, va_gc> **args,
 		     "candidates were discarded after their decorators "
 		     "transformed them", decorated_discarded[0]);
 	      for (tree dc : decorated_discarded)
-		inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: "
-			"its transformed form does not accept the arguments",
-			dc);
+		decorated_discard_inform (dc);
 	    }
 	  call = error_mark_node;
 	  if (fn_p)

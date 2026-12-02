@@ -5115,3 +5115,133 @@ Decision of 2026-12-02 (for metalib's dual mode), mirroring
 - Both throw `std::meta::exception` (from `<meta>`, after the predicate)
   for any other token.
 - Test: `g++.dg/token-injection/token-bound-elements.C`.
+
+## Fixes from combination test round 2
+
+Branch `combo2-fixes` on `eb3eedac585`. Reproducers in
+`/opt/p3294/scratch/combo2/`. Tests: `token-injection/deferred-region-constructs.C`,
+`macro-function-body-of.C`, `splice-interpolated-constant.C`,
+`receiver-type-id.C`, `receiver-type-id-lexical.C`;
+`decorators/static-member-inline.C`, `operator-templates.C`,
+`ctor-member-bodies.C`, `neg-friend.C`, `diag-reserved-names.C`.
+
+### 1. Deferred regions (rest-of-block deferral parsed as template code)
+
+The declarations of a region have the specialization as their context
+(`current_function_decl` stays the specialization), which several places of
+the template machinery did not expect.
+
+- **Structured bindings** (ICE): `cp_region_end` popped the scopes of the
+  region without reversing their names, so `DECL_CHAIN` of the base
+  variable did not lead to the names (`tsubst_decomp_names`: "only 0 names
+  provided", then a segfault). The region scopes are now popped with
+  `reverse` = 1, as `do_poplevel` does.
+- **Implicit captures of region variables**: `cp_region_local_p` compared
+  `DECL_CONTEXT` with `current_function_decl`, which inside a lambda body is
+  the `operator()`, so `u` was not dependent there and `mark_used` asked for
+  its deduced type. The function of the region is now kept in
+  `cp_region_fn` (set by `cp_region_begin`, restored by
+  `cp_late_parse_cache`). The known-argument probe (`cp_region_known_r`)
+  maps a normal capture proxy to the stand-in of the captured variable (an
+  operator in `[=] { return u.v + 1; }` was an ICE in
+  `register_local_specialization`); an init-capture makes the probe give up
+  (`error_mark_node`, as for a pack).
+- **Labels**: the region parse defined its labels in the function's label
+  table and the substitution defined them again ("duplicate label", "jump
+  to label skips initialization"). The table is swapped out for the parse
+  (`cp_function_chain->x_named_labels`), so only the substitution defines
+  the labels.
+- **Local typedefs** (`using U = decltype(u); U x{};`): `tsubst` of a
+  typedef type treated a function-scope typedef whose function is not a
+  template as non-template code and returned the dependent type. A local
+  specialization of the typedef is now used whenever there is one.
+- **Local classes** (`Local::f(u)`): the `typename` probe of a qualified
+  name with a dependent scope substituted the scope with the known
+  arguments, which instantiated the local class and declared it in the
+  region scope next to the pattern ("conflicting declaration"). A local
+  class is looked into as it is.
+
+### 2. Decorators
+
+- **Inline static data member** (ICE in `varpool_node::get`): the neutered
+  prototype stayed `DECL_NOT_REALLY_EXTERN` on `pending_statics`, so
+  `c_parse_final_cleanups` reset `DECL_EXTERNAL` and then asked the varpool
+  about a variable that is neither static nor external.
+  `cp_metaclass_neuter_variable` clears the flag.
+- **Operator templates**: `build_new_op`, `build_op_call` and
+  `build_op_subscript` now treat a selected specialization of a decorated
+  operator function template like `build_new_function_call` does
+  (`decorated_operator_call`, `call.cc`): its transformed form is called
+  with the operands (a member: `build_new_method_call` on a baselink of the
+  transformed functions, the first operand as object); if that does not
+  accept them the candidate is discarded and `tourney` runs again. In a
+  template a non-dependent operator expression that used a transformed
+  form keeps no overload (`*overload = NULL_TREE`), so it is resolved again
+  at the instantiation. A rewritten candidate (reversed `==`, `<=>`) is not
+  transformed.
+- **Member operator templates**: `cp_decorated_parse_class` renamed only
+  identifiers equal to the template's name; an operator-function-id
+  (`operator` and up to three tokens whose spelling, `cpp_type2name` or the
+  keyword, gives the name: `operator()`, `operator[]`, `operator new[]`)
+  is now replaced by the reserved name too.
+- **Constructors**: `cp_parser_decorated_declaration` recognizes a
+  member-declaration that declares a constructor (decl-specifiers
+  `explicit` [with its condition], `constexpr`, `consteval`, `inline`, then
+  the class name and `(`) and parses the prototype in a reserved class
+  named like the class, whose constructor it then is. Diagnostics hide such
+  a class (a nested class with the name of the enclosing class cannot be
+  written).
+- **Bodies of member prototypes are not parsed**: after the reserved class
+  of a member prototype is finished, its functions are taken off the
+  queue of member function bodies. They named members of the real class,
+  which are not members of the reserved class ("invalid use of non-static
+  data member", "class has no field named"); every decorated member
+  function with a body that used a member was affected. The decorators run
+  before the bodies of the class are parsed anyway (KNOWN_ISSUES 204).
+- **Friends**: "decorators on friend declarations are not implemented
+  yet", and the declaration is parsed without its decorators. A hidden
+  friend prototype would be declared in the enclosing namespace, where the
+  result declares the same function again.
+
+### 3. `function_body_of` of a function defined by a macro expansion
+
+A function defined by a namespace-scope macro call `m!()` ends where the
+expansion ends: the token after its body is the token after the call,
+reached through the jump at the end of the expansion buffer, so the range
+was not in one buffer and was not recorded. `token_refl_end` (used by
+`cp_parser_note_tokens`) takes the end of the buffer instead when the
+buffer ends with a jump that leads to that token.
+
+### 4. Diagnostics
+
+- `error.cc`: `dump_scope` skips reserved prototype scopes
+  (`reserved_prototype_scope_p`: the namespace
+  `__details_metafunction_generated` and its numbered namespaces, classes
+  `__details_metafunction_generated_N`, the constructor class above); an
+  alias declared in such a scope (the binding of a template parameter of a
+  transformed specialization) is printed as its name, `'T' {aka 'struct
+  A'}`; `dump_function_name` prints a transformed member
+  `__decorated_<mangled>` as the specialization it was made for
+  (`cp_decorated_spec_of_name`, a map filled by `cp_decorated_transform`).
+- The discard note says when the transformed form is an expression macro
+  ("its transformed form is an expression macro, which a function call does
+  not select", with a note on the macro): `decorated_discard_inform`.
+- An injected buffer records the macro whose expansion it holds
+  (`macro_fn`, from `cp_macro_last_fn` set by `cp_macro_evaluate`) and
+  whether it holds the final result of decorators (`decorator`). After "in
+  expansion of macro M", if M was declared by such a buffer, the context
+  says "macro M was declared by the result of the decorators here" at the
+  decorator (`next_token_injection_site` returns that site).
+
+### 5. Minor
+
+- In injected tokens, `[: \(r) :]` where `r` reflects a value that is
+  itself a reflection (`reflect_constant(c)`) puts the value `c` in the
+  splice: the same as `[: \(c) :]` (`cp_materialize_injection`).
+- The receiver form as a type-id (`using X = obj.type_of!();`): at the
+  start of a type-specifier-seq, `name . name !` or `name -> name !` is
+  handed to `cp_parser_receiver_macro_in_place` (kind -1, which now also
+  passes the slot for a dependent call, so a dependent receiver in a
+  function template defers the statement). Both lookup modes.
+
+KNOWN_ISSUES 204, 216, 226 updated; 275-280.

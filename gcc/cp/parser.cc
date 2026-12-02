@@ -970,6 +970,7 @@ note_token_reflection_range (tree decl, unsigned first, unsigned last,
 
 static bool token_refl_base (cp_token *, cp_token *, cp_token **,
 			     unsigned *);
+static cp_token *token_refl_end (cp_token *, cp_token *);
 
 /* Likewise for the tokens [FIRST, LAST) of the main lexer's buffer or of
    one buffer of injected tokens (token_refl_base).  */
@@ -980,9 +981,10 @@ cp_parser_note_tokens (tree decl, cp_token *first, cp_token *last,
 {
   cp_token *base;
   unsigned off;
-  if (!flag_token_reflections
-      || !decl
-      || last < first
+  if (!flag_token_reflections || !decl)
+    return;
+  last = token_refl_end (first, last);
+  if (last < first
       || !token_refl_base (first, last, &base, &off))
     return;
   note_token_reflection_range (decl, off + (first - base),
@@ -5187,6 +5189,9 @@ cp_parser_new (cp_lexer *lexer)
    outermost class is complete.  */
 static GTY(()) vec<injected_buffer, va_gc> *injected_buffers;
 
+/* The macro evaluated last, for the buffer of its expansion.  */
+static GTY(()) tree cp_macro_last_fn;
+
 /* Token reflections of code parsed from injected tokens (a copy of user
    code that a decorator or macro re-emits, a queued injection): for each
    injected buffer whose pristine tokens have been appended to
@@ -5236,6 +5241,29 @@ token_refl_base (cp_token *first, cp_token *last, cp_token **base,
       return true;
     }
   return false;
+}
+
+/* LAST, or the end of the buffer of a spliced macro expansion that FIRST
+   is in when LAST is the token after the call (reached through the jump
+   that ends the buffer): a declaration that ends where the expansion
+   ends.  */
+
+static cp_token *
+token_refl_end (cp_token *first, cp_token *last)
+{
+  for (unsigned i = vec_safe_length (injected_buffers); i-- > 0;)
+    {
+      cp_token *start = (*injected_buffers)[i].tokens->address ();
+      cp_token *end = start + (*injected_buffers)[i].tokens->length ();
+      if (first < start || first >= end)
+	continue;
+      if ((last < start || last >= end)
+	  && end[-1].type == CPP_SPLICE_JUMP
+	  && cp_token_settle (end - 1) == last)
+	return end - 1;
+      break;
+    }
+  return last;
 }
 
 /* The injections being parsed: a lexer reading from an injected buffer
@@ -5292,7 +5320,8 @@ cp_current_injection_buffer (void)
    innermost first.  Start with *IT == -2.  */
 
 bool
-next_token_injection_site (int *it, location_t *loc, tree *macro)
+next_token_injection_site (int *it, location_t *loc, tree *macro,
+			   location_t *decl_site)
 {
   int i = *it;
   if (i == -2)
@@ -5302,6 +5331,18 @@ next_token_injection_site (int *it, location_t *loc, tree *macro)
   *loc = (*injected_buffers)[i].site;
   *macro = (*injected_buffers)[i].macro;
   *it = (*injected_buffers)[i].parent;
+  /* A macro declared by the result of decorators: where they were.  */
+  if (decl_site)
+    {
+      *decl_site = UNKNOWN_LOCATION;
+      if (tree fn = (*injected_buffers)[i].macro_fn)
+	{
+	  int d = get_discriminator_from_loc (DECL_SOURCE_LOCATION (fn));
+	  if (d > 0 && (unsigned) d <= injected_buffers->length ()
+	      && (*injected_buffers)[d - 1].decorator)
+	    *decl_site = (*injected_buffers)[d - 1].site;
+	}
+    }
   return true;
 }
 
@@ -5692,8 +5733,13 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
       cpp_ttype next = i + 1 < n ? (*src)[i + 1].type : CPP_EOF;
       if (prev == CPP_OPEN_SPLICE && next == CPP_CLOSE_SPLICE)
 	{
-	  /* [: \(r) :]  */
-	  vec_safe_push (buf, tok);
+	  /* [: \(r) :].  When R reflects a value that is itself a
+	     reflection (reflect_constant (c)), the operand of the splice is
+	     that value, as it is written for any other constant.  */
+	  cp_token nt = tok;
+	  if (REFLECT_EXPR_P (h))
+	    nt.u.value = h;
+	  vec_safe_push (buf, nt);
 	  continue;
 	}
       if (prev == CPP_REFLECT_OP)
@@ -5808,7 +5854,10 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 	(*buf)[k].purged_p = true;
     }
   injected_buffer b
-    = { buf, site, cp_current_injection_buffer (), macro, pristine };
+    = { buf, site, cp_current_injection_buffer (), macro, pristine,
+	macro && cp_macro_last_fn && DECL_NAME (cp_macro_last_fn) == macro
+	? cp_macro_last_fn : NULL_TREE, false };
+  cp_macro_last_fn = NULL_TREE;
   vec_safe_push (injected_buffers, b);
   return cp_token_cache_new (buf->address () + splice_p,
 			     buf->address () + buf->length () - 1);
@@ -7159,6 +7208,7 @@ cp_macro_evaluate (tree decl, tree name, location_t site, location_t name_loc,
 						tf_warning_or_error);
 	    if (!error_operand_p (call))
 	      result = cxx_constant_value (call);
+	    cp_macro_last_fn = fn;
 	  }
       }
     macro_contexts.pop ();
@@ -7670,8 +7720,14 @@ cp_late_parse_cache (cp_token_cache *cache, tree parms, tree targs, int mode,
   int region_levels = 0;
   tree region_stmts = NULL_TREE;
   temp_override<tree> ovra (cp_region_args);
+  temp_override<tree> ovrf (cp_region_fn);
+  /* The labels the region parse defines are those of the template code:
+     the substitution defines them in the function.  */
+  hash_table<named_label_hash> *region_labels = NULL;
   if (region_p)
     {
+      region_labels = cp_function_chain->x_named_labels;
+      cp_function_chain->x_named_labels = NULL;
       region_levels = cp_region_begin (parms, targs);
       region_stmts = push_stmt_list ();
       cp_region_args = targs;
@@ -7752,6 +7808,7 @@ cp_late_parse_cache (cp_token_cache *cache, tree parms, tree targs, int mode,
       cp_region_args = NULL_TREE;
       region_stmts = pop_stmt_list (region_stmts);
       cp_region_end (region_levels);
+      cp_function_chain->x_named_labels = region_labels;
     }
 
   pop_unparsed_function_queues (p);
@@ -9313,7 +9370,7 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
       tree seq = cp_parser_macro_call (parser, receiver,
 				       dot_tok->type == CPP_DEREF, &site,
 				       &name, object,
-				       kind == 0 ? &dependent : NULL);
+				       kind <= 0 ? &dependent : NULL);
       if (cp_macro_call_keep_receiver)
 	{
 	  cp_parser_splice (parser, cp_macro_call_name_start, seq, site, name,
@@ -37382,8 +37439,17 @@ cp_parser_type_specifier_seq (cp_parser* parser,
   /* Clear the TYPE_SPECIFIER_SEQ.  */
   clear_decl_specs (type_specifier_seq);
 
-  /* M4, F3: macro calls are replaced by their expansions first.  */
-  while (cp_parser_splice_macro (parser, -1))
+  /* M4, F3: macro calls are replaced by their expansions first.  Also the
+     receiver form name.m!(...) / name->m!(...) (a type-id such as
+     `using X = obj.type_of!();'), which no type can start with.  */
+  while (cp_parser_splice_macro (parser, -1)
+	 || (flag_proc_macro
+	     && cp_lexer_next_token_is (parser->lexer, CPP_NAME)
+	     && (cp_lexer_nth_token_is (parser->lexer, 2, CPP_DOT)
+		 || cp_lexer_nth_token_is (parser->lexer, 2, CPP_DEREF))
+	     && cp_lexer_nth_token_is (parser->lexer, 3, CPP_NAME)
+	     && cp_lexer_nth_token_is (parser->lexer, 4, CPP_NOT)
+	     && cp_parser_receiver_macro_in_place (parser, -1)))
     ;
 
   flags |= CP_PARSER_FLAGS_OPTIONAL;
@@ -39239,13 +39305,16 @@ cp_metaclass_push_reserved_namespace (void)
    (cp_metaclass_reserved_scope); end it with finish_struct.  */
 
 static tree
-cp_metaclass_begin_reserved_class (tree context)
+cp_metaclass_begin_reserved_class (tree context, tree name = NULL_TREE)
 {
   char buf[64];
   sprintf (buf, "__details_metafunction_generated_%u",
 	   metaclass_scope_count++);
   tree scope = make_class_type (RECORD_TYPE);
-  tree tdef = create_implicit_typedef (get_identifier (buf), scope);
+  /* NAME: the prototype of a constructor of CONTEXT is parsed in a
+     reserved class of the same name, whose constructor it then is.  */
+  tree tdef = create_implicit_typedef (name ? name : get_identifier (buf),
+				       scope);
   DECL_CONTEXT (tdef) = context;
   TYPE_CONTEXT (scope) = context;
   xref_basetypes (scope, NULL_TREE);
@@ -39693,6 +39762,10 @@ cp_metaclass_neuter_variable (tree var)
     n->remove ();
   DECL_EXTERNAL (var) = 1;
   TREE_STATIC (var) = 0;
+  /* An inline static data member is on pending_statics: really extern,
+     so c_parse_final_cleanups does not emit it.  */
+  if (DECL_LANG_SPECIFIC (var))
+    DECL_NOT_REALLY_EXTERN (var) = 0;
 }
 
 /* The entity that the declaration parsed into the reserved scope SCOPE
@@ -39886,6 +39959,7 @@ cp_parser_metaclass_final (cp_parser *parser, int where, tree seq,
   cp_token_cache *cache = cp_materialize_injection (seq, loc, where == 1);
   if (!cache)
     return;
+  injected_buffers->last ().decorator = true;
   cp_parser_push_lexer_for_tokens (parser, cache);
   if (where == 1)
     cp_parser_member_specification_opt (parser);
@@ -40281,6 +40355,9 @@ static GTY(()) hash_map<tree, tree> *decorated_templates;
    a variable), error_mark_node if the transformation failed, or
    NULL_TREE while it is being transformed.  */
 static GTY(()) hash_map<tree, tree> *decorated_specializations;
+/* The reserved names of the transformed members of decorated member
+   templates, and the specialization each is for.  */
+static GTY(()) hash_map<tree, tree> *decorated_reserved_names;
 
 /* The declaration DECL of a function or variable template has been parsed
    with the decorators EXPRS before it; WRITTEN is its tokens after them.  */
@@ -40477,6 +40554,37 @@ cp_decorated_parse_class (tree cls, tree parms, tree args, tree seq,
   for (unsigned i = 0; i < vec_safe_length (v); ++i)
     if ((*v)[i].type == CPP_NAME && (*v)[i].u.value == name)
       (*v)[i].u.value = reserved;
+    else if ((*v)[i].keyword == RID_OPERATOR && IDENTIFIER_OVL_OP_P (name))
+      {
+	/* An operator-function-id: `operator' and the tokens of the
+	   operator become the reserved name.  */
+	char buf[64] = "operator";
+	for (unsigned k = 1; k <= 3 && i + k < v->length (); ++k)
+	  {
+	    cp_token &t = (*v)[i + k];
+	    const char *s;
+	    if (t.type == CPP_KEYWORD)
+	      {
+		strcat (buf, " ");
+		s = IDENTIFIER_POINTER (t.u.value);
+	      }
+	    else if (t.type == CPP_NAME || t.type == CPP_EOF)
+	      break;
+	    else
+	      s = (const char *) cpp_type2name (t.type, t.flags);
+	    if (strlen (buf) + strlen (s) + 1 >= sizeof buf)
+	      break;
+	    strcat (buf, s);
+	    if (!strcmp (buf, IDENTIFIER_POINTER (name)))
+	      {
+		(*v)[i].type = CPP_NAME;
+		(*v)[i].keyword = RID_MAX;
+		(*v)[i].u.value = reserved;
+		v->block_remove (i + 1, k);
+		break;
+	      }
+	  }
+      }
   tree renamed = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, v));
   cp_token_cache *cache = cp_materialize_injection (renamed, loc, false);
   if (!cache)
@@ -40630,6 +40738,9 @@ cp_decorated_transform (tree spec)
 			      i ? suffix : "", NULL);
 	    tree reserved = get_identifier (r);
 	    free (r);
+	    if (!decorated_reserved_names)
+	      decorated_reserved_names = hash_map<tree, tree>::create_ggc (8);
+	    decorated_reserved_names->put (reserved, spec);
 	    cp_decorated_parse_class (cls, DECL_TEMPLATE_PARMS (tmpl), args,
 				      seq, name, reserved, loc);
 	    e = cp_decorated_class_entity (cls, reserved);
@@ -40666,6 +40777,19 @@ cp_decorated_transform (tree spec)
   }
   decorated_specializations->put (spec, result);
   return result;
+}
+
+/* The specialization of a decorated member template whose transformed
+   members are named NAME (__decorated_...), or NULL_TREE: diagnostics
+   show it instead.  */
+
+tree
+cp_decorated_spec_of_name (tree name)
+{
+  if (!decorated_reserved_names || !name)
+    return NULL_TREE;
+  tree *p = decorated_reserved_names->get (name);
+  return p ? *p : NULL_TREE;
 }
 
 /* SPEC, a specialization of a decorated function template, is named as a
@@ -40793,15 +40917,78 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
     }
   else
     {
+      /* A member-declaration that declares a constructor or a friend:
+	 the decl-specifiers, then the class name and `('.  */
+      bool ctor_p = false, friend_p = false;
+      if (where == 1)
+	for (unsigned n = 1; ; ++n)
+	  {
+	    cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
+	    if (t->keyword == RID_FRIEND)
+	      friend_p = true;
+	    else if (t->keyword == RID_EXPLICIT
+		     && cp_lexer_peek_nth_token (parser->lexer, n + 1)->type
+			== CPP_OPEN_PAREN)
+	      {
+		/* explicit(...) */
+		unsigned depth = 0;
+		for (++n; ; ++n)
+		  {
+		    cpp_ttype ty = cp_lexer_peek_nth_token (parser->lexer,
+							    n)->type;
+		    if (ty == CPP_OPEN_PAREN)
+		      ++depth;
+		    else if (ty == CPP_CLOSE_PAREN && --depth == 0)
+		      break;
+		    else if (ty == CPP_EOF)
+		      break;
+		  }
+	      }
+	    else if (t->keyword == RID_EXPLICIT || t->keyword == RID_CONSTEXPR
+		     || t->keyword == RID_CONSTEVAL || t->keyword == RID_INLINE)
+	      ;
+	    else
+	      {
+		ctor_p = (t->type == CPP_NAME
+			  && t->u.value == constructor_name (current_class_type)
+			  && (cp_lexer_peek_nth_token (parser->lexer, n + 1)->type
+			      == CPP_OPEN_PAREN));
+		break;
+	      }
+	  }
+      if (friend_p)
+	{
+	  error_at (loc, "decorators on friend declarations are not "
+		    "implemented yet");
+	  cp_parser_member_declaration (parser);
+	  decorator_roots->truncate (roots);
+	  return;
+	}
       tree scope = (where == 1
-		    ? cp_metaclass_begin_reserved_class (current_class_type)
+		    ? cp_metaclass_begin_reserved_class
+			(current_class_type,
+			 ctor_p ? constructor_name (current_class_type)
+			 : NULL_TREE)
 		    : cp_metaclass_push_reserved_namespace ());
       if (where == 1)
 	cp_parser_member_declaration (parser);
       else
 	cp_parser_declaration (parser, NULL_TREE);
       if (where == 1)
-	scope = finish_struct (scope, NULL_TREE);
+	{
+	  scope = finish_struct (scope, NULL_TREE);
+	  /* The bodies and mem-initializers of the prototype are not
+	     parsed: the members of the class they name are not members of
+	     the reserved class.  The decorators run before the bodies of
+	     the class are parsed anyway.  */
+	  vec<tree, va_gc> *fns = unparsed_funs_with_definitions;
+	  unsigned k = 0;
+	  for (unsigned j = 0; j < vec_safe_length (fns); ++j)
+	    if (DECL_CONTEXT ((*fns)[j]) != scope)
+	      (*fns)[k++] = (*fns)[j];
+	  if (fns)
+	    fns->truncate (k);
+	}
       else
 	{
 	  pop_namespace ();
@@ -46798,7 +46985,11 @@ cp_parser_lookup_name (cp_parser *parser, tree name,
 	     type is seen with the known template arguments.  */
 	  if (!tag_type && cp_region_args && TYPE_P (scope))
 	    {
-	      tree known = cp_region_known_type (scope);
+	      /* A local class of the template is looked into as it is:
+		 substituting it would declare its instantiation here.  */
+	      tree known = (CLASS_TYPE_P (scope)
+			    && decl_function_context (TYPE_MAIN_DECL (scope))
+			    ? scope : cp_region_known_type (scope));
 	      if (known != error_mark_node
 		  && CLASS_TYPE_P (known)
 		  && COMPLETE_TYPE_P (complete_type (known)))

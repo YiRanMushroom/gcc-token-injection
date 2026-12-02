@@ -9740,7 +9740,8 @@ extern int cxx_decorator_evaluation;
 extern void cp_decorated_class_instantiated (tree, tree, tree);
 extern void cp_decorated_complete_args (tree);
 extern void cp_decorated_complete_type (tree);
-extern bool next_token_injection_site (int *, location_t *, tree *);
+extern bool next_token_injection_site (int *, location_t *, tree *,
+				       location_t *);
 extern bool cp_immediate_injection (tree, tree, location_t);
 /* M6: injection during template instantiation.  */
 extern void cp_begin_class_instantiation_injection (tree, tree);
@@ -9748,6 +9749,7 @@ extern void cp_end_class_instantiation_injection (void);
 extern bool cp_metaclass_template_p (tree);
 extern bool cp_decorated_spec_p (tree);
 extern tree cp_decorated_transform (tree);
+extern tree cp_decorated_spec_of_name (tree);
 extern tree cp_decorated_function_value (tree, tsubst_flags_t);
 extern tree cp_metaclass_instantiate (tree, tree);
 extern void cp_metaclass_inject_members (tree, tree);
@@ -9763,6 +9765,7 @@ extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);
 extern void macro_expr_set_defaulted (tree);
 extern tree cp_region_args;
+extern tree cp_region_fn;
 extern int cp_region_begin (tree, tree);
 extern void cp_region_end (int);
 extern void cp_region_tsubst (tree, tree);

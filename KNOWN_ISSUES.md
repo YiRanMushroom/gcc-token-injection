@@ -1384,7 +1384,9 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
 204. **A member function prototype has no body when the decorator runs**:
     member function bodies wait for the outermost class, so a decorator on
     a member function sees its declaration only (`function_body_of`
-    throws).
+    throws). Since combination test round 2 the bodies and
+    mem-initializers of member prototypes are not parsed at all (they name
+    members of the real class, not of the reserved class).
 205. **At block scope and in class templates, intermediate results must
     be one class definition**; base-clauses in decorator results of class
     templates are ignored (the bases come from the template-head).
@@ -1404,10 +1406,12 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
 216. **Only calls through ordinary overload resolution use transformed
     specializations**: `build_new_function_call` (non-member calls, ADL
     included), member calls (`build_new_method_call`, decorators-3),
-    address-of and explicit instantiation. Operator calls (`build_new_op`),
-    function templates named in `decltype`-only or `requires` checks still
-    go through the same call path but the transformation then happens in
-    that unevaluated context, with hard errors.
+    operator expressions, object calls and subscripts (`build_new_op`,
+    `build_op_call`, `build_op_subscript`, combination test round 2; before,
+    `x + y` silently used the written form), address-of and explicit
+    instantiation. Function templates named in `decltype`-only or
+    `requires` checks go through the same call path but the transformation
+    then happens in that unevaluated context, with hard errors.
 217. **Address-of uses the specialization's type as written**: a
     decorator that changes the signature makes `&f<int>` an error even when
     a target type would match the transformed function.
@@ -1460,8 +1464,14 @@ arguments of an expression macro call that waits: resolved, 223).
     same instantiation) are seen as themselves, with their real types:
     code that uses them is checked when the region is parsed.
 226. **Lambdas, local classes and labels in a region** are created as
-    template code inside a function that is not a template pattern; only
-    simple lambdas were tried.
+    template code inside a function that is not a template pattern.
+    Combination test round 2 fixed and tests structured bindings, implicit
+    and explicit captures (`[&]`, `[=]`, generic, `-> int`, a captured
+    reference), labels and `goto`, local typedefs and a local class with a
+    static member function (`deferred-region-constructs.C`). An operator
+    in a lambda of a region that names an init-capture is not probed for an
+    operator macro; a qualified name whose scope is a local class of the
+    region is looked up in the pattern.
 227. **Known-argument probes instantiate.**  To see which macro a call or
     an operator in a region selects, the receiver, the arguments or the
     operator expression are substituted once more with the arguments in an
@@ -1723,3 +1733,31 @@ interface only; the structured interface carries bound elements both ways.
 274. **`depend_on_file` with modules**: the path goes to the ordinary
      dependency list; P1689 module dependency output (`-fdeps-format`) was
      not checked.
+
+## Combination test round 2
+
+275. **Decorators on friend declarations are not implemented**: "decorators
+     on friend declarations are not implemented yet"; the declaration is
+     parsed without them (`decorators/neg-friend.C`). Destructors and
+     conversion functions as decorated declarations were not tried.
+276. **A decorated constructor's prototype** is the constructor of a
+     reserved class named like the class; it is recognized from the tokens
+     (`explicit`, `explicit(...)`, `constexpr`, `consteval`, `inline`, then
+     the class name and `(`); attributes before the class name are not
+     skipped. Its mem-initializers and body are never parsed (as for every
+     member prototype since this round), so errors in them are reported
+     only if the decorator re-emits them.
+277. **Receiver form as a type-id**: only a one-identifier receiver at the
+     start of a type-specifier-seq (`obj.m!()`, `p->m!()`); `f().m!()` or
+     `a.b.m!()` in a type-id is still parsed as a type.
+278. **"macro M was declared by the result of the decorators"** is said only
+     for a macro declared directly by the tokens of the final result (not
+     by a queued injection or a further macro in it), and only on the "in
+     expansion of macro" lines of the injection chain, not for the
+     innermost macro being evaluated (`cp_macro_evaluating_name`).
+279. **`[: \(reflect_constant(c)) :]`** takes the value only when the
+     reflected value is itself a reflection; outside of injected tokens the
+     splice is as before.
+280. **Operator expressions with decorated operator templates** use the
+     transformed form (216); a rewritten candidate (reversed or synthesized
+     comparison) is used as written.
