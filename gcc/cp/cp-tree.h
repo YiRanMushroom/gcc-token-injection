@@ -9728,6 +9728,11 @@ extern tree process_metafunction (const constexpr_ctx *, tree, tree,
 extern tree native_reflect_query (location_t, const constexpr_ctx *, int,
 				  tree, const char **);
 extern tree cxx_eval_native_invoke (const constexpr_ctx *, tree, char **);
+extern tree invoke_callee (tree, char **);
+extern char *invoke_name (tree);
+extern tree invoke_param_type (tree, unsigned);
+extern tree invoke_build_call (tree, vec<tree, va_gc> *, char **);
+extern tree invoke_result_reflection (tree, char **);
 extern tree cxx_native_call_caller (void);
 extern tree native_access_context (location_t, int, tree);
 extern hashval_t native_reflection_hash (tree);

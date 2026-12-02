@@ -201,3 +201,106 @@ read_text (const tin_api *api, tin_seq args, tin_seq *result)
     return seq;
   });
 }
+
+// Version 3 of the table: invoke by reflection.
+
+// \(^^lib::square) \(^^lib::twice) -> facts computed by calling functions
+// of v3.cpp given as reflections, as constexpr variables that v3.cpp
+// checks; the failures as their messages.
+tin_result
+v3_facts (const tin_api *api, tin_seq args, tin_seq *result)
+{
+  return tin::run<3> (api, args, result, [api] (tin::token_sequence in) {
+    tin::info square = in[0].entity ();  // passed as an argument
+    tin::info twice = in[1].entity ();   // a function template
+    tin::token_sequence out;
+    auto num = [&] (const char *name, long long v) {
+      out += std::string ("constexpr long long ") + name + " = "
+             + std::to_string (v) + ";";
+    };
+    auto text = [&] (const char *name, std::string_view v) {
+      out += std::string ("constexpr const char *") + name + " = \""
+             + std::string (v) + "\";";
+    };
+    auto error = [&] (const char *name, auto f) {
+      std::string msg = "no error";
+      try { f (); }
+      catch (const tin::exception &e) { msg = e.what (); }
+      text (name, msg);
+    };
+    using tin::info;
+    using tin::invoke;
+    using tin::lookup;
+
+    // extract<T> through substitute + invoke by reflection.
+    num ("ex_int", tin::extract<int> (tin::reflect_constant (42)));
+    num ("ex_bool", tin::extract<bool> (tin::reflect_constant (true)));
+    num ("ex_char", tin::extract<char> (tin::reflect_constant ('c')));
+    num ("ex_double_x4",
+         (long long) (tin::extract<double> (tin::reflect_constant (2.5)) * 4));
+    text ("ex_string", tin::extract<std::string> (
+            invoke<info> ("reflect_constant_string", "abc")));
+    // A std::meta function template called by reflection: T deduced as
+    // long long from INT.
+    info i42 = invoke<info> (lookup ("std::meta::reflect_constant"), 42);
+    num ("ex_info_is_value", invoke<bool> ("is_value", i42)
+                             && tin::extract<long long> (i42) == 42);
+
+    // A user's constexpr function: passed in as an entity token, found by
+    // lookup; a static member function.
+    num ("sq", invoke<int> (square, 7));
+    num ("sq_lookup", invoke<int> (lookup ("lib::square"), 8));
+    num ("sq_same", lookup ("lib::square") == square);
+    num ("st", invoke<int> (lookup ("lib::S::st"), 1));
+    // A function template: deduction from the arguments (INT is long
+    // long, DOUBLE double), or substitute first.
+    num ("tw", invoke<long long> (twice, 21));
+    num ("tw_double_x4", (long long) (invoke<double> (twice, 1.25) * 4));
+    num ("tw_short",
+         invoke<int> (tin::substitute (twice, { lookup ("short") }), 9));
+
+    // Reflections as arguments: the value where the parameter is not info.
+    num ("sq_value", invoke<int> (square, tin::reflect_constant (5)));
+    num ("sq_variable", invoke<int> (square, lookup ("lib::g")));
+    num ("tw_value", invoke<int> (twice, tin::reflect_constant (6)));
+    num ("add_info", invoke<int> (lookup ("lib::add_info"),
+                                  tin::reflect_constant (4),
+                                  tin::reflect_constant (6)));
+
+    // Results without a kind of their own: reflections.
+    info green = invoke<info> (lookup ("lib::pick"), 1);
+    num ("green_is_value", invoke<bool> ("is_value", green));
+    out += "constexpr auto picked = ";
+    out += green;
+    out += ";";
+    info made = invoke<info> (lookup ("lib::mk"), 3);
+    out += "constexpr auto made = ";
+    out += made;
+    out += ";";
+    info ref = invoke<info> (lookup ("lib::ref_g"));
+    num ("ref_is_object", invoke<bool> ("is_object", ref));
+    num ("ref_value", tin::extract<int> (ref));
+    // Pointer to char and std::string: STRING; void: NONE.
+    text ("hello", invoke<std::string_view> (lookup ("lib::hello")));
+    text ("str3", invoke<std::string_view> (lookup ("lib::str"), 3));
+    invoke<void> (lookup ("lib::nothing"));
+    tin_value none {};
+    api->invoke_info (lookup ("lib::nothing").handle (), nullptr, 0, &none);
+    num ("void_kind", none.kind);
+
+    // Failures.
+    error ("e_not_fn", [&] { invoke<int> (lookup ("lib::pt"), 1); });
+    error ("e_deduce", [&] { invoke<int> (twice); });
+    error ("e_no_match", [&] { invoke<int> (square, "seven"); });
+    error ("e_arg", [&] { invoke<int> (square, lookup ("int")); });
+    error ("e_not_constant",
+           [&] { invoke<int> (lookup ("lib::runtime_only"), 1); });
+    error ("e_throw", [&] { invoke<int> (lookup ("lib::thrower"), 1); });
+    error ("e_meta_throw",
+           [&] { invoke<int> (lookup ("lib::meta_thrower")); });
+    error ("e_not_structural", [&] { invoke<info> (lookup ("lib::ints")); });
+    error ("e_result_kind", [&] { invoke<int> (lookup ("lib::hello")); });
+    error ("e_member", [&] { invoke<int> (lookup ("lib::S::mem"), 1); });
+    return out;
+  });
+}

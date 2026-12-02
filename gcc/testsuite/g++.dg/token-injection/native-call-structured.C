@@ -49,9 +49,16 @@ constexpr auto v8 = native_call (^^t1, ^^{ a \(x) }); // { dg-error "the token s
 tin_result w1 (const char *);
 constexpr auto w = native_call (^^w1, ^^{ }); // { dg-error "no native macro library is loaded" }
 
-// The C header: the layout of std::meta::native_result, version 2.
+// The C header: the layout of std::meta::native_result, version 3 (the
+// members of version 2 where they were, invoke_info appended).
 static_assert (sizeof (tin_result) == sizeof (std::meta::native_result));
-static_assert (TIN_API_VERSION == 2);
+static_assert (TIN_API_VERSION == 3);
+static_assert (offsetof (tin_api, invoke_info)
+	       == offsetof (tin_api, depend_on_file) + sizeof (void *));
+static_assert (offsetof (tin_api, invoke) == 2 * 4 + 27 * sizeof (void *));
+static_assert (TIN_VALUE_LIST == 9);
+static_assert (offsetof (tin_api, seq_append_value)
+	       == offsetof (tin_api, invoke_info) + 6 * sizeof (void *));
 static_assert (sizeof (tin_value) == 16 && offsetof (tin_value, v) == 8);
 static_assert (TIN_VALUE_ACCESS == 8 && TIN_ACCESS_CURRENT == 2);
 static_assert (offsetof (tin_api, version) == 0);
