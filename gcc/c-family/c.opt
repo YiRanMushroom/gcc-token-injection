@@ -2414,6 +2414,10 @@ ftoken-reflections
 C++ ObjC++ Var(flag_token_reflections) Init(0)
 Enable experimental token reflections (std::meta::function_body_of and friends).  Implies -ftoken-injection.
 
+fdecorator-eager-instantiation
+C++ ObjC++ Var(flag_decorator_eager_instantiation) Init(0)
+Complete a specialization of a class template with per-instantiation void decorators wherever it is named or mentioned in template arguments, and let those decorators inject into namespaces (extension X2).
+
 fmetaclass
 C++ ObjC++ Var(flag_metaclass) Init(0)
 Enable experimental class transformations class(metafn) Name { ... } (extension X2).  Implies -ftoken-injection.

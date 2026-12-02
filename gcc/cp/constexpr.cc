@@ -3061,6 +3061,69 @@ cxx_take_pending_injections (void)
   return q;
 }
 
+/* X2: evaluate the call T to __builtin_annotate (entity, value): add the
+   annotation VALUE to ENTITY now, as if [[=v]] had been written on its
+   declaration.  Allowed where queue_injection is (an evaluation that may
+   have effects), never in a speculative evaluation.  */
+
+static tree
+cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
+		   bool *overflow_p, tree *jump_target)
+{
+  location_t loc = EXPR_LOCATION (t);
+  if (!call_stack.is_empty ())
+    if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
+      if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), "annotate"))
+	loc = EXPR_LOCATION (call_stack.last ());
+  tree args[2];
+  for (int i = 0; i < 2; ++i)
+    {
+      args[i] = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, i),
+					      vc_prvalue, non_constant_p,
+					      overflow_p, jump_target);
+      if (*jump_target)
+	return NULL_TREE;
+      if (*non_constant_p)
+	return t;
+    }
+  if (ctx->manifestly_const_eval == mce_unknown)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  if (!ctx->global->consteval_block)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "%<annotate%> not evaluated from %<consteval%> block, "
+		  "decorator or macro");
+      *non_constant_p = true;
+      return t;
+    }
+  if (!REFLECT_EXPR_P (args[0]) || !REFLECT_EXPR_P (args[1])
+      || (REFLECT_EXPR_KIND (args[1]) != REFLECT_VALUE
+	  && REFLECT_EXPR_KIND (args[1]) != REFLECT_OBJECT
+	  && REFLECT_EXPR_KIND (args[1]) != REFLECT_UNDEF)
+      || TYPE_P (REFLECT_EXPR_HANDLE (args[1]))
+      || (DECL_P (REFLECT_EXPR_HANDLE (args[1]))
+	  && !VAR_P (REFLECT_EXPR_HANDLE (args[1]))))
+    {
+      if (!ctx->quiet)
+	error_at (loc, "second argument of %<annotate%> does not represent "
+		  "a value");
+      *non_constant_p = true;
+      return t;
+    }
+  /* The call has an effect each time, do not cache the caller.  */
+  ctx->global->state_dependent = true;
+  if (!cp_annotate_entity (loc, REFLECT_EXPR_HANDLE (args[0]),
+			   REFLECT_EXPR_HANDLE (args[1])))
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  return void_node;
+}
+
 /* Evaluate the call T to __builtin_queue_injection (seq) or, if NS_P,
    __builtin_queue_injection_ns (ns, seq): remember the token sequence
    until the evaluation of the enclosing consteval block ends.  */
@@ -3104,11 +3167,12 @@ cxx_eval_queue_injection (const constexpr_ctx *ctx, tree t, bool ns_p,
     }
   else if (ns_p
 	   && (!REFLECT_EXPR_P (ns)
-	       || TREE_CODE (REFLECT_EXPR_HANDLE (ns)) != NAMESPACE_DECL))
+	       || (TREE_CODE (REFLECT_EXPR_HANDLE (ns)) != NAMESPACE_DECL
+		   && !CLASS_TYPE_P (REFLECT_EXPR_HANDLE (ns)))))
     {
       if (!ctx->quiet)
 	error_at (loc, "first argument of %<queue_injection%> does not "
-		  "represent a namespace");
+		  "represent a namespace or a class");
     }
   else if (!ctx->global->consteval_block)
     {
@@ -3125,7 +3189,11 @@ cxx_eval_queue_injection (const constexpr_ctx *ctx, tree t, bool ns_p,
     }
   /* The call has an effect each time, do not cache the caller.  */
   ctx->global->state_dependent = true;
-  if (ns)
+  if (ns && TYPE_P (REFLECT_EXPR_HANDLE (ns)))
+    /* X2: a class, from a decorator of that class (checked when the
+       queue is drained).  */
+    ns = TYPE_MAIN_VARIANT (REFLECT_EXPR_HANDLE (ns));
+  else if (ns)
     ns = ORIGINAL_NAMESPACE (REFLECT_EXPR_HANDLE (ns));
   tree e = build_min_nt_loc (loc, COMPOUND_EXPR, ns, seq);
   ctx->global->injection_queue
@@ -3269,6 +3337,10 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
 					 == CP_BUILT_IN_QUEUE_INJECTION_NS,
 					 non_constant_p, overflow_p,
 					 jump_target);
+
+      case CP_BUILT_IN_ANNOTATE:
+	return cxx_eval_annotate (ctx, t, non_constant_p, overflow_p,
+				  jump_target);
 
       case CP_BUILT_IN_IMMEDIATE_INJECTION:
 	return cxx_eval_immediate_injection (ctx, t, non_constant_p,

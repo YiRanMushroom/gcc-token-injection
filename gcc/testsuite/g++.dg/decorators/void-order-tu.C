@@ -1,6 +1,6 @@
 // Instantiation order for void decorators, two translation units: one completes Box<long> itself, the other only uses std::hash<Box<long>>; both use the injected specialization
 // { dg-do run }
-// { dg-options "-std=c++26 -fmetaclass" }
+// { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 // { dg-additional-sources "void-order-tu2.cc" }
 
 #include "void-order-tu.h"

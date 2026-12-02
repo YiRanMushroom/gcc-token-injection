@@ -1,6 +1,6 @@
 // Instantiation order for void decorators: a specialization that is being instantiated (members std::vector<Node<T>>, std::unique_ptr<Node<T>>, std::vector<Node<T>*> of Node<T>) is not completed again, the decorator runs once at the end
 // { dg-do compile }
-// { dg-options "-std=c++26 -fmetaclass" }
+// { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 
 #include <meta>
 #include <functional>

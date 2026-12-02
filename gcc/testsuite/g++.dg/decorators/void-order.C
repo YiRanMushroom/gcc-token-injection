@@ -1,6 +1,6 @@
 // Instantiation order for void decorators: a specialization of a class template with a void decorator after the template-head is completed (its decorators run) wherever it is named as a type itself, e.g. as a template argument, so std::hash<Box<long>> sees the injected explicit specialization even when Box<long> was not instantiated before
 // { dg-do run }
-// { dg-options "-std=c++26 -fmetaclass" }
+// { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 
 #include <meta>
 #include <functional>

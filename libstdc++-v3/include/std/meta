@@ -1242,6 +1242,13 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     queue_injection(info __ns, token_sequence __seq)
     { __builtin_queue_injection_ns(__ns, __seq._M_info()); }
 
+    // X2: add the annotation __value (a reflection of a value, as
+    // reflect_constant gives) to __entity, as if [[=v]] had been written on
+    // its declaration; nothing if an equal annotation is already there.
+    consteval void
+    annotate(info __entity, info __value)
+    { __builtin_annotate(__entity, __value); }
+
     /// Parse a token sequence now, in the context of the consteval block
     /// being evaluated (project extension).
     consteval void

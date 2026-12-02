@@ -4181,6 +4181,89 @@ remove_const (tree type)
 				  cp_type_quals (type) & ~TYPE_QUAL_CONST);
 }
 
+/* X2: std::meta::annotate (entity, value).  Add the annotation VALUE (the
+   handle of a reflection of a value or an object) to the entity HANDLE as
+   if [[=v]] had been written on its declaration, after the annotations it
+   has (annotations_of lists it last); nothing if it already has an annotation of the same type and value
+   (written in the source or added before).  Returns false after an
+   error.  */
+
+bool
+cp_annotate_entity (location_t loc, tree handle, tree value)
+{
+  iloc_sentinel ils (loc);
+  tree node = maybe_get_first_fn (handle);
+  bool type_p = TYPE_P (node);
+  if (type_p)
+    {
+      node = TYPE_MAIN_VARIANT (strip_typedefs (node));
+      if (TREE_CODE (node) != RECORD_TYPE
+	  && TREE_CODE (node) != UNION_TYPE
+	  && TREE_CODE (node) != ENUMERAL_TYPE)
+	node = NULL_TREE;
+    }
+  else if (!(VAR_P (node)
+	     || TREE_CODE (node) == FUNCTION_DECL
+	     || TREE_CODE (node) == NAMESPACE_DECL
+	     || TREE_CODE (node) == FIELD_DECL
+	     || TREE_CODE (node) == CONST_DECL))
+    node = NULL_TREE;
+  if (!node)
+    {
+      error_at (loc, "first argument of %<annotate%> does not represent a "
+		"class, enumeration, variable, function, namespace, "
+		"enumerator or non-static data member");
+      return false;
+    }
+  if (TREE_CODE (node) == NAMESPACE_DECL)
+    node = ORIGINAL_NAMESPACE (node);
+
+  /* The value is checked and evaluated as for [[=v]] on a declaration of
+     its own (attributes on a complete type would be ignored).  */
+  tree attr = build_tree_list (internal_identifier, annotation_identifier);
+  tree attrs = tree_cons (attr, build_tree_list (NULL_TREE, value),
+			  NULL_TREE);
+  tree dummy = build_decl (loc, VAR_DECL, get_identifier ("__annotate"),
+			   integer_type_node);
+  int errs = errorcount;
+  cplus_decl_attributes (&dummy, attrs, 0);
+  if (errorcount != errs)
+    return false;
+  tree added = lookup_annotation (DECL_ATTRIBUTES (dummy));
+  if (!added)
+    return true;
+  tree old = type_p ? TYPE_ATTRIBUTES (node) : DECL_ATTRIBUTES (node);
+  tree nval = TREE_VALUE (TREE_VALUE (added));
+  bool dup = false;
+  for (tree a = old; (a = lookup_annotation (a)); a = TREE_CHAIN (a))
+    {
+      tree v = TREE_VALUE (TREE_VALUE (a));
+      if (same_type_p (TREE_TYPE (v), TREE_TYPE (nval))
+	  && cp_tree_equal (v, nval))
+	{
+	  dup = true;
+	  break;
+	}
+    }
+  tree result = old;
+  if (!dup)
+    {
+      /* annotations_of lists the attribute chain from its end, so the
+	 annotation added last goes in front.  */
+      result = copy_node (added);
+      TREE_CHAIN (result) = old;
+    }
+  if (type_p)
+    {
+      for (tree v = node; v; v = TYPE_NEXT_VARIANT (v))
+	if (v == node || TYPE_ATTRIBUTES (v) == old)
+	  TYPE_ATTRIBUTES (v) = result;
+    }
+  else
+    DECL_ATTRIBUTES (node) = result;
+  return true;
+}
+
 /* Process std::meta::annotations_of and annotations_of_with_type.
    For a function F, let S(F) be the set of declarations, ignoring any explicit
    instantiations, that declare either F or a templated function of which F is

@@ -7371,6 +7371,7 @@ enum cp_built_in_function {
   CP_BUILT_IN_TOKEN_STRINGIZE,
   CP_BUILT_IN_QUEUE_INJECTION,
   CP_BUILT_IN_QUEUE_INJECTION_NS,
+  CP_BUILT_IN_ANNOTATE,
   CP_BUILT_IN_IMMEDIATE_INJECTION,
   CP_BUILT_IN_MACRO_CONTEXT,
   CP_BUILT_IN_MACRO_RECEIVER_ARROW,
@@ -9738,6 +9739,7 @@ extern void print_token_seq (cxx_pretty_printer *, tree);
 extern tree cxx_take_pending_injections (void);
 extern int cxx_decorator_evaluation;
 extern void cp_decorated_class_instantiated (tree, tree, tree);
+extern bool cp_annotate_entity (location_t, tree, tree);
 extern void cp_decorated_complete_args (tree);
 extern void cp_decorated_complete_type (tree);
 extern bool next_token_injection_site (int *, location_t *, tree *,
