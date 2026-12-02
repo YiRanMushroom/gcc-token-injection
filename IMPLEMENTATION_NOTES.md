@@ -248,14 +248,28 @@ Same design as function bodies.
    - the reflection of the base class type, when that type is not
      dependent where the mem-initializer was parsed (`TBase(2)` naming the
      base by its injected-class-name gives `^^TBase<int>`);
-   - **for a delegating constructor the reflection of the class that is
-     constructed** (user decision 2026-12-01, replacing "the target
-     constructor": the target is not known before the delegating
-     constructor's definition has been processed or instantiated). For a
-     constructor of `Box<long>` it is `^^Box<long>`. The parser marks the
-     entry (purpose = the delegating constructor) and the query replaces
-     the mark by the constructor's class. Nothing is recorded about the
-     target;
+   - **for a delegating constructor the reflection of the target
+     constructor** (user decision 2026-12-02, reversing "the class" of
+     2026-12-01). The parser marks the entry (purpose = the delegating
+     constructor). `perform_target_ctor` (`init.cc`) looks, after
+     `build_aggr_init`, for the call to a constructor of the class in what
+     was built and records its callee (the abstract constructor when the
+     callee is a clone) in `token_refl_delegation_targets`
+     (`note_delegation_target` / `delegation_target` in `parser.cc`). For
+     a non-template class that has happened when the body exists. **For a
+     constructor that is a specialization (member of a class template
+     specialization, or a specialization of a constructor template) whose
+     definition has not been instantiated, the query calls
+     `instantiate_decl`** and reads the target then; errors of that
+     instantiation (no matching target constructor, anything else in the
+     constructor's body) are hard errors at the query, as when
+     `class_definition_of` completes a class. `body_tokens_of` and
+     `function_body_of` still instantiate nothing. **For a pattern** (a
+     constructor template asked as a template; a constructor of an
+     uninstantiated class template, if one can be reached) the query
+     throws "the target of a delegating constructor of a class template
+     is known only at instantiation"; the whole
+     `member_initializers_of` call throws, not only that entry;
    - **a dependent base and a pack expansion are resolved when the body
      is that of a constructor of a class template specialization** (user
      decision). The parser keeps the dependent type (`TBase<T>`, or the

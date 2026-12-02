@@ -992,12 +992,22 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     (`exit-logging-wrapper.C`, `exit-move-initializers.C`); they do not
     compile the result.
 
-152. **Delegating constructor: `member_initializers_of` gives the class,
-    never the target constructor** (user decision). Which constructor a
-    delegation selects is not available from the token reflections; a
-    caller that re-emits `: \(id(identifier_of(first))) \(second)` gets
-    the class name, which is the right mem-initializer-id for a delegation
-    only if the new class has that name.
+152. **Delegating constructor: `member_initializers_of` instantiates.**
+    The first element is the target constructor. For a constructor of a
+    class template specialization (or a specialization of a constructor
+    template) that has not been instantiated, the query instantiates its
+    definition; an error in it is a hard error at the query and cannot be
+    caught (`member-initializers-delegation-neg.C`). For a constructor
+    template asked as a template the call throws "the target of a
+    delegating constructor of a class template is known only at
+    instantiation" and gives no entries at all, although the wording says
+    "class template" also for a constructor template of an ordinary class.
+    The target is taken from the initialization `perform_target_ctor`
+    built (first call to a constructor of the class); a delegation whose
+    initialization contains no such call (never seen) also throws. Not
+    tested: delegation in code parsed from injected tokens, inheriting
+    constructors as targets, a delegation to a constructor template (the
+    target is then the selected specialization).
 
 153. **`member_initializers_of`: dependent bases and pack expansions are
     substituted at the query, with the class's template arguments only.**
