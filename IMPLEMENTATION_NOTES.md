@@ -4689,3 +4689,30 @@ User decision of 2026-12-02. In `<meta>`:
 - `token_injection_diagnostic (loc, kind, msg)` in `parser.cc` is shared
   with the native `error_at`/`warning_at`/`note_at`.
 - Test: `g++.dg/token-injection/meta-error-at.C`.
+
+### Compile-time accessors for bound elements
+
+Decision of 2026-12-02 (for metalib's dual mode), mirroring
+`token_entity` / `token_value_text` of the native interface. In `<meta>`:
+
+    consteval bool is_entity_token(token);  // \(r): a reflection
+    consteval bool is_value_token(token);   // \(42), \(2.5), \(E::a), a class value
+    consteval info entity_of(token);        // the reflection; throws otherwise
+    consteval info constant_of(token);      // reflect_constant of the value; throws otherwise
+
+- The predicates are `__builtin_token_query (9 / 10, t)`: the token is a
+  `CPP_PREPARSED_EXPR` whose value is a `REFLECT_EXPR` (entity) or an
+  `INTEGER_CST`, `REAL_CST` or `CONSTRUCTOR` (value). A parse-cache element
+  (value a `TREE_VEC`) and string values (ordinary string literal tokens)
+  are neither.
+- `entity_of` is `__builtin_token_seq (12, t)`: the `REFLECT_EXPR` stored
+  in the token, so `entity_of (s[0]) == ^^int` for `\(^^int)`.
+- `constant_of` is `__builtin_token_seq (13, t)`:
+  `reflect_constant_of_value` in `reflect.cc` does what
+  `eval_reflect_constant` does with the constant's own (cv-unqualified)
+  type (`convert_reflect_constant_arg`, then a value or object
+  reflection), so `extract<int> (constant_of (t)) == 42` and
+  `type_of (constant_of (t)) == ^^int`.
+- Both throw `std::meta::exception` (from `<meta>`, after the predicate)
+  for any other token.
+- Test: `g++.dg/token-injection/token-bound-elements.C`.

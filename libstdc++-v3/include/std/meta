@@ -1009,6 +1009,36 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       return token_sequence(__token_tag(), __r);
     }
 
+    /// Whether __t is an entity token (made by interpolating a reflection,
+    /// \(r)) or a value token (made by interpolating a constant, \(42)).
+    /// An element of the parse cache is neither.
+    consteval bool
+    is_entity_token(token __t)
+    { return __builtin_token_query(9, __t._M_info()); }
+
+    consteval bool
+    is_value_token(token __t)
+    { return __builtin_token_query(10, __t._M_info()); }
+
+    /// The reflection behind an entity token.
+    consteval info
+    entity_of(token __t)
+    {
+      if (!is_entity_token(__t))
+	throw exception(u8"the token is not an entity token", ^^token);
+      return __builtin_token_seq(12, __t._M_info());
+    }
+
+    /// For a value token, the reflection of its value, as reflect_constant
+    /// gives it (extract<T> works on it).
+    consteval info
+    constant_of(token __t)
+    {
+      if (!is_value_token(__t))
+	throw exception(u8"the token is not a value token", ^^token);
+      return __builtin_token_seq(13, __t._M_info());
+    }
+
     /// Diagnostics at the source location of the first token of __t
     /// (tokens of ^^{ } and of macro arguments keep where they were
     /// written; otherwise the location of the evaluation).  Issued only in

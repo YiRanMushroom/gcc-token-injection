@@ -18008,6 +18008,9 @@ native_failure_p (vec<cp_token, va_gc> *v)
        11, info, kind, msg: std::meta::error_at (kind 0), warning_at (1),
 	  note_at (2) at the first token of the sequence; returns an empty
 	  sequence
+       12, info: std::meta::entity_of: the reflection of the entity token
+       13, info: std::meta::constant_of: reflect_constant of the value of
+	  the value token
      long __builtin_token_query (int op, info)
        0: the number of tokens
        1: the std::meta::token_kind of the first token
@@ -18018,6 +18021,8 @@ native_failure_p (vec<cp_token, va_gc> *v)
        6: std::meta::has_definition
        7: whether the reflection is of a native function with the
 	  structured interface
+       9: whether the first token is an entity token
+       10: whether the first token is a value token
      const char *__builtin_token_stringize (info)
        The tokens as text.  */
 
@@ -18180,6 +18185,27 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       return build_int_cst (long_integer_type_node, def);
     }
 
+  if (code == CP_BUILT_IN_TOKEN_SEQ && (op == 12 || op == 13))
+    {
+      /* std::meta::entity_of, constant_of: <meta> has checked the kind
+	 of the token.  */
+      vec<cp_token, va_gc> *v = seq_arg (1);
+      RETURN_IF_FAILED;
+      if (v->is_empty () || (*v)[0].type != CPP_PREPARSED_EXPR)
+	return fail ("not a bound element");
+      tree val = (*v)[0].u.value;
+      if (op == 12)
+	{
+	  if (!REFLECT_EXPR_P (val))
+	    return fail ("not an entity token");
+	  return val;
+	}
+      tree r = reflect_constant_of_value (loc, val);
+      if (!r)
+	return fail ("the value of the token cannot be reflected");
+      return r;
+    }
+
   if (code == CP_BUILT_IN_TOKEN_SEQ && op == 11)
     {
       /* std::meta::error_at, warning_at, note_at: (11, seq, kind, msg).  */
@@ -18338,6 +18364,20 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       HOST_WIDE_INT r;
       if (op == 5)
 	r = native_failure_p (v);
+      else if (op == 9 || op == 10)
+	{
+	  /* is_entity_token, is_value_token (a parse-cache element, whose
+	     value is a TREE_VEC, is neither).  */
+	  r = 0;
+	  if (!v->is_empty () && (*v)[0].type == CPP_PREPARSED_EXPR)
+	    {
+	      tree val = (*v)[0].u.value;
+	      r = (op == 9 ? REFLECT_EXPR_P (val)
+		   : (TREE_CODE (val) == INTEGER_CST
+		      || TREE_CODE (val) == REAL_CST
+		      || TREE_CODE (val) == CONSTRUCTOR));
+	    }
+	}
       else if (op == 0)
 	r = v->length ();
       else if (v->is_empty ())

@@ -8356,6 +8356,22 @@ native_access_context (location_t loc, int which, tree type)
   return c;
 }
 
+/* std::meta::constant_of (token): the reflection reflect_constant gives
+   for the constant VAL of a value token (with its own type), or
+   NULL_TREE.  */
+
+tree
+reflect_constant_of_value (location_t loc, tree val)
+{
+  tree type = cv_unqualified (TREE_TYPE (val));
+  if (!structural_type_p (type))
+    return NULL_TREE;
+  tree expr = convert_reflect_constant_arg (type, val);
+  if (expr == error_mark_node)
+    return NULL_TREE;
+  return get_reflection_raw (loc, expr, get_reflection_kind (expr));
+}
+
 /* X4 structured native interface: a hash of the reflection R that is
    equal for reflections compare_reflections says are equal (it may be
    equal for others too); never 0 or 1.  */
