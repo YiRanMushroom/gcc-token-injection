@@ -3996,6 +3996,52 @@ build_new_1 (vec<tree, va_gc> **placement, tree type, tree nelts,
   return convert (pointer_type, rval);
 }
 
+/* X5 (-fsplice-ctor-dtor): new [:ctor:](args) and new [:ctor:]{args}.
+   CTOR is what the splice designates: a constructor, possibly in a
+   BASELINK, or a TEMPLATE_ID_EXPR of a constructor template.  The
+   allocated type is the class of the constructor and the new object is
+   initialized by the prvalue [:ctor:](*INIT) (or [:ctor:]{...} when *INIT
+   is one direct-init list), i.e. in place, by exactly that constructor.
+   The allocation function is chosen by build_new as for new T(...).
+   NELTS is non-null for the array form, which is an error.  The other
+   arguments are as for build_new.  */
+
+tree
+build_new_spliced_ctor (location_t loc, vec<tree, va_gc> **placement,
+			tree ctor, tree nelts, vec<tree, va_gc> **init,
+			int use_global_new, tsubst_flags_t complain)
+{
+  tree fns = MAYBE_BASELINK_FUNCTIONS (ctor);
+  const bool targs_p = TREE_CODE (fns) == TEMPLATE_ID_EXPR;
+  tree fn = OVL_FIRST (targs_p ? TREE_OPERAND (fns, 0) : fns);
+  if (nelts)
+    {
+      if (complain & tf_error)
+	error_at (loc, "a constructor splice cannot be used in an array "
+		  "new-expression");
+      return error_mark_node;
+    }
+  if (!targs_p && TREE_CODE (fn) == TEMPLATE_DECL)
+    {
+      if (complain & tf_error)
+	error_at (loc, "a splice of constructor template %qD in a "
+		  "new-expression needs template arguments", fn);
+      return error_mark_node;
+    }
+  if (!check_splice_expr (loc, UNKNOWN_LOCATION, ctor, /*address_p=*/false,
+			  /*member_access_p=*/false, /*template_p=*/false,
+			  targs_p, (complain & tf_error), *init != NULL))
+    return error_mark_node;
+  tree obj = finish_call_expr (ctor, init, /*disallow_virtual=*/false,
+			       /*koenig_p=*/false, complain);
+  if (obj == error_mark_node)
+    return error_mark_node;
+  releasing_vec args;
+  vec_safe_push (args, obj);
+  return build_new (loc, placement, DECL_CONTEXT (fn), NULL_TREE, &args,
+		    use_global_new, complain);
+}
+
 /* Generate a representation for a C++ "new" expression.  *PLACEMENT
    is a vector of placement-new arguments (or NULL if none).  If NELTS
    is NULL, TYPE is the type of the storage to be allocated.  If NELTS

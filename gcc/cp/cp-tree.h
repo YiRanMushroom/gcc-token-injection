@@ -8056,6 +8056,10 @@ extern tree build_new				(location_t,
 						 vec<tree, va_gc> **, tree,
 						 tree, vec<tree, va_gc> **,
 						 int, tsubst_flags_t);
+extern tree build_new_spliced_ctor		(location_t,
+						 vec<tree, va_gc> **, tree,
+						 tree, vec<tree, va_gc> **,
+						 int, tsubst_flags_t);
 extern tree get_temp_regvar			(tree, tree);
 extern tree build_vec_init			(tree, tree, tree, bool, int,
 						 tsubst_flags_t,

@@ -22682,11 +22682,31 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	/* Avoid passing an enclosing decl to valid_array_size_p.  */
 	in_decl = NULL_TREE;
 
-	tree op1 = tsubst (TREE_OPERAND (t, 1), args, complain, in_decl);
+	/* X5: new [:R:](args) parsed R as a dependent type; it may turn out
+	   to be a constructor.  */
+	tree ctor = NULL_TREE;
+	tree type = TREE_OPERAND (t, 1);
+	if (flag_splice_ctor_dtor
+	    && TREE_CODE (type) == SPLICE_SCOPE
+	    && SPLICE_SCOPE_TYPE_P (type))
+	  {
+	    ctor = tsubst (SPLICE_SCOPE_EXPR (type), args, complain, in_decl);
+	    if (ctor == error_mark_node)
+	      RETURN (error_mark_node);
+	    if (!spliced_ctor_p (ctor))
+	      ctor = NULL_TREE;
+	  }
+	tree op1 = (ctor ? NULL_TREE
+		    : tsubst (TREE_OPERAND (t, 1), args, complain, in_decl));
 	tree op2 = RECUR (TREE_OPERAND (t, 2));
-	ret = build_new (loc, &placement_vec, op1, op2,
-			 &init_vec, NEW_EXPR_USE_GLOBAL (t),
-			 complain);
+	if (ctor)
+	  ret = build_new_spliced_ctor (loc, &placement_vec, ctor, op2,
+					&init_vec, NEW_EXPR_USE_GLOBAL (t),
+					complain);
+	else
+	  ret = build_new (loc, &placement_vec, op1, op2,
+			   &init_vec, NEW_EXPR_USE_GLOBAL (t),
+			   complain);
 
 	if (placement_vec != NULL)
 	  release_tree_vector (placement_vec);
