@@ -673,57 +673,6 @@ cp_region_end (int levels)
     }
 }
 
-/* X2: put the template parameters PARMS of a decorated function or
-   variable template in scope, so that the result of its decorators for the
-   specialization with ARGS is parsed as template code (each declaration of
-   the result is a template with these parameters).  The parameters get
-   ARGS as default arguments: a helper template of the result whose
-   parameters cannot be deduced gets those of the specialization.  Returns
-   the number of levels pushed (cp_pop_decorated_template_parms).  */
-
-int
-cp_push_decorated_template_parms (tree parms, tree args)
-{
-  auto_vec<tree> levels;
-  for (tree p = parms; p; p = TREE_CHAIN (p))
-    levels.safe_push (p);
-  tree copy = NULL_TREE;
-  for (unsigned j = levels.length (); j-- > 0;)
-    {
-      tree p = levels[j];
-      int level = TMPL_PARMS_DEPTH (p);
-      tree v = copy_node (TREE_VALUE (p));
-      tree largs = (level <= TMPL_ARGS_DEPTH (args)
-		    ? TMPL_ARGS_LEVEL (args, level) : NULL_TREE);
-      for (int i = 0; i < TREE_VEC_LENGTH (v); ++i)
-	{
-	  tree e = copy_node (TREE_VEC_ELT (v, i));
-	  tree parm = TREE_VALUE (e);
-	  if (largs && i < TREE_VEC_LENGTH (largs)
-	      && !error_operand_p (parm)
-	      && !template_parameter_pack_p (parm))
-	    TREE_PURPOSE (e) = TREE_VEC_ELT (largs, i);
-	  TREE_VEC_ELT (v, i) = e;
-	}
-      copy = tree_cons (TREE_PURPOSE (p), v, copy);
-      TEMPLATE_PARMS_CONSTRAINTS (copy) = TEMPLATE_PARMS_CONSTRAINTS (p);
-    }
-  int n = TMPL_PARMS_DEPTH (parms);
-  push_inline_template_parms_recursive (copy, n);
-  return n;
-}
-
-void
-cp_pop_decorated_template_parms (int levels)
-{
-  for (int i = 0; i < levels; ++i)
-    {
-      --processing_template_decl;
-      current_template_parms = TREE_CHAIN (current_template_parms);
-      poplevel (0, 0, 0);
-    }
-}
-
 /* Instantiate the statements STMTS of a region into the current
    statement list.  */
 
@@ -11271,19 +11220,10 @@ finish_template_variable (tree var, tsubst_flags_t complain)
     }
 
   tree r = instantiate_template (templ, arglist, complain);
-  /* X2: a specialization of a decorated variable template is its
-     transformed form, which must be a variable.  */
+  /* X2: the decorators of a decorated variable template run on the
+     specialization when it is first named.  */
   if (flag_metaclass && r != error_mark_node && cp_decorated_spec_p (r))
-    {
-      tree t = cp_decorated_transform (r);
-      if (!t || t == r)
-	return r;
-      if (t != error_mark_node && VAR_P (t))
-	return t;
-      if ((complain & tf_error) && t != error_mark_node)
-	error ("the transformed form of %qD is not a variable", r);
-      return error_mark_node;
-    }
+    cp_decorated_spec_used (r);
   return r;
 }
 
@@ -13461,22 +13401,14 @@ instantiate_class_template (tree type)
      to the members of the pattern up to the next access-specifier written
      there.  */
   tree injected_access = NULL_TREE;
-  /* X2: a class template defined with class(metafn): its members are
-     what the metafunctions make of the written body, parsed here as a
-     prototype for this specialization.  */
-  bool metaclass_p = flag_metaclass && !t && cp_metaclass_template_p (pattern);
-  if (metaclass_p)
+  /* X2: decorators run on the specialization while it is open
+     (cp_decorated_class_open); add_members is injected into it.  */
+  bool decorated_p = flag_metaclass && cp_decorated_class_template_p (pattern);
+  if (decorated_p)
     inject_p = true;
   if (inject_p)
     cp_begin_class_instantiation_injection
       (DECL_TEMPLATE_PARMS (t ? TI_TEMPLATE (t) : templ), args);
-  /* add_members and then operations of decorators after the
-     template-head: done when the specialization is complete.  */
-  tree metaclass_pending = NULL_TREE;
-  tree metaclass_members
-    = (metaclass_p ? cp_metaclass_instantiate (pattern, args,
-					      &metaclass_pending)
-       : NULL_TREE);
 
   pushclass (type);
 
@@ -13787,9 +13719,10 @@ instantiate_class_template (tree type)
 	}
     }
 
-  /* X2: after the injected-class-name, which the walk added.  */
-  if (metaclass_members)
-    cp_metaclass_inject_members (pattern, metaclass_members);
+  /* X2: the decorators of the specialization and of its members, and its
+     work queue, before it is completed.  */
+  if (decorated_p)
+    cp_decorated_class_open (pattern, type, args);
 
   /* Set the file and line number information to whatever is given for
      the class itself.  This puts error messages involving generated
@@ -13842,10 +13775,9 @@ instantiate_class_template (tree type)
   if (TYPE_CONTAINS_VPTR_P (type) && CLASSTYPE_KEY_METHOD (type))
     vec_safe_push (keyed_classes, type);
 
-  /* X2: void decorators of the class template, once per specialization,
-     now that it is complete.  */
-  if (flag_metaclass)
-    cp_decorated_class_instantiated (pattern, type, args, metaclass_pending);
+  /* X2: what the decorators left for the complete specialization.  */
+  if (decorated_p)
+    cp_decorated_class_instantiated (type);
 
   return type;
 }
@@ -29096,17 +29028,12 @@ do_decl_instantiation (tree decl, tree storage)
   else
     result = decl;
 
-  /* X2: the explicit instantiation of a specialization of a decorated
-     function template instantiates its transformed form.  */
+  /* X2: the decorators of a decorated function template run on the
+     specialization it explicitly instantiates.  */
   if (flag_metaclass
       && TREE_CODE (result) == FUNCTION_DECL
       && cp_decorated_spec_p (result))
-    {
-      tree t = cp_decorated_function_value (result, tf_warning_or_error);
-      if (t != error_mark_node)
-	mark_used (t);
-      return;
-    }
+    cp_decorated_spec_used (result);
 
   /* Check for various error cases.  Note that if the explicit
      instantiation is valid the RESULT will currently be marked as an

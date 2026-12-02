@@ -6,18 +6,19 @@
 
 #include <meta>
 
-using seq = std::meta::token_sequence;
+using dr = std::meta::decorator_result;
 
 namespace ns {
-  consteval seq same(std::meta::info p) { return declaration_tokens_of(p); }
+  consteval dr same(std::meta::info) { return std::meta::keep(); }
+  // Define the declared function.
   template <int N>
-  consteval seq plus(std::meta::info p) {
-    return ^^{ int \(std::meta::id(identifier_of(p)))() { return \(N); } };
+  consteval dr plus(std::meta::info p) {
+    return std::meta::define_outside(^^{ int \(std::meta::id(identifier_of(p)))() { return \(N); } });
   }
   struct Maker {
     int k;
-    consteval seq operator()(std::meta::info p) const {
-      return ^^{ int \(std::meta::id(identifier_of(p)))() { return \(k); } };
+    consteval dr operator()(std::meta::info p) const {
+      return std::meta::define_outside(^^{ int \(std::meta::id(identifier_of(p)))() { return \(k); } });
     }
   };
   consteval Maker make(int k) { return Maker{k}; }
@@ -33,16 +34,22 @@ struct T0 { int v = 7; };
 @(ns::make(2 + 4)) int f();
 @(ns::plus<1 + 6>) int g();
 @ns::same @ns::same int h() { return 8; }
-// The prototype is the declaration with its attributes, wherever they
-// were written: [[nodiscard]] int i() { return 9; } is 14 tokens.
+// The declaration has its attributes, wherever they were written: while
+// the decorators run (before the body) [[nodiscard]] int i() is 9 tokens;
+// once it is final, [[nodiscard]] int i() { return 9; } is 14.
 template <int N>
-consteval seq sized(std::meta::info p) {
+consteval void sized_fin(std::meta::info p) {
+  if (declaration_tokens_of(p).size() != N)
+    throw std::meta::exception(u8"wrong final token count", ^^p);
+}
+template <int N, int M>
+consteval dr sized(std::meta::info p) {
   if (declaration_tokens_of(p).size() != N)
     throw std::meta::exception(u8"wrong token count", ^^p);
-  return declaration_tokens_of(p);
+  return std::meta::on_finalize(^^sized_fin<M>);
 }
-[[nodiscard]] @sized<14> int i() { return 9; }
-@sized<14> [[nodiscard]] int j() { return 10; }
+[[nodiscard]] @sized<9, 14> int i() { return 9; }
+@sized<9, 14> [[nodiscard]] int j() { return 10; }
 [[maybe_unused]] @ns::same [[nodiscard]] int k() { return 11; }
 // A declaration that begins with :: follows a parenthesized decorator.
 @(ns::same) ::T0 t0() { return {}; }

@@ -4,20 +4,15 @@
 
 #include <meta>
 
-using seq = std::meta::token_sequence;
-
-// Appends `static constexpr int orderK = N;` where K counts the members
-// appended before.
+// Adds `static constexpr int orderK = N;` to the open class, where K
+// counts the members added before (visible at once).
 struct appender {
   int n;
-  consteval seq operator()(std::meta::info cls) const {
+  consteval std::meta::decorator_result operator()(std::meta::info cls) const {
     auto k = static_data_members_of(cls, std::meta::access_context::unchecked()).size();
-    return ^^{
-      struct \(std::meta::id(identifier_of(cls))) {
-	\(member_specification_tokens_of(class_definition_of(cls)))
-	static constexpr int \(std::meta::id("order", k)) = \(n);
-      };
-    };
+    return std::meta::add_members(^^{
+      static constexpr int \(std::meta::id("order", k)) = \(n);
+    });
   }
 };
 consteval appender append(int n) { return {n}; }

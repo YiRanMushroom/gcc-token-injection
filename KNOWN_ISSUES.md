@@ -1971,3 +1971,86 @@ redefine-now, on_finalize and on_definition.
      (token_sequence path of a class template) are not transferred to the
      specialization; annotations survive replacement only at namespace and
      class scope.
+
+## Decorators on the open entity (2026-12-02)
+
+Branch `open-entity` (IMPLEMENTATION_NOTES "Decorators on the open
+entity"). **Resolved or moot** with it: 204, 205, 207 (prototypes), 216 to
+219 (transformed forms of function templates; prototype variables), 220
+(void decorators), 240 (transformed members), 276 (constructor
+prototypes), 278 (define_outside buffers are marked now), 280 (operator
+expressions use the specialization), 285 and 304 (nothing is added to a
+complete class any more: it is an error), 286, 287 (a member decorator
+returns add_members: "applies to the definition of a class"), 292 to 294,
+298 (decorator macros work at block scope; still not after a
+template-head or in a templated entity), 299 (no second parse), 300 to
+302, 307, 312, 313, 314 (per-specialization hooks run before completion),
+316, 321, 322. Still open: 206 (decorators inside templated entities other
+than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
+306, 308 to 311, 315, 317 to 320.
+
+323. **Tests waiting for new operations** (dg-skip-if "needs std::meta::<op>
+   (open-entity)"; the original test unchanged, to be ported when the
+   operation exists):
+   - remove: `basic-needs-remove.C`, `chain-needs-remove.C`,
+     `class-head-extras-needs-remove.C`, `decorator-result-needs-remove.C`,
+     `decorator-result-templates-needs-remove.C`, `exit-alias-needs-remove.C`,
+     `exit-chain.C`, `exit-interface.C`, `exit-template-needs-remove.C`,
+     `exit-value-needs-remove.C`, `exit-variable-needs-remove.C`,
+     `exit-void-order-needs-remove.C`, `neg-templates-needs-remove.C`,
+     `nested-copy-needs-remove.C`;
+   - set_body: `ctor-member-bodies-needs-set_body.C`,
+     `exit-fn-template.C`, `exit-fn-template-fallback.C`,
+     `exit-fn-template-signature.C`, `exit-logged-needs-set_body.C`,
+     `fn-template-template-code-needs-set_body.C`,
+     `integration-friend-macros.C`,
+     `member-template-after-head-needs-set_body.C`,
+     `merge6-member-forms-needs-set_body.C`, `operator-templates.C`,
+     `queue-injection-result-needs-set_body.C`, `scopes-needs-set_body.C`;
+   - set_body and set_initializer: `exit-member-template.C`;
+   - set_initializer: `exit-var-template-needs-set_initializer.C`.
+   Several of them also renamed or replaced whole declarations
+   (redefine), which no planned operation does exactly; they need a new
+   formulation, not only the operation. add_base: no test needed it alone
+   (base-clause changes were part of whole-class replacements).
+324. **One declaration, several declarators**: only the first
+   init-declarator gets the decorators (`@d int a, b;` decorates `a`); for
+   a member-declaration the fallback picks one entity. No diagnostic.
+325. **Variables are decorated after their initializer**, so a decorator
+   cannot see or change a variable before it is initialized; set_initializer
+   will need a hook after `start_decl`.
+326. **A redeclaration that adds nothing to its scope** is not found by
+   the fallback: `struct S; @d struct S;` and a decorated member
+   redeclaration give "a decorator must be followed by a declaration".
+   Namespace-scope function and variable redeclarations are found
+   (init-declarator hook).
+327. **The class-specifier is recognized lexically** (`cp_decorated_class_key`).
+   A class-key reached through a macro expansion, `alignas`, or another
+   decl-specifier before it makes the decorators run after the declaration
+   (the class complete), so add_members there is "already complete".
+328. **Open-class queries that need completeness throw** (`size_of`,
+   `alignment_of`, `offset_of`, layout): a per-specialization decorator
+   can use the template arguments instead. `function_body_of` and
+   default member initializers of the open class are not available at the
+   closing brace (bodies are parsed after completion): use on_definition
+   or on_finalize.
+329. **Decorator macro attributes are applied after the declaration**
+   (`cplus_decl_attributes` on the open entity): attributes that act only
+   when a declaration is made (for example on the layout of a class that is
+   already laid out, or on an already used function) may not take effect;
+   only `[[nodiscard]]` and annotations are tested.
+330. **No rollback**: when a decorator fails, the members added by earlier
+   decorators stay and the remaining decorators do not run.
+331. **The 256-round limit** is per class and counts rounds, not
+   metafunction calls: a round can be arbitrarily long.
+332. **Function decorators run inside `start_function`'s context** after
+   `push_to_top_level`; `has_definition` is true there although the body
+   has not been parsed yet.
+333. **Function template specializations** (decorators after the head)
+   cannot be changed any more (no transformed form until set_body);
+   `decorated_operator_used` (operator expressions) has no test since
+   `operator-templates.C` is skipped.
+334. **Project files outside the GCC tree** still use the removed forms or
+   add members after completion: `support/derive.hpp`,
+   `support/token_injection.hpp`, `examples/mixin/mixin.hpp` (project
+   repository) need porting to the open-entity model.

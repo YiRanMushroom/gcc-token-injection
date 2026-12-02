@@ -3470,6 +3470,9 @@ namespace scope, from `tokenize`, from a macro and from a decorator.
 
 ## X2: `class(metafn) Name { ... }` (project extension)
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): no prototypes; kept for history.
+
 **Superseded syntax**: `class(metafn)` was replaced by decorators
 (`@metafn struct Name`), section "X2 round 1" at the end. The
 machinery below is what decorators use for classes.
@@ -3660,6 +3663,11 @@ splicing needed nothing in X2. Checked by `metaclass/integration-macros.C`:
 
 ## X2 round 1: decorators `@E declaration` (replace `class(metafn)`)
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): decorators run on the real open entity, there is no prototype, no
+> reserved scope and no replacement; the grammar, the lexing of `@` and
+> the places where decorators are recognized are unchanged.
+
 Branch `decorators` on the mainline tip `453c07dc650`, user decisions of
 2026-12-02. **The `class(metafn)` / `struct(...)` / `union(...)` syntax
 is removed**; everything the X2 section above describes is reached with
@@ -3773,6 +3781,10 @@ KNOWN_ISSUES 204-207.
 
 ## X2 round 1 b: token reflections of code parsed from injected tokens
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): the recording of X1 ranges in injected buffers stays; "decorated
+> again in every outer stage" is moot (no stages).
+
 Branch `decorators-2` on `d6ba443af39`, coordinator follow-up of
 2026-12-02 (combination test t06: a decorated class nested in a decorated
 class whose decorator copies the body).
@@ -3823,6 +3835,13 @@ class whose decorator copies the body).
   parsed from a copy; a queued injection).
 
 ## X2 round 2: variables, function and variable templates, void decorators
+
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): §1 (prototype variables, neutering) and §2 (transformed forms,
+> discard and re-resolve) are gone: variables are decorated after their
+> init-declarator, function/variable template specializations run their
+> decorators for effects only (`cp_decorated_spec_used`); §3 was already
+> superseded by "No void decorators".
 
 Branch `decorators-2` (after "X2 round 1 b"), user decisions of
 2026-12-02. Tests: `decorators/exit-variable.C`, `exit-fn-template.C`,
@@ -5504,6 +5523,12 @@ KNOWN_ISSUES 287-291.
 
 ## Decorated function templates as template code; decorator grammar
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): §1 (the result for a specialization) and §7 (annotations survive
+> replacement) are gone; §4: decorator macros expand on the open entity
+> when the decorators run; §5/§6: no redefine, no `when`, add_members takes
+> effect at once, on_instantiation runs while the specialization is open.
+
 Branch `decorator-grammar` on `combo2-fixes`. User decisions (approved
 2026-12-02). Tests: `decorators/fn-template-template-code.C`,
 `member-template-template-code.C`, `grammar.C`, `neg-grammar.C`;
@@ -5790,6 +5815,10 @@ scope (the chain of section 5). Test `decorators/annotations-survive.C`.
 
 ## Integration of decorator-grammar (integration-6)
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): the remapping of prototype entity tokens and the annotation
+> collection after each decorator are gone.
+
 decorator-grammar was based on combo2-fixes; merged after annotate and
 template-member-decorators (up to a01a6d23df4). Changes beyond the textual
 merge (commit "Merge fix: decorator-grammar with annotate and member
@@ -5947,6 +5976,10 @@ KNOWN_ISSUES 308-311.
 
 ### annotate-extras with decorator-grammar (integration-6)
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): the bullet on annotations surviving replacement with deannotate is
+> moot.
+
 Commit "Merge fix: annotate-extras with decorator-grammar":
 
 - `cxx_at_runtime_namespace` is set for every decorator evaluation, not
@@ -5986,6 +6019,12 @@ class is substituted as before. Test:
 `token-injection/entity-token-member-template-nttp.C`.
 
 ## No void decorators; on_finalize, on_class_completing, on_definition, on_derived
+
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): §1: no prototype parse; §4: on_class_completing also from a class's
+> own decorator, per specialization before completion; §6: on_derived
+> runs in the first round of the work queue; §7: one path for class
+> templates (decorators on the open specialization).
 
 Branch `on-finalize` on `e086a38d8ff`, user decisions of 2026-12-02.
 Tests: `decorators/queue-injection-result.C`, `on-finalize-order.C`,
@@ -6310,3 +6349,250 @@ Whole TU (G instructions, base / after): `sq!` ×10000 4.96 / 3.67,
 code a receiver-macro call went from ~162K to ~45K instructions; ~36K of
 what is left is `cp_materialize_injection`. `println!` is unchanged
 (its cost is the evaluation of its loops; see `std::meta::native_call`).
+
+## Decorators on the open entity
+
+Branch `open-entity` on `cf2879792a2` (= mainline), design "level A" of
+the project owner (2026-12-02). **This section replaces the prototype
+sections above** (X2 rounds 1 and 2, decorated function templates as
+template code §1, structured results §5 to §7, the integration-6 and
+annotate-extras bullets on prototypes, "No void decorators" §1 and §7);
+where they disagree, this section is current. Tests: `g++.dg/decorators/`
+(every test ported, see "Tests" below), new `open-entity-*.C`.
+
+### The model
+
+- **No prototypes.** A decorated declaration is parsed once, as written;
+  its decorators run on the **real entity while it is still open**, and
+  every operation takes effect at once:
+
+  | Entity | When the decorators run | Where |
+  |---|---|---|
+  | class (namespace, class, block scope; explicit specialization) | at the closing `}` of the member-specification, before `finish_struct` (no layout; member function bodies, NSDMIs and default arguments not parsed yet) | `cp_decorated_class_closing`, called in `cp_parser_class_specifier` |
+  | class template, decorator before the template-head | the same, on the template (the pattern is open; add_members adds template code) | same |
+  | class template, decorator after the template-head | on each specialization while it is instantiated, after its members were made, before `finish_struct_1` | `cp_decorated_class_open`, called in `instantiate_class_template` |
+  | function definition (namespace or block scope, also out-of-class member definitions) | after `start_function`, before the body is parsed; evaluated after `push_to_top_level` | `cp_decorated_function_open`, hook in `cp_parser_function_definition_from_specifiers_and_declarator` |
+  | function declaration, variable (namespace, block scope) | after the first init-declarator (a variable after its initializer, so `auto` is deduced) | hook at the end of `cp_parser_init_declarator` |
+  | member (function, data member, alias, member template) | after the member-declaration (a member function's body waits for the class anyway) | fallback in `cp_parser_decorated_declaration_1` |
+  | alias, class that is only declared, anything else | after the declaration, on what it added to its scope | fallback (`cp_decorated_mark` / `cp_decorated_new_entity`) |
+  | function / variable template, decorator after the template-head | on each specialization when it is first used (selected by overload resolution, named, address taken, explicitly instantiated), once per TU, for effects only | `cp_decorated_spec_used` (call.cc, class.cc, pt.cc hooks) |
+
+  The reflection passed is the entity itself (`cp_decorated_target`: the
+  class type for its implicit typedef, the TEMPLATE_DECL for the pattern
+  of a template being declared).
+
+- **How the decorators find their entity.** `cp_parser_decorated_declaration_1`
+  fills a `decorator_pending` (decorators, location, scope kind, first
+  token and lexer, the class-key of a class-specifier found by the lexical
+  scan `cp_decorated_class_key`, the length of the fin queue) and points
+  `decorator_pending_decl` at it. The first place that applies takes it
+  (`cp_decorated_take`): the class-specifier whose class-key is that token
+  (taken after the `{`, when the class-head is committed), else a
+  function definition or an init-declarator outside a class, not in an
+  uncommitted tentative parse. Lambdas, class-specifiers that did not take
+  it and function bodies clear `decorator_pending_decl` while they are
+  parsed, so a declaration inside them never takes the decorators of the
+  enclosing declaration. If nothing took them, the fallback runs them on
+  the entity the declaration added to its scope (for a class: the members
+  put in front of TYPE_FIELDS and the TYPE_DECLs appended at its end).
+  Nested decorated declarations save and restore the pointer.
+
+- **Running** (`cp_decorators_run`): decorator macros are expanded first
+  on the open entity (their attributes are applied with
+  `cplus_decl_attributes`, their `queue_injection` calls become
+  operations), then every metafunction decorator is called
+  (`cp_metaclass_apply_ops`, mode 0) and its operations are applied at once
+  (`cp_decorator_apply_open`). A decorator that fails stops the
+  decorators of that declaration; what earlier decorators did stays.
+
+### Operations
+
+`std::meta::decorator_result` lost `redefine`, the `token_sequence` result
+shorthand and `std::meta::when` (field `timing`; kind 1 is now
+"malformed"). A decorator must return `decorator_result`: anything else
+(void, `token_sequence`, ...) is "a decorator must return
+'std::meta::decorator_result', not 'T'". Metafunctions run by a result
+(on_finalize, on_class_completing, ...) may also return void.
+
+| Operation | Effect (`cp_decorator_apply_open`) |
+|---|---|
+| `keep()` | nothing |
+| `add_members(ts)` | the class must be open (being defined): the tokens are parsed at once as member-declarations at the end of its member-specification (`cp_open_class_add_members`: with the parser at the closing brace, `cp_parser_metaclass_final`; during an instantiation, `cp_inject_into_class_instantiation`). Later decorators and queries see the members; decorators written on them run as they are parsed. Not a class: "'add_members' applies to the definition of a class"; complete: "class 'C' is already complete: 'add_members' after its work queue" |
+| `define_outside(ts, ns)` | after the declaration (for a member: when the outermost class is complete), in the fin queue as before; per specialization only with `-fdecorator-eager-instantiation` |
+| `on_finalize(fn)` | after the declaration / outermost class, as before; a class's own run before its members' (inserted at `fin_at`) |
+| `on_definition(fn)` | as before; per specialization it is on_finalize |
+| `on_class_completing(fn)` | joins the **work queue** of the open class: from a decorator of a class definition (new: the class itself) or of a member (the enclosing class); elsewhere an error |
+| `on_derived(fn)` | attached to the class (as before); runs in the first round of the work queue of every class derived later |
+| `on_instantiation(fn)` | attached to the class template (decorator before the head); runs on each specialization **while it is open** (before: after completion), as a member of its work queue (mode 2: add_members allowed) |
+| `queue_injection(cls, ts)` | in a decorator or a queue metafunction: add_members; after completion (on_finalize): "class 'C' is already complete: 'queue_injection' ..." |
+
+### The work queue (`cp_class_work_queue`)
+
+After the class's own decorators: the on_class_completing metafunctions
+attached to it (members' decorators while the body was parsed, in
+declaration order, then its own decorators, in order), and in the first
+round the on_derived metafunctions of its bases (`cp_on_derived_collect`,
+most basic first). A round takes everything attached to the class so far;
+what is attached during a round (by those metafunctions, by decorators of
+members they add) runs in the next round. At most 256 rounds
+(`DECORATOR_QUEUE_ROUNDS`): then "the work queue of 'C' is not empty after
+256 rounds" at the class, with a note per metafunction of the last round
+(up to three) "'f' was attached again in the last round", and the class is
+completed. Each round is ordered by attachment. Results of queue
+metafunctions: as for decorators (mode 2). For a specialization the
+queue runs inside `cp_decorated_class_open`, with what waits stored in
+`decorated_spec_later` until `cp_decorated_class_instantiated` (after
+`finish_struct_1`).
+
+Order for a class C (`open-entity-queue-order.C`): member decorators as
+the members are parsed; at `}` C's decorators (bottom-up); the queue
+(members' on_class_completing, C's, on_derived of bases; then later
+rounds); completion; C's on_finalize; the members' on_finalize. For a
+specialization: its members' decorators (declaration order), its own
+decorators after the template-head, the on_instantiation metafunctions of
+its template, the queue; completion; the operations that waited.
+
+### Freeze
+
+Once a class is complete (after its work queue) `add_members` and
+`queue_injection (cls, ...)` on it are errors (before: on_finalize
+reopened a complete class for member functions, static data members and
+friends; `cp_decorated_add_members_now`, `cp_inject_into_class` are
+gone). Consistency is checked only at completion: the normal diagnostics
+of `finish_struct`.
+
+### Queries on the open class
+
+`members_of` and friends already worked on a class being defined
+(P4380R1 §2.4, `TYPE_BEING_DEFINED`); `bases_of`, `subobjects_of` and
+`has_inaccessible_bases` now do too (reflect.cc). Queries that need a
+complete type (`size_of`, `alignment_of`, `offset_of`, `sizeof`) throw;
+a decorator evaluation that fails to complete its open class does not
+note a SFINAE completion failure (`note_failed_type_completion`), so there
+is no -Wsfinae-incomplete warning when the class is completed.
+
+### Declaration tokens
+
+`declaration_tokens_of(e)` (kind 9) is the declaration of a decorated
+entity as written after its decorators: while the decorators run, what has
+been parsed (a class through its closing `}`, a function through its
+declarator, a variable through its init-declarator); after the
+declaration (on_finalize, later code) the whole declaration. For a
+specialization of a decorated function or variable template, the template's
+declaration as written after the decorators.
+
+### Class templates and function templates
+
+- **Per specialization** (after the head): the decorators are substituted
+  with the specialization's arguments and run on the open specialization;
+  `instantiate_class_template` sets up injection
+  (`cp_begin_class_instantiation_injection`) when
+  `cp_decorated_class_template_p` (decorators after the head, member
+  decorators, on_instantiation of its template, or any on_derived), so
+  add_members may name the template parameters. The per-instantiation
+  prototype (`cp_metaclass_instantiate`, `metaclass_templates`,
+  `cp_remap_proto_tokens`) and the decision between two paths
+  (`cp_decorator_result_call_p`) are gone.
+- **Members of class templates**: registered on the pattern as before;
+  their decorators run on the members of each open specialization
+  (`cp_run_template_member_decorators`), their on_class_completing
+  metafunctions join its queue (before: run after completion, reopening
+  it).
+- **Explicit specializations** (`template <> @d struct P<int> { ... }`)
+  are ordinary classes: their decorators run at their closing brace
+  (`cp_parser_single_declaration`).
+- **Function and variable templates after the head**: the transformed form
+  is gone (it needed redefine). `cp_decorated_spec_used` runs the
+  decorators on the specialization once; they may return keep,
+  define_outside, on_finalize, on_definition (= on_finalize). The
+  call.cc discard-and-re-resolve machinery, `cp_decorated_parse_ns`,
+  `cp_decorated_parse_class`, `cp_decorated_specialize`,
+  `cp_push_decorated_template_parms`, `decorated_reserved_names` and the
+  error.cc name mapping are removed; the remaining hooks
+  (`build_new_function_call`, `build_new_method_call`, operator
+  expressions `decorated_operator_used`, address-of, variable templates,
+  explicit instantiation) only call `cp_decorated_spec_used`.
+- **Before the head**: the decorators run on the template (class: at its
+  closing brace; function: before its body; variable: after its
+  declaration), once.
+
+### Removed machinery
+
+Reserved scopes and prototypes (`cp_metaclass_push_reserved_namespace`,
+`cp_metaclass_begin_reserved_class`, `cp_metaclass_make_prototype`,
+`metaclass_hidden_next`, `metaclass_heads`, `metaclass_pending`,
+`metaclass_proto_tokens`, `cp_parser_metaclass_class`, ...), the chain
+(`cp_metaclass_chain`, `cp_parser_metaclass_stage`,
+`cp_metaclass_chain_block`, `cp_metaclass_run`, `cp_metaclass_apply`,
+`decorator_proto_depth`), variable neutering, deferred add_members token
+insertion, annotation transfer over redefine (`cp_collect_annotations`,
+`cp_transfer_annotations`, `decorator_annotations`, `decorator_removed`),
+entity tokens of the prototype (X2, remapping of `b157e783446`). The
+"annotations preserved over redefine" rule is moot: annotations are added
+to and removed from the real entity.
+
+### Decisions taken in the owner's absence (implementation, and where the brief was silent)
+
+| Point | Choice |
+|---|---|
+| A declaration with several declarators | the first init-declarator gets the decorators (namespace, block scope); a member-declaration: the entity found by the fallback (class, function, alias, variable, in that order) |
+| Variables | after the initializer (the type is deduced; set_initializer will want a hook before it) |
+| Decorator macros | expanded at the time the decorators run, with the **open entity** as target (there is no prototype); now also allowed at block scope; still not after a template-head or in a templated entity; the attributes of an expansion are applied after the fact with `cplus_decl_attributes` |
+| on_class_completing from a class's own decorator | allowed (queues on the class itself) |
+| on_instantiation | runs while the specialization is open, in its work queue (mode 2) |
+| Class-specifier recognition | lexical (`cp_decorated_class_key`): template-heads, a requires-clause, attributes and the keywords `export inline constexpr static extern thread_local typedef const volatile` before the class-key; then name, template arguments, `final`, then `:` or `{` |
+| Unnamed and qualified classes, partial and explicit specializations | decorated like any class (the prototype-era restrictions are gone) |
+| Function decorators | evaluated after `push_to_top_level` inside `start_function`'s context; `has_definition` is true (the body is coming) |
+| Round limit | 256 rounds per class; error at the class, notes for up to three metafunctions of the last round |
+| Failure of one decorator | stops the remaining decorators of that declaration; earlier effects stay (no rollback) |
+| Not found entity | "a decorator must be followed by a declaration" (not repeated after another error in the declaration); enumerations, namespaces, concepts: "decorators on X are not implemented yet" |
+
+### Extension points (for remove, add_base, set_body, set_initializer)
+
+- New `decorator_result` kinds: `cp_decorator_result_ops` (accepted kinds,
+  fields; the `<meta>` constructors), then a case in
+  `cp_decorator_apply_open` (open entity) and in `cp_metaclass_run_thens`
+  (after completion: currently add_members/queue_injection are errors
+  there; `remove` of a complete class's member should be an error the same
+  way). Free functions like `std::meta::remove (r)` called during a
+  decorator evaluation would rather be builtins evaluated with
+  `cxx_decorator_evaluation` (as `annotate`, `cxx_eval_annotate`), acting
+  on the open class directly.
+- `remove (r)`: the open class is `current_class_type` at the closing
+  brace (parser) or the specialization being instantiated (PARSER null);
+  members are in TYPE_FIELDS (reversed while open, see `class_members_of`)
+  and in the member-name lookup (`CLASSTYPE_MEMBER_VEC` is built at
+  completion, but `get_member_slot` is used while open). A removed member
+  function also lives in `unparsed_funs_with_definitions` (its saved body)
+  and maybe in `decorator_class_complete` / the fin queue.
+- `add_base`: the base-clause was processed by `xref_basetypes` at the
+  class-head; adding a base to an open class would need to rebuild
+  TYPE_BINFO before `finish_struct` (layout happens there).
+- `set_body (f, tokens)`: function definitions: `cp_decorated_function_open`
+  runs before the body is parsed: replace the tokens the parser is about to
+  read (push a lexer for the new body in
+  `cp_parser_function_definition_from_specifiers_and_declarator`, or skip
+  the written body with `cp_parser_skip_function_definition`); member
+  functions defined in the class: their body is in
+  `DECL_PENDING_INLINE_INFO`, parsed by `cp_parser_late_parsing_for_member`
+  after the class is complete, so it can be swapped while the class is
+  open; a declared-only function would get a definition. For
+  specializations of function templates, `cp_decorated_spec_used` runs
+  before the body is instantiated.
+- `set_initializer (v, tokens)`: variables are decorated after
+  `cp_finish_decl` (`cp_parser_init_declarator`); a hook before the
+  initializer is parsed (after `start_decl`) would be needed, or
+  re-running `cp_finish_decl`. NSDMIs of an open class are in
+  `unparsed_nsdmis` until completion.
+
+### Tests
+
+All tests in `g++.dg/decorators/` were ported (three batches). Tests that
+replaced a class body, erased or renamed entities, declared several
+things instead, or changed a function's body or signature or a variable's
+initializer are kept unchanged in `<test>-needs-<op>.C` (or skipped in
+place) with `dg-skip-if "needs std::meta::<op> (open-entity)"`; the list is
+in KNOWN_ISSUES (open-entity section). `reserved-scopes.C` was removed.
+New: `open-entity-class.C`, `open-entity-added-decorated.C`,
+`open-entity-queue-order.C`, `open-entity-queue-limit.C`,
+`open-entity-frozen.C`, `open-entity-spec.C`, `open-entity-function.C`.

@@ -9274,14 +9274,10 @@ resolve_address_of_overloaded_function (tree target_type,
 	}
     }
 
-  /* X2: a specialization of a decorated function template: the function
-     of the same type in its transformed form.  */
+  /* X2: the decorators of a decorated function template run on the
+     specialization whose address is taken.  */
   if (flag_metaclass && !(complain & tf_conv) && cp_decorated_spec_p (fn))
-    {
-      fn = cp_decorated_function_value (fn, complain);
-      if (fn == error_mark_node)
-	return error_mark_node;
-    }
+    cp_decorated_spec_used (fn);
 
   /* If a pointer to a function that is multi-versioned is requested, the
      pointer to the dispatcher function is returned instead.  This works

@@ -1,5 +1,6 @@
 // X2 decorators round 2 exit — template <class T> @logged T twice(T): each specialization selected by overload resolution is transformed once (decorator after the template-head); the transformed function logs the call
 // { dg-do run }
+// { dg-skip-if "needs std::meta::set_body (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass -ftoken-reflections" }
 
 #include <meta>

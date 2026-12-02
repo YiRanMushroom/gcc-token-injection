@@ -1,13 +1,13 @@
 // A decorated inline static data member with an initializer in a class
-// that is not a template: the prototype in the reserved class is not
-// emitted (was an ICE in varpool_node::get from c_parse_final_cleanups).
+// that is not a template (with prototypes: the prototype in the reserved
+// class was an ICE in varpool_node::get from c_parse_final_cleanups; on the
+// open entity the decorator runs on the real member, emitted as usual).
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 
-using seq = std::meta::token_sequence;
-consteval seq same(std::meta::info p) { return declaration_tokens_of(p); }
+consteval std::meta::decorator_result same(std::meta::info) { return std::meta::keep(); }
 
 struct S { @same static constexpr int m = 1; };
 struct T { @same static inline int m = 2; };

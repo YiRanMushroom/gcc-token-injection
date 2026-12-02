@@ -1,88 +1,56 @@
-// X2 decorators — @a @b decl = a(b(decl)): the decorator nearest the declaration runs first; each result but the last is parsed as a new hidden prototype (the entity of the same name) that is passed to the next
+// X2 decorators — @a @b decl = a(b(decl)): the decorator nearest the declaration runs first; all run on the real class while it is open, and each sees what the previous ones added (open-entity design; the constify cases are in chain-needs-remove.C)
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 #include <type_traits>
 
-using seq = std::meta::token_sequence;
-
-consteval seq as_class(std::meta::info proto, seq body) {
-  return ^^{ struct \(std::meta::id(identifier_of(proto))) { \(body) }; };
-}
-
-consteval seq copy_data(std::meta::info proto) {
-  seq body = ^^{ };
-  for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked()))
-    body += ^^{ \(type_of(m)) \(std::meta::id(identifier_of(m))) {}; };
-  return body;
-}
+using namespace std::meta;
 
 // Adds a member `extra`.
-consteval auto add_extra(std::meta::info proto) -> seq {
-  return as_class(proto, ^^{ \(copy_data(proto)) int extra {}; });  // { dg-error "redeclaration" }
+consteval decorator_result add_extra(info) {
+  return add_members(^^{ int extra {}; });  // { dg-error "redeclaration" }
 }
-// Makes every data member const.
-consteval auto constify(std::meta::info proto) -> seq {
-  seq body = ^^{ };
-  for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked()))
-    body += ^^{ const \(type_of(m)) \(std::meta::id(identifier_of(m))) {}; };
-  return as_class(proto, body);
-}
-// Records how many data members its input had.
-consteval auto count(std::meta::info proto) -> seq {
-  auto n = nonstatic_data_members_of(proto, std::meta::access_context::unchecked()).size();
-  return as_class(proto, ^^{ \(copy_data(proto)) static constexpr int seen = \(n); });
+// Records how many data members it saw.
+consteval decorator_result count(info cls) {
+  auto n = nonstatic_data_members_of(cls, access_context::unchecked()).size();
+  return add_members(^^{ static constexpr int seen = \(n); });
 }
 
-// Order matters: the lower decorator runs first.
-@constify @add_extra struct A { int v; };      // extra is added, then everything is made const
-@add_extra @constify struct B { int v; };      // v is made const, then a non-const extra is added
-static_assert(std::is_same_v<decltype(A::v), const int> and std::is_same_v<decltype(A::extra), const int>);
-static_assert(std::is_same_v<decltype(B::v), const int> and std::is_same_v<decltype(B::extra), int>);
-
-// Each stage sees the previous stage's output as a class.
+// Order matters: the lower decorator runs first, the next one sees its
+// members.
 @add_extra @count struct C { int a; int b; };
 @count @add_extra struct D { int a; int b; };
-@add_extra @add_extra struct E { int a; };     // { dg-message "in token sequence injected here" }  second stage declares `extra` twice
-// `seen` is a static member: copy_data in add_extra drops it from C.
-template <class T> concept has_seen = requires { T::seen; };
-static_assert(not has_seen<C>);
+static_assert(C::seen == 2 and std::is_same_v<decltype(C::extra), int>);
 static_assert(D::seen == 3);
+@add_extra @add_extra struct E { int a; };     // { dg-message "in token sequence injected here" }  the second one declares `extra` again
 
-// Three stages; the same function twice.
-@count @constify @count struct F { int a; };
-static_assert(F::seen == 1 and std::is_same_v<decltype(F::a), const int>);
-
-// The intermediate prototypes are hidden like the first one, and each is a
-// type of its own (proto-is-separate.C): the final class is named by name.
-consteval auto self_ptr(std::meta::info proto) -> seq {
-  return as_class(proto, ^^{ \(copy_data(proto)) \(std::meta::id(identifier_of(proto)))* self {}; });
+// The decorators see the real class: a member naming it names the class
+// itself.
+consteval decorator_result self_ptr(info cls) {
+  return add_members(^^{ \(cls)* self {}; });
 }
-@add_extra @self_ptr struct G { int a; };
-// self_ptr wrote `G* self` into the second prototype, where `G` is that
-// prototype; add_extra copies the member by type reflection, so the final
-// member is a pointer to the second prototype, not to G.
-static_assert(not std::is_same_v<decltype(G::self), G*>);
-// identifier_of an intermediate prototype is `Name`, like the first one.
-consteval auto name_is_h(std::meta::info proto) -> seq {
-  if (identifier_of(proto) != "H") throw "unexpected name";
-  return as_class(proto, copy_data(proto));
+@count @self_ptr @add_extra struct F { int a; };
+static_assert(F::seen == 3);
+static_assert(std::is_same_v<decltype(F::self), F*>);
+static_assert(type_of(^^F::self) == ^^F*);
+
+// identifier_of the class is its name for every decorator.
+consteval decorator_result name_is_h(info cls) {
+  if (identifier_of(cls) != "H") throw "unexpected name";
+  return keep();
 }
 @name_is_h @name_is_h struct H { int a; };
 
-// A failing stage stops the chain; the error is reported at the
-// decorators, and the class stays as written.
-consteval auto refuse(std::meta::info) -> seq { throw "refused"; }
-@constify @refuse @add_extra struct I { int a; };       // { dg-error "uncaught exception" }
-static_assert(std::is_same_v<decltype(I::a), int>);
+// A failing decorator stops the chain; the error is reported at the
+// decorators; what the decorators before it did stays.
+consteval decorator_result refuse(info) { throw "refused"; }
+@count @refuse @add_extra struct I { int a; };       // { dg-error "uncaught exception" }
+template <class T> concept has_seen = requires { T::seen; };
+static_assert(std::is_same_v<decltype(I::extra), int> and not has_seen<I>);
 
-// Each stage's output is parsed before the next stage runs.
-consteval auto broken(std::meta::info) -> seq { return ^^{ int ; ; = }; } // { dg-error "" }
-consteval auto ignore(std::meta::info) -> seq { return ^^{ }; }
+// Added members are parsed at once.
+consteval decorator_result broken(info) { return add_members(^^{ int ; ; = }); } // { dg-error "does not declare anything" }
+// { dg-error "expected unqualified-id" "" { target *-*-* } .-1 }
+consteval decorator_result ignore(info) { return keep(); }
 @ignore @broken struct J { };                           // { dg-message "in token sequence injected here" }
-// { dg-error "does not declare 'J'" "" { target *-*-* } .-1 }
-
-// An intermediate result must declare the prototype's name.
-consteval auto rename(std::meta::info) -> seq { return ^^{ struct Other { }; }; }
-@ignore @rename struct K { };                           // { dg-error "does not declare 'K'" }
