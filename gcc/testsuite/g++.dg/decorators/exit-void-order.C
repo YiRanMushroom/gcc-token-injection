@@ -62,7 +62,10 @@ int main() {
   Box<int> bi{1, 2};
   Box<double> bd{1.5, 2.5};
   if (std::strcmp(members<Box<int>>, "v w") or std::strcmp(members<Box<double>>, "v w")) __builtin_abort();
-  if (std::strcmp(members<Box<char>>, "")) __builtin_abort();   // Box<char> is never instantiated
+  // Naming Box<char> as a template argument completes it first, so its
+  // decorator has injected members<Box<char>> (instantiation order for
+  // void decorators).
+  if (std::strcmp(members<Box<char>>, "v w")) __builtin_abort();
   int sum = 0;
   for (fn_entry* e = fn_entry::head; e; e = e->next) {
     std::printf("%s -> %d\n", e->name, e->fn());
