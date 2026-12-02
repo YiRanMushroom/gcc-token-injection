@@ -4903,8 +4903,7 @@ remove_namespace_function (location_t loc, tree decl)
   if (!cp_unbind_namespace_function (ent))
     {
       error_at (loc, "cannot remove %qD: its binding cannot be undone "
-		"(an imported or exported declaration, or a hidden type of "
-		"the same name)", ent);
+		"(a hidden type of the same name)", ent);
       return false;
     }
   if (VAR_OR_FUNCTION_DECL_P (STRIP_TEMPLATE (ent)))

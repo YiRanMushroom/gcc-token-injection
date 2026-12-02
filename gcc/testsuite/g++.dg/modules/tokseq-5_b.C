@@ -1,0 +1,23 @@
+// { dg-module-do run { target c++26 } }
+// { dg-additional-options "-fmodules -freflection -ftoken-injection -fproc-macro -fmetaclass" }
+
+import "tokseq-5_a.H";
+struct S { int v; };
+static_assert(sq!(1 + 2) == 9);
+constexpr S s{7};
+static_assert(s.getv!() == 7);
+static_assert(twice!(1 + 2) == 6);
+constexpr W w{5};
+static_assert(w++ == 6);
+static_assert(waiting(s) == 8);
+@add_z struct A { int a; };
+static_assert(A{}.z == 3);
+@zmacro{} struct B { int b; };
+static_assert(B{}.z == 3);
+static_assert(HZ{}.z == 3);
+struct D : HRoot {};
+static_assert(D::derived_from_root == 1);
+static_assert(sizeof(HMod) == sizeof(int));
+static_assert(std::meta::annotations_of(^^HMod).size() == 1);
+static_assert(HT<int>{}.z == 3);
+int main() { return sq!(2) - 4; }

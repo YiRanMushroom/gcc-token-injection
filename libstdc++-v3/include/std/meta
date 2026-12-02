@@ -1046,6 +1046,18 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       return token_sequence(__token_tag(), __r);
     }
 
+    /// Load the native macro library __name (a name, not a path:
+    /// lib__name.so on ELF) now, searching the directories of
+    /// -fnative-macro-path=, and record the requirement: in a module
+    /// interface (or partition, or header unit) it is written to the CMI,
+    /// and every translation unit that imports the module loads the
+    /// library too, searching -fnative-macro-path= and the directory of
+    /// the CMI.  Evaluated like native_call (once, not speculatively);
+    /// meant for a consteval block.
+    consteval void
+    require_native_library(string_view __name)
+    { (void) __builtin_token_seq(15, __name); }
+
     /// Whether __t is an entity token (made by interpolating a reflection,
     /// \(r)) or a value token (made by interpolating a constant, \(42)).
     /// An element of the parse cache is neither.

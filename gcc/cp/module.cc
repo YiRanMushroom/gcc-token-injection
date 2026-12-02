@@ -3928,6 +3928,8 @@ class GTY((chain_next ("%h.parent"), for_user)) module_state {
  private:
   void write_imports (elf_out *to, unsigned *crc_ptr);
   bool read_imports (cpp_reader *, line_maps *);
+  void write_native_libs (elf_out *to, unsigned *crc_ptr);
+  bool read_native_libs ();
 
  private:
   void write_partitions (elf_out *to, unsigned, unsigned *crc_ptr);
@@ -9385,6 +9387,14 @@ trees_out::decl_node (tree decl, walk_kind ref)
       return false;
     }
 
+  /* A data member removed by std::meta::remove cannot be found in its
+     class: write it by value (get_merge_kind makes it MK_unique).  Other
+     removed members cannot be written by value; the bodies of consteval
+     blocks, which name them, are not written (write_function_def).  */
+  if (TREE_CODE (decl) == FIELD_DECL
+      && flag_token_injection && cp_removed_member_p (decl))
+    return true;
+
   switch (TREE_CODE (decl))
     {
     default:
@@ -11690,6 +11700,13 @@ trees_in::key_local_type (const merge_key& key, tree fn, tree name)
 merge_kind
 trees_out::get_merge_kind (tree decl, depset *dep)
 {
+  /* A member removed by std::meta::remove is no longer in its class, so
+     it cannot be found there by name or index; it is still reachable
+     (reflections of it, the bodies of consteval blocks that removed it).
+     Stream it as a declaration of its own.  */
+  if (flag_token_injection && cp_removed_member_p (decl))
+    return MK_unique;
+
   if (!dep)
     {
       if (VAR_OR_FUNCTION_DECL_P (decl))
@@ -13297,19 +13314,34 @@ trees_out::write_function_def (tree decl)
 {
   tree_node (DECL_RESULT (decl));
 
+  /* The body of a consteval block outside a template has been evaluated
+     where it appeared and is never needed again; it may name members it
+     removed with std::meta::remove, which cannot be streamed.  Write it
+     as a declaration without a body.  */
+  bool dead_block = (LAMBDA_FUNCTION_P (decl)
+		     && LAMBDA_EXPR_CONSTEVAL_BLOCK_P
+			  (CLASSTYPE_LAMBDA_EXPR (DECL_CONTEXT (decl)))
+		     && !(DECL_TEMPLATE_INFO (decl)
+			  && uses_template_parms (DECL_TI_ARGS (decl))));
+
   {
     /* The function body for a non-inline function or function template
        is ignored for determining exposures.  This should only matter
        for templates (we don't emit the bodies of non-inline functions
        to begin with).  */
     auto ovr = dep_hash->ignore_exposure_if (!DECL_DECLARED_INLINE_P (decl));
-    tree_node (DECL_INITIAL (decl));
-    tree_node (DECL_SAVED_TREE (decl));
+    tree_node (dead_block ? NULL_TREE : DECL_INITIAL (decl));
+    tree_node (dead_block ? NULL_TREE : DECL_SAVED_TREE (decl));
   }
 
   tree_node (DECL_FRIEND_CONTEXT (decl));
 
-  constexpr_fundef *cexpr = retrieve_constexpr_fundef (decl);
+  /* Decorators after the template-head of a function template, kept in
+     a table of parser.cc.  */
+  tree_node (cp_module_fn_side_data (decl));
+
+  constexpr_fundef *cexpr
+    = dead_block ? nullptr : retrieve_constexpr_fundef (decl);
 
   if (streaming_p ())
     u (cexpr != nullptr);
@@ -13385,11 +13417,14 @@ trees_in::read_function_def (tree decl, tree maybe_template)
   tree initial = tree_node ();
   tree saved = tree_node ();
   tree context = tree_node ();
+  tree fn_side_data = tree_node ();
   post_process_data pdata {};
   pdata.decl = maybe_template;
 
   tree maybe_dup = odr_duplicate (maybe_template, DECL_SAVED_TREE (decl));
-  bool installing = maybe_dup && !DECL_SAVED_TREE (decl);
+  /* The body of an evaluated consteval block is not written
+     (write_function_def): nothing to install.  */
+  bool installing = maybe_dup && !DECL_SAVED_TREE (decl) && saved;
 
   constexpr_fundef cexpr;
   if (u ())
@@ -13430,6 +13465,9 @@ trees_in::read_function_def (tree decl, tree maybe_template)
 
   if (get_overrun ())
     return NULL_TREE;
+
+  if (fn_side_data)
+    cp_module_set_fn_side_data (decl, fn_side_data);
 
   if (installing)
     {
@@ -13697,6 +13735,10 @@ trees_out::write_class_def (tree defn)
 	 decls here as any such decls should already have been added and
 	 ignored above.  */
       tree_list (CLASSTYPE_DECL_LIST (type), true);
+
+      /* The decorator state of the class (on_derived, on_instantiation,
+	 decorators of a class template), kept in tables of parser.cc.  */
+      tree_node (cp_module_class_side_data (type));
 
       if (TYPE_CONTAINS_VPTR_P (type))
 	{
@@ -14022,6 +14064,9 @@ trees_in::read_class_def (tree defn, tree maybe_template)
 	  *chain = build_tree_list (name, val);
 	}
       tree decl_list = tree_list (true);
+      tree side_data = tree_node ();
+      if (side_data && !get_overrun ())
+	cp_module_set_class_side_data (type, side_data);
 
       if (installing)
 	{
@@ -17288,6 +17333,55 @@ module_state::write_imports (elf_out *to, unsigned *crc_ptr)
 
   sec.end (to, to->name (MOD_SNAME_PFX ".imp"), crc_ptr);
   dump.outdent ();
+}
+
+/* Token injection: the names of the native macro libraries this
+   translation unit requires (std::meta::require_native_library), so that
+   importers load them.  */
+
+void
+module_state::write_native_libs (elf_out *to, unsigned *crc_ptr)
+{
+  vec<const char *> *names = cp_native_required_libraries ();
+  if (names->is_empty ())
+    return;
+  dump () && dump ("Writing %u native macro libraries", names->length ());
+  bytes_out sec (to);
+  sec.begin ();
+  sec.u (names->length ());
+  for (const char *name : *names)
+    sec.str (name);
+  sec.end (to, to->name (MOD_SNAME_PFX ".nat"), crc_ptr);
+}
+
+/* Load the native macro libraries the module requires, if it has a list:
+   searched in the directories of -fnative-macro-path= and the directory
+   of its CMI, each once per compilation.  */
+
+bool
+module_state::read_native_libs ()
+{
+  if (!from ()->find (MOD_SNAME_PFX ".nat"))
+    return true;
+  bytes_in sec;
+  if (!sec.begin (loc, from (), MOD_SNAME_PFX ".nat"))
+    return false;
+  unsigned count = sec.u ();
+  auto_vec<const char *> names;
+  for (unsigned ix = 0; ix != count && !sec.get_overrun (); ix++)
+    names.safe_push (xstrdup (sec.str (NULL)));
+  if (!sec.end (from ()))
+    return false;
+  const char *cmi = maybe_add_cmi_prefix (filename);
+  const char *base = lbasename (cmi);
+  char *dir = xstrndup (cmi, base - cmi);
+  for (const char *name : names)
+    {
+      dump () && dump ("Requires native macro library %s", name);
+      cp_native_require_library (loc, name, get_flatname (), dir);
+    }
+  free (dir);
+  return true;
 }
 
 bool
@@ -21440,6 +21534,8 @@ module_state::write_begin (elf_out *to, cpp_reader *reader,
 		   clusters, (bytes + clusters / 2) / (clusters + !clusters));
   trees_out::instrument ();
 
+  write_native_libs (to, &crc);
+
   write_counts (to, counts, &crc);
 
   spaces.release ();
@@ -21714,6 +21810,10 @@ module_state::read_language (bool outermost)
   // instances of these objects in other TUs will be initialized as
   // part of that TU's global initializers.)
   if (ok && counts[MSC_inits] && !read_inits (counts[MSC_inits]))
+    ok = false;
+
+  /* Token injection: load the native macro libraries it requires.  */
+  if (ok && !read_native_libs ())
     ok = false;
 
   function_depth--;
