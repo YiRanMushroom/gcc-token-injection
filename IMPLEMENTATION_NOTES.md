@@ -5061,6 +5061,205 @@ destructor of a `releasing_vec` gives its vector to the cache of
 reserving, and the copy had room for exactly its elements. The arguments
 are now pushed into a vector from the cache.
 
+### Version 3: call by reflection (`invoke_info`, `std::meta::invoke`)
+
+User design of 2026-12-02. Branch `invoke-info`, cut from the mainline
+`64d610990d8`. The by-name `invoke` reached only `std::meta` functions and
+could not give explicit template arguments (`extract<int>`). Version 3
+calls a function given as a reflection, natively and at compile time.
+
+    // token_injection_native.h, appended to tin_api (TIN_API_VERSION 3)
+    int32_t (*invoke_info) (tin_info fn, const tin_value *args,
+                            uint32_t nargs, tin_value *out);
+    // <meta>
+    template<class R, class... Args> consteval R invoke(info fn, Args&&...);
+    template<class... Args> consteval info invoke_reflect(info fn, Args&&...);
+    // token_injection_native.hpp
+    template<class R, class... A> R tin::invoke(info fn, const A&...);
+    info tin::substitute(info templ, std::initializer_list<info>);
+    template<class T> info tin::reflect_constant(T);   // arithmetic T
+    template<class T> T tin::extract(info);            // arithmetic, bool,
+                                                       // string_view, string
+    template<class T> info tin::reflect_type();        // ^^T, arithmetic T
+
+#### The callee
+
+- `fn` reflects a function (any constexpr or consteval function: a user's
+  function found with `lookup` or passed in as an entity token, a static
+  member function, a `std::meta` function), a function template (its
+  template arguments deduced from the arguments as for a call) or a
+  specialization. Explicit template arguments: `substitute (templ,
+  {targs...})` first (it resolves a function template specialization),
+  then invoke that: `invoke_info (substitute (^^std::meta::extract,
+  {^^int}), r)`.
+- Not supported (decision, as allowed by the brief): non-static member
+  functions (implicit or explicit object), constructors, destructors:
+  "'S::mem' is a non-static member function". A static member function
+  works (it is called like a free function).
+- `invoke_callee (r, &err)` (`reflect.cc`): a `REFLECT_UNDEF` reflection
+  whose handle (baselink stripped) is a `FUNCTION_DECL` or an `OVERLOAD`
+  (a bare function template `TEMPLATE_DECL`, as `members_of` gives it, is
+  wrapped with `ovl_make`, as `splice` does); anything else is "'X' is
+  not a function or function template". Names in messages are
+  `invoke_name`: the qualified name of a function or template without
+  its signature (`lang_decl_name (f, 1)`), the display string otherwise.
+
+#### Arguments: reflections as values (`invoke_build_call`)
+
+The arguments are trees (native: `native_arg_tree`, the v2 conversions;
+compile time: the objects the forwarding references refer to). A
+`REFLECT_EXPR` argument at position I is passed according to the
+parameter types at I of all candidates (`invoke_param_class`):
+
+- every candidate has a parameter of type `std::meta::info` there (after
+  removing a reference and cv): the reflection;
+- every candidate has a non-dependent parameter of another type there:
+  the value it reflects, as `[: r :]` gives it (`invoke_reflected_value`:
+  the handle of a value or object reflection, a variable or an
+  enumerator, `mark_used` and `convert_from_reference`); a reflection of
+  anything else is "argument 1: 'int' is not a reflection of a value,
+  object, variable or enumerator";
+- a dependent parameter type, a pack, the ellipsis, or candidates that
+  disagree (decision): a value or object reflection (what
+  `reflect_constant` / `reflect_object` give) is passed as the value,
+  any other reflection (a type, a variable, a function, ...) as the
+  reflection. So `invoke<int> (^^twice, reflect_constant (6))` is 12, and
+  `members_of (^^C)` through the by-name invoke still gets the class.
+
+Candidates with no parameter I are ignored (not viable). Then
+`finish_call_expr (fns, args, tf_none)` with `in_consteval_if_p` set and
+`processing_template_decl` cleared (as `native_meta_call` did); failure
+is "no overload matches these arguments (deduction or conversion
+failed)". The by-name invoke uses the same function with
+`std::meta::NAME`; its v2 retry with `access_context::unchecked ()`
+appended is kept (only there).
+
+#### Native results (`native_invoke_result`, parser.cc)
+
+In this order, by the type of the call:
+
+| Result | `tin_value` |
+|---|---|
+| `void` | `NONE` (decision: the kind, not a null info; the call is made) |
+| a reference (glvalue) | `INFO`: `reflect_object` of the referenced object (static storage duration, otherwise reflect_object's exception "reflect_object failed") |
+| `info` | `INFO` |
+| `bool` / signed / unsigned integer / floating | `BOOL` / `INT` / `UINT` / `DOUBLE` |
+| an enumeration | by-name `invoke`: `INT`/`UINT` (v2 kept, decision); `invoke_info`: `INFO` (reflect_constant) |
+| `std::meta::member_offset`, `std::source_location` | `INT` (bits), `STRING` "file:line:column" (v2) |
+| pointer to (cv) char | `STRING`, the constant string it points to (a string literal or a template parameter object; `s` NULL for a null pointer), otherwise "the result does not point to a constant string" (new; what `extract<const char*>` of `reflect_constant_string` gives) |
+| `basic_string_view`, `basic_string` | `STRING` (via `reflect_constant_string`; `std::string` is new) |
+| `std::vector<info>` | `ARRAY` (vectors of other types are no longer read as an empty array) |
+| any other structural type | `INFO`: `reflect_constant` of the value (`extract` gives it back) |
+| any other type | failure "the result type 'std::vector<int>' is not a structural type: its value cannot be reflected (use invoke<R> to get it by value)" |
+
+The two versions differ only in the enumeration row and the
+`unchecked ()` retry: a v2 library sees the same results as before
+except that `std::string` and class results that used to fail now give
+`STRING` / `INFO`, and an `INFO` argument at a non-`info` parameter is
+now its value (it used to fail).
+
+The evaluation is the v2 one (`cxx_eval_native_invoke`: quiet, under a
+`CLEANUP_POINT_EXPR`); failures: "the call is not a constant expression"
+(a function that is not constexpr, or any other non-constant
+evaluation), the `what ()` of a thrown `std::exception`
+("invoke_info: lib::meta_thrower: no luck"), "the function threw an
+exception" for other thrown types. Every message starts with
+"invoke_info: NAME: ".
+
+#### Compile time: `std::meta::invoke<R>` and `std::meta::invoke_reflect`
+
+- Declared in `<meta>` without bodies, so `metafunction_p` holds and
+  `process_metafunction` gets the call; the names `invoke` and
+  `invoke_reflect` are dispatched to `eval_invoke` before the metafunction
+  table (which has at most three fixed arguments).
+- `eval_invoke`: argument 0 is the `info` (it need not be a constant
+  expression where `invoke` is called: a consteval function parameter, a
+  loop variable over `members_of`); each further argument is a forwarding
+  reference: its evaluated address is dereferenced
+  (`cp_build_fold_indirect_ref`), so the argument is the user's object
+  itself, alive in the user's evaluation (any type, structural or not; an
+  rvalue argument is passed as an xvalue with `move`); an `info` argument
+  is evaluated to its `REFLECT_EXPR` so that the value rule applies. The
+  call is built by `invoke_build_call` and returned to the evaluator,
+  which evaluates it in the user's context (non-quiet): an exception the
+  callee throws propagates out of `invoke` (catchable), a callee that is
+  not constant is the usual "call to non-'constexpr' function" error.
+- `invoke<R>`: the type of the call must be R after removing cv (a
+  reference result: R is the referenced type and the value is copied);
+  otherwise `std::meta::exception` "invoke: the result type is 'int', not
+  'long int'" (decision: exact match, no conversions; R = void discards
+  any result). Any result type, including non-structural ones
+  (`std::string`); a class prvalue is constructed directly in the object
+  that the user's `invoke` call initializes (the `TARGET_EXPR` of the
+  built call is stripped; with the temporary, a short `std::string`
+  pointed into the temporary and its destructor failed).
+- `invoke_reflect` (the name: an overload `invoke(fn, args...)` next to
+  `invoke<R>(fn, args...)` would be ambiguous, since an explicit R would
+  be taken as the first element of `Args`): `invoke_result_reflection`
+  (shared with the native "other structural type" row): void -> the null
+  reflection after the call; a glvalue -> `reflect_object` (static
+  storage duration, otherwise reflect_object's exception); a structural
+  prvalue -> `reflect_constant`; any other type -> `std::meta::exception`
+  "invoke_reflect: the result type 'std::string' is not a structural
+  type: its value cannot be reflected (use invoke<R> to get it by
+  value)".
+- Errors that are not the callee's (not a function, no match, wrong R,
+  not reflectable) throw `std::meta::exception` like other metafunctions
+  (`throw_exception`), so they can be caught.
+- No `invoke<fn>(args...)` form: with a constant `fn`, `[:fn:](args...)`
+  does it.
+
+#### Lookup of fundamental types, C++ layer
+
+- `lookup` (by-name invoke "lookup") accepts the fundamental type names,
+  one spelling each (`int`, `unsigned`/`unsigned int`, `long long`,
+  `long double`, `char8_t`, `decltype(nullptr)`, ...;
+  `native_fundamental_type`): native code needs `^^int` for
+  `substitute (^^extract, {^^int})`. Other types are built from these
+  with the type traits of `std::meta` through the by-name invoke
+  (`add_pointer (add_const (lookup ("char")))`).
+- `tin::invoke<R>(info, args...)` (R also `void`), `tin::substitute
+  (templ, {a, b})`, `tin::reflect_type<T>()` (`lookup` of
+  `fundamental_name<T>()`), `tin::reflect_constant<T>(v)` for arithmetic
+  T (`reflect_constant<T>` called by reflection, so the value has exactly
+  type T and `extract<T>` gives it back: the plain by-name
+  `reflect_constant (42)` makes a `long long`), `tin::extract<T>(r)` for
+  arithmetic T and bool (`invoke<T> (substitute (lookup
+  ("std::meta::extract"), {reflect_type<T> ()}), r)`) and for
+  `std::string_view` / `std::string` (`extract<const char*>`, the
+  pointer-to-char row). The wrappers need version 3 (`api3`).
+
+#### Tests
+
+- `g++.dg/token-injection/meta-invoke.C`: fn as a consteval function
+  parameter, a plain `for` over `members_of` calling the static member
+  functions, deduction, `substitute` then invoke (`twice<long>`,
+  `extract<int>`, `extract<bool>`), reflections as values (a value, a
+  variable, a dependent parameter, an `info` parameter kept, mixed),
+  results (enum, `const E`, a short and a long `std::string`, a
+  reference, void, a discarded result), `invoke_reflect` (structural
+  value, enum, class, reference -> reflect_object, void -> null,
+  dependent value argument).
+- `meta-invoke-neg.C`: the messages of: not a function (namespace,
+  type), non-static member function, no match, deduction failure, a
+  reflection that is not a value, wrong R (two), non-structural result
+  for `invoke_reflect` (`std::string`, `std::vector<int>`), a reference to
+  an automatic object; a callee's `int` exception caught around
+  `invoke`, a callee's `std::meta::exception`; a non-constexpr callee and
+  an uncaught invoke exception as errors.
+- CTest `structured_v3` (`example/v3.cpp`, native function `v3_facts`):
+  `tin::extract<int/bool/char/double/std::string>`, a `std::meta`
+  function template by reflection, a user function passed as an entity
+  token and found by `lookup` (same handle), a static member function,
+  deduction (INT -> long long, DOUBLE), `substitute` then invoke, value
+  arguments (value, variable, dependent, info kept), an enum and a class
+  result as reflections (injected as entity tokens they are the values),
+  a reference result (`is_object`, extract), `const char*` and
+  `std::string` results, void -> NONE, and ten failure messages. The
+  version check of `structured_version` now says "provides 3";
+  `native-call-structured.C` checks version 3 and the offsets of `invoke`
+  and `invoke_info`.
+
 ### Compile-time diagnostics: `std::meta::error_at`, `warning_at`, `note_at`
 
 User decision of 2026-12-02. In `<meta>`:

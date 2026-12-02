@@ -1694,14 +1694,17 @@ interface only; the structured interface carries bound elements both ways.
      tokens.
 265. **API gaps.** The fast-path member listings are unchecked (`invoke`
      takes an access context); no source locations, `split_commas` or
-     token equality through the table. `invoke` cannot call a function
-     that needs explicit template arguments (`extract<T>`), cannot pass an
-     empty array (a range needs a type; no `std::vector<info>{}` is
-     built), a token sequence or a value of class type, and cannot return
-     a class other than `string_view`/`u8string_view` (bytes),
-     `vector<info>`, `member_offset` (as bits) and `source_location` (as
-     "file:line:column"); `access_context`, `std::vector` of anything else
-     and other classes fail. `lookup` parses only `a::b::c` (no template
+     token equality through the table. `invoke` cannot pass an empty
+     array (a range needs a type; no `std::vector<info>{}` is built), a
+     token sequence or a value of class type directly (a reflection of a
+     class value can be passed since version 3: it is passed as the value
+     where the parameter is not `info`). Explicit template arguments
+     (`extract<T>`) are possible since version 3: `substitute`, then
+     `invoke_info`. Results of class type other than `string_view`,
+     `std::string`, `vector<info>`, `member_offset` and `source_location`
+     come back as a reflection (`reflect_constant`) if the class is
+     structural; a non-structural one (`std::vector<int>`,
+     `access_context`, a class with private members) fails. `lookup` parses only `a::b::c` (no template
      arguments, no operator names) and does not resolve overload sets. The `access_context::unchecked ()`
      retry happens only when no overload matches without it.
 266. **Failures with std::meta meaning are not errors.** A failed query
@@ -1736,6 +1739,27 @@ interface only; the structured interface carries bound elements both ways.
 274. **`depend_on_file` with modules**: the path goes to the ordinary
      dependency list; P1689 module dependency output (`-fdeps-format`) was
      not checked.
+323. **Call by reflection (version 3, `std::meta::invoke`)**: non-static
+     member functions, constructors and destructors cannot be called.
+     Whether a reflection argument is passed as the reflection or as its
+     value is decided from the parameter types of all candidates; for a
+     dependent parameter (or disagreeing overloads) a value or object
+     reflection becomes the value, so a function template `f(T)` cannot
+     be given a reflection of a value as a reflection (substitute
+     `f<std::meta::info>` first). The by-name `invoke` follows the same
+     rule since version 3. Error messages give no reason for a failed
+     deduction or conversion (`tf_none`). `std::meta::invoke<R>` needs R
+     to match the result type exactly (modulo cv); no conversion. A
+     callee whose body has errors that only instantiation shows reports
+     them as hard errors, as a call written in source would.
+324. **Native results by kind**: an enumeration is `INT` from the by-name
+     `invoke` but `INFO` from `invoke_info` (compatibility with version
+     2); a reference result is `INFO` (reflect_object) even for `int&`;
+     `const char*` results are read as strings only when they point to a
+     constant string (string literal or template parameter object).
+325. **`lookup` of fundamental types** accepts one spelling per type
+     ("unsigned long", not "long unsigned int"); compound types are built
+     with the std::meta type traits through `invoke`.
 
 ## Combination test round 2
 
