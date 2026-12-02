@@ -29737,13 +29737,21 @@ instantiate_body (tree pattern, tree args, tree d, bool nested_p)
         push_nested_class (DECL_CONTEXT (d));
 
       const_init = DECL_INITIALIZED_BY_CONSTANT_EXPRESSION_P (code_pattern);
-      cp_finish_decl (d, init, const_init, NULL_TREE, 0);
+      int flags = 0;
+      /* std::meta::set_initializer gave the specialization its own
+	 initializer.  */
+      if (td && !enter_context)
+	cp_set_init_instantiate (d, td, args, &init, &const_init, &flags);
+      cp_finish_decl (d, init, const_init, NULL_TREE, flags);
 
       if (enter_context)
         pop_nested_class ();
     }
   else if (TREE_CODE (d) == FUNCTION_DECL && DECL_DEFAULTED_FN (code_pattern))
     synthesize_method (d);
+  else if (TREE_CODE (d) == FUNCTION_DECL && !nested_p
+	   && cp_set_body_instantiate (d, td, args))
+    /* std::meta::set_body gave the specialization its own body.  */;
   else if (TREE_CODE (d) == FUNCTION_DECL)
     {
       /* Set up the list of local specializations.  */

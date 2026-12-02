@@ -5992,6 +5992,20 @@ cxx_init_decl_processing (void)
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      /* consteval void __builtin_set_body (info fn, info seq);
+	 consteval void __builtin_set_initializer (info var, info seq);  */
+      ftype = build_function_type_list (void_type_node, meta_info_type_node,
+					meta_info_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_set_body", ftype,
+				 CP_BUILT_IN_SET_BODY,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      fn = add_builtin_function ("__builtin_set_initializer", ftype,
+				 CP_BUILT_IN_SET_INITIALIZER,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
 
       /* M4, M5: consteval void __builtin_immediate_injection (info seq);
 	 consteval info __builtin_macro_expansion_context ();

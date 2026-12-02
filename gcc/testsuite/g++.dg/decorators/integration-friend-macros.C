@@ -1,38 +1,31 @@
-// Integration (decorators-3 with the mainline design round 2026-12-02 e): the transformed form of a decorated member function template is parsed in its reopened, complete class and uses that class's friend macros (a raw-token macro at namespace scope befriended by the class, and a hidden-friend expression macro declared `= default`), also in a class template
+// Integration (decorators-3 with the mainline design round 2026-12-02 e;
+// ported to set_body, open-entity): the new body that a decorator gives a
+// specialization of a member function template is parsed in its class and
+// uses that class's friend macros (a raw-token macro at namespace scope
+// befriended by the class, and a hidden-friend expression macro declared
+// `= default`), also in a class template
 // { dg-do run }
-// { dg-skip-if "needs std::meta::set_body (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass -fproc-macro -ftoken-reflections" }
 
 #include <meta>
-#include <string_view>
 
-using seq = std::meta::token_sequence;
-
-consteval std::string_view name_of(std::meta::info f)
-{
-  return has_template_arguments(f) ? identifier_of(template_of(f)) : identifier_of(f);
-}
+using namespace std::meta;
+using seq = token_sequence;
 
 namespace mac {
   consteval seq base_plus(seq r, seq a) { return ^^{ ((\(r)).base + (\(a))) }; }
 }
 
-// The transformed member: calls the class's macros through *this.
-consteval seq use_macros(std::meta::info f)
+// The new body calls the class's macros through *this.
+consteval decorator_result use_macros(info f)
 {
-  auto ty = type_of(parameters_of(f)[0]);
-  return ^^{
-    \(return_type_of(f)) \(std::meta::id(name_of(f)))(\(ty) x) const
-    { return (*this).base_plus!(x) + (*this).twice!(); }
-  };
+  set_body(f, ^^{ { return (*this).base_plus!(x) + (*this).twice!(); } });
+  return keep();
 }
-consteval seq use_raw(std::meta::info f)
+consteval decorator_result use_raw(info f)
 {
-  auto ty = type_of(parameters_of(f)[0]);
-  return ^^{
-    \(return_type_of(f)) \(std::meta::id(name_of(f)))(\(ty) x) const
-    { return (*this).base_plus!(x) * 2; }
-  };
+  set_body(f, ^^{ { return (*this).base_plus!(x) * 2; } });
+  return keep();
 }
 
 struct Calc {

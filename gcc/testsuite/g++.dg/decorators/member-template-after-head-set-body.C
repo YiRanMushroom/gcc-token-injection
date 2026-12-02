@@ -1,6 +1,8 @@
-// Decorators after the template-head of a member function template of a class template (as of a plain class): a void one runs per used specialization, a replacing one transforms each specialization
+// Decorators after the template-head of a member function template of a
+// class template (as of a plain class): one that annotates runs per used
+// specialization, one that replaces the body (set_body, open-entity) gives
+// each specialization its own body
 // { dg-do run }
-// { dg-skip-if "needs std::meta::set_body (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
@@ -12,10 +14,10 @@ struct mark {
   int n;
   consteval decorator_result operator()(info f) const { annotate(f, reflect_constant(n)); return keep(); }
 };
-// The result is template code with the parameters of the member template
-// in scope (decorator-grammar): no template-head of its own.
-consteval token_sequence twice(info) {
-  return ^^{ int g(U u) const { return 2 * u; } };
+// The new body sees the parameters of the specialization; U is bound.
+consteval decorator_result twice(info f) {
+  set_body(f, ^^{ { return 2 * U(u); } });
+  return keep();
 }
 
 template <class T> struct M {

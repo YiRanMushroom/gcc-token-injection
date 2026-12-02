@@ -1,6 +1,7 @@
 // std::meta::has_definition: whether a definition of a function is
 // visible where it is evaluated; and function_body_of says when the body
-// of a member function is not parsed yet (2026-12-02).
+// of a member function is not parsed yet (2026-12-02); since set_body its
+// tokens are available before then.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-reflections" }
 #include <meta>
@@ -29,7 +30,8 @@ struct S {
   // A member function defined in the class has a definition from its
   // declaration on; its body is parsed at the end of the class.
   static_assert(has_definition(^^in) and !has_definition(^^out));
-  consteval { (void) function_body_of(^^in); }	// { dg-error "the body of 'in' is not parsed at this point; member function bodies are parsed at the end of the class" }
+  // Its tokens are available before the body is parsed (set_body).
+  consteval { if (body_tokens_of(function_body_of(^^in)) != ^^{ { return 1; } }) throw 1; }
 };
 static_assert(!has_definition(^^S::out));
 int S::out() { return 2; }

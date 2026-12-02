@@ -4624,13 +4624,13 @@ maybe_print_injection_context (diagnostics::text_sink &text_output)
   int it = -2;
   location_t loc, decl_site;
   tree macro;
-  bool at_runtime = false;
+  int at_runtime = 0;
   struct site { location_t loc; tree macro; location_t decl_site;
-		bool at_runtime; };
+		int at_runtime; };
   auto_vec<site, 8> sites;
   if (cp_macro_evaluating_name)
     sites.safe_push ({ cp_macro_evaluating_site, cp_macro_evaluating_name,
-		       UNKNOWN_LOCATION, false });
+		       UNKNOWN_LOCATION, 0 });
   while (next_token_injection_site (&it, &loc, &macro, &decl_site,
 				    &at_runtime))
     sites.safe_push ({ loc, macro, decl_site, at_runtime });
@@ -4647,8 +4647,12 @@ maybe_print_injection_context (diagnostics::text_sink &text_output)
 	}
       else if (sites[i].macro)
 	pp_verbatim (pp, G_("in expansion of macro %qE"), sites[i].macro);
-      else if (sites[i].at_runtime)
+      else if (sites[i].at_runtime == 1)
 	pp_verbatim (pp, G_("in code queued by at_runtime here"));
+      else if (sites[i].at_runtime == 2)
+	pp_verbatim (pp, G_("body set here"));
+      else if (sites[i].at_runtime == 3)
+	pp_verbatim (pp, G_("initializer set here"));
       else
 	pp_verbatim (pp, G_("in token sequence injected here"));
       pp_newline (pp);

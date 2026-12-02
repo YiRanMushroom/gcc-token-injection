@@ -2727,6 +2727,12 @@ eval_type_of (location_t loc, const constexpr_ctx *ctx, tree r,
   if (!has_type (r, kind))
     return throw_exception (loc, ctx, "reflection does not have a type",
 			    fun, non_constant_p, jump_target);
+  /* A variable whose initializer has not been parsed yet (its decorators
+     run before it): its placeholder type is not deduced.  */
+  if (kind == REFLECT_UNDEF && VAR_P (r) && undeduced_auto_decl (r))
+    return throw_exception (loc, ctx, "the type of the variable is not "
+			    "deduced yet (its initializer has not been "
+			    "parsed)", fun, non_constant_p, jump_target);
   return get_reflection_raw (loc, type_of (r, kind));
 }
 
@@ -3374,6 +3380,22 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
       ok = kind == REFLECT_UNDEF;
       msg = ("reflection does not represent a declaration whose tokens are "
 	     "recorded (a decorated prototype)");
+      break;
+    case 10:
+      /* __initializer_tokens.  */
+      ok = (kind == REFLECT_UNDEF
+	    && (VAR_P (r) || TREE_CODE (r) == FIELD_DECL));
+      if (!ok)
+	msg = "reflection does not represent a variable or data member";
+      else
+	{
+	  if (tree t = cp_initializer_tokens (loc, r))
+	    return t;
+	  return throw_exception (loc, ctx, "the initializer is not recorded "
+				  "(written outside this translation unit or "
+				  "not as an init-declarator)", fun,
+				  non_constant_p, jump_target);
+	}
       break;
     default:
       ok = kind == REFLECT_FUNCTION_BODY;
@@ -9093,6 +9115,12 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 				    jump_target, fun);
     case METAFN_DECLARATION_TOKENS:
       return eval_token_reflection (loc, ctx, h, kind, 9, non_constant_p,
+				    jump_target, fun);
+    case METAFN_IS_OPEN:
+      return (kind == REFLECT_UNDEF && cp_entity_open_p (h)
+	      ? boolean_true_node : boolean_false_node);
+    case METAFN_INITIALIZER_TOKENS:
+      return eval_token_reflection (loc, ctx, h, kind, 10, non_constant_p,
 				    jump_target, fun);
     case METAFN_CLASS_KEY:
       {

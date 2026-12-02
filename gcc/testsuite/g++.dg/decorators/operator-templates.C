@@ -1,23 +1,21 @@
-// Decorated operator function templates: an operator expression uses the
-// transformed form of the selected specialization exactly like a call
-// (also the discard and re-resolution rule); member operator() and
-// operator[] templates (operator-function-ids are renamed like names).
+// Decorated operator function templates (ported to set_body, open-entity):
+// an operator expression runs the decorators on the selected
+// specialization like a call, and the body they give it is used, also in
+// constant expressions; member operator() and operator[] templates.  (The
+// discard and re-resolution rule of the transformed forms needs a
+// signature change: operator-templates-needs-remove.C.)
 // { dg-do run }
-// { dg-skip-if "needs std::meta::set_body (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 
-using seq = std::meta::token_sequence;
+using namespace std::meta;
 
 template <class T> struct W { T v; };
 
-consteval seq plus1000(std::meta::info f) {
-  auto p = parameters_of(f);
-  return ^^{
-    constexpr \(return_type_of(f)) operator+(\(type_of(p[0])) a, \(type_of(p[1])) b)
-    { return a.v + b.v + 1000; }
-  };
+consteval decorator_result plus1000(info f) {
+  set_body(f, ^^{ { return a.v + b.v + 1000; } });
+  return keep();
 }
 template <class T> @plus1000 constexpr T operator+(W<T> a, W<T> b) { return a.v + b.v; }
 
@@ -28,25 +26,17 @@ static_assert(x + y == 1003);
 template <class T> constexpr int sum(T a, T b) { return a + b; }
 static_assert(sum(x, y) == 1003);
 
-// The transformed form does not accept the operands: discarded, the
-// resolution is redone among the other candidates.
-struct VB { int v; };
-struct V : VB {};
-consteval seq reject(std::meta::info f) {
-  return ^^{ constexpr int operator-(\(type_of(parameters_of(f)[0])) a, int) { return 0; } };
+consteval decorator_result call1000(info f) {
+  set_body(f, ^^{ { return a + 1000; } });
+  return keep();
 }
-template <class T> @reject constexpr int operator-(T a, T b) { return a.v - b.v; }
-constexpr int operator-(VB a, VB b) { return a.v - b.v + 100; }
-static_assert(V{{5}} - V{{2}} == 103);
-
-consteval seq call1000(std::meta::info f) {
-  return ^^{ constexpr int operator()(\(type_of(parameters_of(f)[0])) a) const { return a + 1000; } };
+consteval decorator_result sub1000(info f) {
+  set_body(f, ^^{ { return a + 2000; } });
+  return keep();
 }
-consteval seq sub1000(std::meta::info f) {
-  return ^^{ constexpr int operator[](\(type_of(parameters_of(f)[0])) a) const { return a + 2000; } };
-}
-consteval seq mplus(std::meta::info f) {
-  return ^^{ constexpr int operator+(\(type_of(parameters_of(f)[0])) a) const { return a + 3000; } };
+consteval decorator_result mplus(info f) {
+  set_body(f, ^^{ { return a + 3000; } });
+  return keep();
 }
 struct F {
   template <class T> @call1000 constexpr int operator()(T a) const { return a; }

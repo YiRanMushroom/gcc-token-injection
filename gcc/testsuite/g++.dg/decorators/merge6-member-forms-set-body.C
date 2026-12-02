@@ -1,10 +1,11 @@
 // Member decorators of class templates (template-member-decorators) with
 // the decorator grammar (decorator-grammar): a struct decorator with a
 // braced-init-list on a member function of a class template, declared in
-// the class and defined outside; decorators returning decorator_result on
-// members of a plain class, together with a void struct decorator.
+// the class and defined outside; decorators on members of a plain class:
+// one gives member functions declared without a definition a body
+// (set_body, open-entity), others queue define_outside, on_finalize and
+// add_members.
 // { dg-do run }
-// { dg-skip-if "needs std::meta::set_body (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
@@ -34,7 +35,8 @@ template <class T> T* M<T>::get() const { return p; }
 template <class T> int M<T>::size() { return sizeof(T); }
 
 consteval decorator_result with_body(info p) {
-  return redefine(^^{ int \(id(identifier_of(p)))() const { return 5; } });
+  set_body(p, ^^{ { return 5; } });
+  return keep();
 }
 struct seen { int v; };
 consteval void note_seen(info e) { annotate(e, reflect_constant(seen{8})); }

@@ -3136,6 +3136,69 @@ cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
   return void_node;
 }
 
+/* Evaluate the call T to __builtin_set_body (fn, seq) or
+   __builtin_set_initializer (var, seq) (CODE): replace the body or the
+   initializer of an entity that is still open, now (cp_set_body,
+   cp_set_initializer).  Allowed where annotate is.  */
+
+static tree
+cxx_eval_set_body (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
+		   bool *overflow_p, tree *jump_target, int code)
+{
+  location_t loc = EXPR_LOCATION (t);
+  const char *name = (code == CP_BUILT_IN_SET_BODY
+		      ? "set_body" : "set_initializer");
+  if (!call_stack.is_empty ())
+    if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
+      if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), name))
+	loc = EXPR_LOCATION (call_stack.last ());
+  tree args[2];
+  for (int i = 0; i < 2; ++i)
+    {
+      args[i] = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, i),
+					      vc_prvalue, non_constant_p,
+					      overflow_p, jump_target);
+      if (*jump_target)
+	return NULL_TREE;
+      if (*non_constant_p)
+	return t;
+    }
+  if (ctx->manifestly_const_eval == mce_unknown)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  if (!ctx->global->consteval_block)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "%qs not evaluated from %<consteval%> block, "
+		  "decorator or macro", name);
+      *non_constant_p = true;
+      return t;
+    }
+  tree seq = token_seq_of_value (args[1]);
+  if (!REFLECT_EXPR_P (args[0]) || !seq)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "invalid arguments to %qs", name);
+      *non_constant_p = true;
+      return t;
+    }
+  /* The call has an effect each time, do not cache the caller.  */
+  ctx->global->state_dependent = true;
+  tree h = REFLECT_EXPR_HANDLE (args[0]);
+  if (REFLECT_EXPR_KIND (args[0]) != REFLECT_UNDEF
+      && REFLECT_EXPR_KIND (args[0]) != REFLECT_PARM)
+    h = error_mark_node;
+  if (code == CP_BUILT_IN_SET_BODY
+      ? !cp_set_body (loc, h, seq) : !cp_set_initializer (loc, h, seq))
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  return void_node;
+}
+
 /* Evaluate the call T to __builtin_queue_injection (seq) or, if NS_P,
    __builtin_queue_injection_ns (ns, seq): remember the token sequence
    until the evaluation of the enclosing consteval block ends.  */
@@ -3423,6 +3486,11 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
       case CP_BUILT_IN_ANNOTATE_DUP:
       case CP_BUILT_IN_DEANNOTATE:
 	return cxx_eval_annotate (ctx, t, non_constant_p, overflow_p,
+				  jump_target, DECL_FE_FUNCTION_CODE (fun));
+
+      case CP_BUILT_IN_SET_BODY:
+      case CP_BUILT_IN_SET_INITIALIZER:
+	return cxx_eval_set_body (ctx, t, non_constant_p, overflow_p,
 				  jump_target, DECL_FE_FUNCTION_CODE (fun));
 
       case CP_BUILT_IN_AT_RUNTIME:
@@ -11983,6 +12051,14 @@ cxx_eval_constant_expression (const constexpr_ctx *ctx, tree t,
 static tree
 instantiate_cx_fn_r (tree *tp, int *walk_subtrees, void */*data*/)
 {
+  /* The operand of ^^ is unevaluated: a reflection of a specialization
+     does not need its definition (and set_body may still replace the body
+     a decorator receives the reflection of).  */
+  if (TREE_CODE (*tp) == REFLECT_EXPR)
+    {
+      *walk_subtrees = 0;
+      return NULL_TREE;
+    }
   if (TREE_CODE (*tp) == FUNCTION_DECL
       && DECL_DECLARED_CONSTEXPR_P (*tp)
       && !DECL_INITIAL (*tp)
