@@ -13736,6 +13736,8 @@ instantiate_class_template (tree type)
   unreverse_member_declarations (type);
   finish_struct_1 (type);
   TYPE_BEING_DEFINED (type) = 0;
+  if (cp_class_final_dump_p)
+    cp_dump_class_final (type);
   /* For the note of std::meta::remove on a complete class.  */
   cp_note_class_completion (type, current_tinst_level
 			    ? current_tinst_level->locus : input_location);

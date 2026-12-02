@@ -425,27 +425,27 @@ Diagnostics of the builtins use the same location.
 
 ### Differences from P4380R1 §4.1
 
-1. **`token` is a class**, not "an unspecified scalar type". It is
+99999. **`token` is a class**, not "an unspecified scalar type". It is
    trivially copyable and has one `info` member. A scalar would have needed
    a new fundamental type.
-2. **Element access returns `token` by value**: `operator[]`, `front()`,
+100000. **Element access returns `token` by value**: `operator[]`, `front()`,
    `back()` and `*iterator`. §4.1 has `token const&`. There is no array of
    `token` objects to refer to; the tokens live in the compiler.
-3. **`begin()` / `end()` return `token_sequence::iterator`**, a random
+100001. **`begin()` / `end()` return `token_sequence::iterator`**, a random
    access iterator class (a sequence and an index), not `token const*`.
    The range is random access and sized, not contiguous.
-4. **No `data()`.** For the same reason.
-5. **`token == token` exists** (§4.1 only lists sequence comparison; `token`
+100002. **No `data()`.** For the same reason.
+100003. **`token == token` exists** (§4.1 only lists sequence comparison; `token`
    converts to `token_sequence`, and the paper's examples compare
    `poem[0] == ^^{ if }`).
-6. **`display_string_of` has an overload for `token`**; `identifier_of(token)` is
+100004. **`display_string_of` has an overload for `token`**; `identifier_of(token)` is
    implemented with it.
-7. **`std::constexpr_print_str`, `constexpr_warning_str`,
+100005. **`std::constexpr_print_str`, `constexpr_warning_str`,
    `constexpr_error_str`** (P2758) are not in this GCC's library; `<meta>`
    declares them in namespace `std` when the flag is on, on top of the
    existing `__builtin_constexpr_diag`. The output is
    `note: constexpr message: <text>` at the user's call.
-8. **`token_sequence(range)` is explicit and takes any input range of
+100006. **`token_sequence(range)` is explicit and takes any input range of
    things convertible to `token`.**
 
 Everything else in §4.1 has the paper's signature.
@@ -609,17 +609,17 @@ with no kind in `TREE_PURPOSE`.*
 
 ### Differences from P4380R1
 
-1. **Type model.** P4380R1 makes the literal a `std::meta::token_sequence`
+100007. **Type model.** P4380R1 makes the literal a `std::meta::token_sequence`
    (a range of `std::meta::token`). Here a token sequence is still a
    `std::meta::info`: a reflection of the new kind `REFLECT_TOKENS`. A single
    token (`id`, `str_lit`) is a one-token sequence of type `info`. All existing
    `<meta>` queries on such a value answer as for something that is not a
    type, variable, function, and so on.
-2. **No `+` / `+=`.** `info` is not a class type, so the operators cannot be
+100008. **No `+` / `+=`.** `info` is not a class type, so the operators cannot be
    written in the library, and they were not added to the core language.
    Concatenation is `__builtin_token_concat (a, b)` or `^^{ \(a) \(b) }`.
-3. **`$e` / `${e}`** are not implemented.
-4. **`std::meta::id` and `str_lit` return `info`**, not `token`.
+100009. **`$e` / `${e}`** are not implemented.
+100010. **`std::meta::id` and `str_lit` return `info`**, not `token`.
 
 ### `\(e)`
 
@@ -1063,7 +1063,7 @@ side comma splitting); the authoritative text is the project's
 
 ### Decisions
 
-1. **What is a macro (user, 2026-12-01).** Anything that ordinary overload
+100011. **What is a macro (user, 2026-12-01).** Anything that ordinary overload
    resolution accepts for two `token_sequence` arguments and that turns
    out to be a `consteval` function. So: overload sets, templates,
    `const token_sequence &` parameters, variadics, and extra parameters
@@ -1074,20 +1074,20 @@ side comma splitting); the authoritative text is the project's
    (`macro-signature.C`). A name that is not a function (variable, type,
    namespace, lambda object, enumerator) is "is not a macro"; a
    non-`consteval` function is "is not a macro: it is not 'consteval'".
-2. **The result** is converted to `std::meta::token_sequence` as by
+100012. **The result** is converted to `std::meta::token_sequence` as by
    `return` (so a macro may return `list_builder`).
-3. **No ADL**: both arguments are `std::meta` types, ADL would only ever
+100013. **No ADL**: both arguments are `std::meta` types, ADL would only ever
    add `std::meta`. Lookup is the ordinary unqualified or qualified lookup
    of the name; a block-scope declaration hides as usual.
-4. **Brackets in the argument.** `()`, `[]`, `{}` must all balance, of any
+100014. **Brackets in the argument.** `()`, `[]`, `{}` must all balance, of any
    kind, not only the kind that opened the argument ("mismatched ')' in
    macro argument"). `<>` never count. The preprocessor has run: `#define
    COMMA ,` gives a real comma, and a `)` from a preprocessor macro is a
    real `)`.
-5. **`name !(x)` and `name != x`.** `name !(x)`, with any whitespace, is a
+100015. **`name !(x)` and `name != x`.** `name !(x)`, with any whitespace, is a
    macro call when `-fproc-macro` is on (tokens, not spelling). `name != x`
    is one `!=` token and never a call; `name!=(0)` compares.
-6. **Expression position: one expression, as if parenthesised.** The
+100016. **Expression position: one expression, as if parenthesised.** The
    expansion is parsed with `cp_parser_expression` to its end and is a
    primary-expression: `id!(1 + 2) * 3` is 9. The drafts assumed C-macro
    behaviour (7); changed in the tests. Consequences: a top-level comma in
@@ -1095,7 +1095,7 @@ side comma splitting); the authoritative text is the project's
    `decltype(id!(x))` is `int&` (the parenthesised meaning); an expansion
    that is not one complete expression is an error; an empty expansion is
    "the expansion of macro 'm' is empty where an expression is expected".
-7. **Statement position vs expression statement.** A macro call at the
+100017. **Statement position vs expression statement.** A macro call at the
    start of a statement is a statement macro (expansion parsed as
    statements) unless the token after its closing bracket continues an
    expression (`. -> .* ->* ( [ = op= ? , << >> / % ^ | || < > <= >= ==
@@ -1103,24 +1103,24 @@ side comma splitting); the authoritative text is the project's
    starts with an expression-position call. `+ - * &` after the bracket do
    not count (they start the next statement just as well); write
    `(m!(a)) + 1;` for those.
-8. **The `;` after a call** in statement or declaration position belongs
+100018. **The `;` after a call** in statement or declaration position belongs
    to the expansion: appended when the expansion does not end in `;`,
    dropped when it does. So `m!(x);` is one statement under `if`/`else`
    either way, and `assert_eq!(a, b);` works with a `do { } while (false)`
    expansion. No `;` after the call is fine when the expansion is complete.
-9. **Declaration position** expansions are zero or more complete
+100019. **Declaration position** expansions are zero or more complete
    declarations (member-declarations in a class); what they declare is
    visible afterwards (not hygienic; the same for statements: the
    expansion's locals live in the enclosing block).
-10. **Templates**: expansion happens when the template is parsed; the
+100020. **Templates**: expansion happens when the template is parsed; the
     macro sees tokens, never dependent expressions. `fwd!(u)` in a member
     template works.
-11. **Calls that take a token sequence are not memoized** by the constexpr
+100021. **Calls that take a token sequence are not memoized** by the constexpr
     call cache (`cxx_eval_call_expression`, `token_args`). Two sequences
     with equal tokens compare equal, so `__tokens_literal` and every
     macro were returning the tokens of the first call with those tokens:
     wrong locations in diagnostics, wrong `source_text_of`.
-12. **`immediate_injection`** takes effect before it returns; later code
+100022. **`immediate_injection`** takes effect before it returns; later code
     of the same block can ask reflection about what was declared
     (`immediate-declare-then-use.C`). It runs before every queued
     injection of the same block (those still run at the block's end).
@@ -1261,33 +1261,33 @@ the paper's member macros.
 
 ### Decisions
 
-1. **The receiver is what the postfix-expression parser consumed** before
+100023. **The receiver is what the postfix-expression parser consumed** before
    the operator: `a + b.f!()` gives `b`, `-a.f!()` gives `a`, `(a).f!()`
    gives `(a)`, `S{}.f!()` gives `S{}`, `W<int>{3}.f!()` gives the six
    tokens as written (not a template-id token).
-2. **A macro call inside the receiver** (`a.self!().n!()`) is expanded by
+100024. **A macro call inside the receiver** (`a.self!().n!()`) is expanded by
    the compiler's own parse of the receiver, but the outer macro gets the
    tokens as written (`a . self ! ( )`), which are expanded again when its
    expansion is parsed.
-3. **The receiver is parsed once by the compiler and discarded.** Errors in
+100025. **The receiver is parsed once by the compiler and discarded.** Errors in
    it are reported even if the macro never uses it; a lambda or a template
    instantiation in it happens once there and once per paste. Nothing is
    evaluated by that parse.
-4. **`.` vs `->` is spelling only.** `s->f!()` with a non-pointer `s` and
+100026. **`.` vs `->` is spelling only.** `s->f!()` with a non-pointer `s` and
    `p.f!()` with a pointer are accepted; the operator is never applied.
    `.*` and `->*` are not receiver forms.
-5. **Only `. identifier !`.** `x.ns::m!()`, `x.template m!()`, `x.~S!()`
+100027. **Only `. identifier !`.** `x.ns::m!()`, `x.template m!()`, `x.~S!()`
    are ordinary member access followed by `!` (errors of that parse).
    `3.twice!()` is a pp-number problem as in ordinary C++; `(3).twice!()`.
-6. **No implicit `*this`.** `debug!(x)` in a member function has an empty
+100028. **No implicit `*this`.** `debug!(x)` in a member function has an empty
    receiver. A `static consteval` member with the macro signature is found
    where unqualified lookup finds it (inside the class) and nowhere else.
-7. **Statement position follows M4**: the `;` belongs to the expansion;
+100029. **Statement position follows M4**: the `;` belongs to the expansion;
    `x.m!() + 1;` is a statement macro followed by `+ 1;`. When several
    calls stand outside brackets in one statement, the statement macro is
    the first one whose closing bracket is not followed by a continuing
    token (`a.get!().v.add!(1);` : `add`, receiver `a.get!().v`).
-8. **Class scope**: no receiver form in member-declaration position.
+100030. **Class scope**: no receiver form in member-declaration position.
 
 ### Adaptation of the draft tests
 
@@ -1343,7 +1343,7 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
 
 ### Decisions (all open; the user has not confirmed any)
 
-1. **Which kind of macro is `name!(...)`: decided by name lookup alone.**
+100031. **Which kind of macro is `name!(...)`: decided by name lookup alone.**
    - `name!(...)`: lookup finds functions and at least one is annotated:
      expression macro. Finds anything else: raw-token macro (M4). Finds
      nothing (unqualified name): expression macro, ADL may find it.
@@ -1360,7 +1360,7 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
    not expressions, or no viable declaration, are errors even when a
    raw-token function of the same name exists. A raw-token macro in an
    inner scope hides an annotated declaration (ordinary hiding).
-2. **`obj.f!(...)` can resolve to a non-member annotated function that
+100032. **`obj.f!(...)` can resolve to a non-member annotated function that
    takes the object as its first parameter.** (The order below was
    replaced on 2026-12-01: members now come before the raw-token macro,
    see the follow-up section.) Order: (a) a raw-token macro
@@ -1373,13 +1373,13 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
    uniform call syntax proposals). For `p->f!(...)` the first argument is
    `*p` (built with `operator->` if overloaded) while the receiver tokens
    stay `p`; the impl asks `macro_receiver_is_arrow()`.
-3. **The selected function decides, not the name**: if overload
+100033. **The selected function decides, not the name**: if overload
    resolution picks an unannotated function, the call is an error
    ("selects X, which is not an expression macro"). Mixed overload sets
    are allowed.
-4. **The impl is not checked at the declaration**; a wrong impl
+100034. **The impl is not checked at the declaration**; a wrong impl
    (not a function, wrong signature) is diagnosed at the first call.
-5. **Arguments are parsed once to select and their tokens are parsed
+100035. **Arguments are parsed once to select and their tokens are parsed
    again inside the expansion.** Outside templates the selection parse is
    an unevaluated operand. Inside templates it is evaluated, so that a
    lambda captures what a type-dependent call's arguments name. Side
@@ -1387,27 +1387,27 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
    instantiations) remain. *Superseded 2026-12-01 (round b, parse
    cache): the selection parse is always evaluated and its result is
    used where the expansion has the argument's tokens whole.*
-6. **Annotation of the selected specialization.** For a function
+100036. **Annotation of the selected specialization.** For a function
    template, the annotation is read from the specialization overload
    resolution selected, i.e. with deduced and explicit template arguments
    substituted: `[[=macro_expr(^^cast_impl<T>)]]` evaluates
    `cast_impl<long>` for `cast_to<long>!(x)`. Nothing was needed for
    this beyond reading `DECL_ATTRIBUTES` of the specialization: the
    reflection branch already substitutes annotations.
-7. **Template-ids.** `cp_macro_name_bang` recognises
+100037. **Template-ids.** `cp_macro_name_bang` recognises
    `name < ... > ! bracket` by counting brackets (`<`/`>` only outside
    `()[]{}`; `>>` closes two). The template arguments are parsed with
    `cp_parser_enclosed_template_argument_list`; if an earlier tentative
    parse already made a `CPP_TEMPLATE_ID` token, its arguments are used.
    Raw-token macros keep the simple-identifier rule.
-8. **`[: r :]` as a template argument for a template template
+100038. **`[: r :]` as a template argument for a template template
    parameter** (P2996 splice-template-argument) was missing in the base
    for function templates (`std::ranges::to<[:^^std::list:]>(v)` failed);
    added at the top of `cp_parser_template_argument` for non-dependent
    splices of class templates, alias templates and template template
    parameters. This is what `\(^^C)` in `std::ranges::to<\(^^C)>(...)`
    becomes.
-9. **Type-dependent calls** (object, an argument, an explicit template
+100039. **Type-dependent calls** (object, an argument, an explicit template
    argument or the name is dependent): a `MACRO_EXPR_CALL` node keeps the
    object and the arguments (for substitution and selection) and an index
    into `late_macro_table` (name, lookup result, receiver and argument
@@ -1421,7 +1421,7 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
    instantiated function body is the current scope, and capture proxies
    are accepted by lookup while `late_parse_depth` is set. A non-dependent
    call inside a template is expanded when the template is parsed.
-10. **Operator form.** The annotation on an `operator` declaration; the
+100040. **Operator form.** The annotation on an `operator` declaration; the
     call site writes the operator, no `!`. When `build_new_op` or
     `build_op_subscript` selects an annotated function while the parser
     (or `tsubst_expr`) has armed `macro_expr_op_slot`, the function is
@@ -1439,14 +1439,14 @@ Tests: `macro-expr-*.C` (`macro-expr-position.C` is an older M4 test).
     passed unexpanded. A **rewritten candidate** (`a != b` from an
     annotated `operator==`, reversed operands, `<=>`) is an error, not an
     expansion.
-11. **Operator form in templates.** For a type-dependent operator
+100041. **Operator form in templates.** For a type-dependent operator
     expression the parser records where the operands' tokens are (four
     token pointers per expression, in a side table keyed by the
     expression node; no token copy) and `tsubst_expr` arms the slot for
     such nodes; selection and expansion happen at instantiation with the
     same late parse as 9. Partially instantiated copies of the node
     inherit the entry.
-12. **Errors are reported by the macro throwing**
+100042. **Errors are reported by the macro throwing**
     (`throw std::meta::exception("text", ^^fn)`): "uncaught exception of
     type 'std::meta::exception'; 'what()': 'text'" at the throw, with
     "in expansion of macro 'name'" notes. Nothing new was added for this.
@@ -1569,7 +1569,7 @@ all four hooks, so a sequence variable followed by a bracket is never a
 macro call.
 
 Decisions (open):
-1. **Positions.** Member-declaration and namespace-scope declaration: the
+100043. **Positions.** Member-declaration and namespace-scope declaration: the
    tokens are parsed as member-declarations / declarations. Start of a
    statement: statements, unless the token after the `!` continues an
    expression by M7's list (`cp_token_continues_expression_p`: `.` `->`
@@ -1578,7 +1578,7 @@ Decisions (open):
    which case the statement is an expression statement. A `;` after
    `name!` in these positions belongs to the expansion (M4 rule), so both
    `getter!` and `getter!;` work.
-2. **In an expression the tokens are ONE expression**, parsed on their
+100044. **In an expression the tokens are ONE expression**, parsed on their
    own (`cp_parser_expression`) and used as the primary-expression that
    the following tokens continue. So `callee!(1)` with
    `callee = ^^{ f }` is `f(1)`, `arr![1]` subscripts, `obj!.m` is member
@@ -1588,19 +1588,19 @@ Decisions (open):
    sequence that is not a complete expression. The call `f(1)` is made
    without argument-dependent lookup (the name was resolved inside the
    expansion).
-3. **`name != x`** is the comparison: the lexer makes `!=` one token.
+100045. **`name != x`** is the comparison: the lexer makes `!=` one token.
    `name! = x` (with a space) is an assignment to the expansion.
-4. **Which variables.** Any variable of that type whose value is a
+100046. **Which variables.** Any variable of that type whose value is a
    constant expression: namespace scope, local `constexpr`, static data
    members (also as `C::name!`). Not variable template specializations
    (`name<int>!`), not data members through an object, not function
    calls (`f()!`).
-5. **Templates.** A sequence whose value does not depend on a template
+100047. **Templates.** A sequence whose value does not depend on a template
    parameter expands when the template is parsed. If the variable's type
    or value is dependent: error "'name!': the value of 'name' depends on
    a template parameter; expanding a token sequence variable at
    instantiation is not implemented".
-6. **Empty sequence**: fine in statement and declaration positions, an
+100048. **Empty sequence**: fine in statement and declaration positions, an
    error in an expression.
 
 ### Chain-length measurement after change 1
@@ -1828,7 +1828,7 @@ definition. Tests: `receiver-macros-only.C` (run),
 `!` only ever matches macros. Ordinary member functions and data members
 named `name` take no part, as if they were not there.
 
-1. The class of `obj` and its bases: the members named `name` that are
+100049. The class of `obj` and its bases: the members named `name` that are
    macros, which are
    (a) member functions annotated `[[=std::meta::macro_expr(^^impl)]]`,
    (b) static consteval member functions with the raw-token shape
@@ -1840,7 +1840,7 @@ named `name` take no part, as if they were not there.
    overload resolution among the annotated members only, and a failure
    is an error. Both kinds under one name in one class is an error
    ("'C' has both a raw-token macro and expression macros named 'm'").
-2. Otherwise the enclosing scopes, as before: a raw-token macro found by
+100050. Otherwise the enclosing scopes, as before: a raw-token macro found by
    unqualified lookup; otherwise the annotated free functions by
    unqualified lookup and ADL, called as `name(obj, args...)`.
 
@@ -2153,7 +2153,7 @@ p->[:^^S::~S:]();           // same as p->~S()
 
 ### Decisions
 
-1. **The call is the unit.** A constructor or destructor splice is valid
+100051. **The call is the unit.** A constructor or destructor splice is valid
    only when the next token after the splice (after its template argument
    list, if any) starts the argument list. `[:ctor:]`, `&[:ctor:]`,
    `([:ctor:])(1)`, `(p->[:dtor:])()` and `obj.[:dtor:]` are errors. For a
@@ -2162,7 +2162,7 @@ p->[:^^S::~S:]();           // same as p->~S()
    passes it on; `check_splice_expr` got a trailing parameter
    `call_p = false`, so every other caller (`constant_of` in reflect.cc)
    keeps rejecting constructors and destructors.
-2. **No overload resolution among the constructors of the class**, in the
+100052. **No overload resolution among the constructors of the class**, in the
    sense that the candidate set is that one constructor. The ordinary call
    machinery (`build_new_method_call`) is still what builds the call, so
    implicit conversions of the arguments, default arguments, an ellipsis,
@@ -2170,23 +2170,23 @@ p->[:^^S::~S:]();           // same as p->~S()
    `noexcept` behave as for any call. A mismatch reads "no matching function
    for call to 'S::S(int, int)'" with the one candidate, or is a conversion
    error. SFINAE-friendly (works in a requires-expression).
-3. **Direct-initialization**: `explicit` constructors are fine in every
+100053. **Direct-initialization**: `explicit` constructors are fine in every
    context, also `S x = [:explicit_ctor:](1);` and `return [:c:](1);`.
-4. **A prvalue like `T(args)`.** The result is what `build_cplus_new` makes
+100054. **A prvalue like `T(args)`.** The result is what `build_cplus_new` makes
    of a call on a dummy object (`TARGET_EXPR` of an `AGGR_INIT_EXPR`), the
    same tree a functional cast produces. Elision in initializers, return
    statements, `new T([:c:](...))`, placement new, default member
    initializers and constant evaluation come from that; nothing is special
    in those places.
-5. **Access is not checked for constructors** (`dk_no_check` around the
+100055. **Access is not checked for constructors** (`dk_no_check` around the
    call), like other splices.
-6. **`[:default_ctor:]()` value-initializes when the default constructor is
+100056. **`[:default_ctor:]()` value-initializes when the default constructor is
    not user-provided** (implicit or defaulted on first declaration), like
    `T()`. Calling a trivial constructor would leave the members
    indeterminate; `build_value_init` zero-initializes first. With a
    user-provided default constructor it is a plain call.
-7. **Abstract class**: error "cannot construct an object of abstract type".
-8. **Braces are direct-list-initialization with the spliced constructor**
+100057. **Abstract class**: error "cannot construct an object of abstract type".
+100058. **Braces are direct-list-initialization with the spliced constructor**
    (user correction; the first version treated `{a, b}` as `(a, b)`).
    `[:ctor:]{a, b}` keeps every rule of `T{a, b}` except the choice of the
    constructor: the elements are evaluated strictly left to right, a
@@ -2216,26 +2216,26 @@ p->[:^^S::~S:]();           // same as p->~S()
    dependent splice `{` cannot be taken, because `requires [:R:] { ... }`
    (a requires-clause followed by a function body) has the same shape.
    Dependent elements after a non-dependent splice are fine.
-9. **Constructor templates** work with deduction and with explicit
+100059. **Constructor templates** work with deduction and with explicit
    arguments; a reflection of a specialization from `substitute` also
    works. The template-id is not resolved to a specialization up front
    (`resolve_nondeduced_context` is skipped for a constructor), because the
    reflection holds the maybe-in-charge template and the call must go to its
    complete-object variant.
-10. **Destructor: what `obj.~T()` does.** `finish_class_member_access_expr`
+100060. **Destructor: what `obj.~T()` does.** `finish_class_member_access_expr`
     replaces the destructor from the reflection by its complete-object
     variant; from there it is an ordinary member function splice. Trivial
     destructors become the usual no-op that ends the lifetime; in constant
     evaluation the lifetime ends as with `x.~T()`.
-11. **A virtual destructor is called virtually**, as `p->~B()` is and as
+100061. **A virtual destructor is called virtually**, as `p->~B()` is and as
     `p->[:^^B::f:]()` is for a virtual member function in this
     implementation (a splice is not a qualified name, so
     `BASELINK_QUALIFIED_P` is not set). `b_ptr->[:^^B::~B:]()` on a `D`
     object runs `~D` then `~B`; so does `d_ptr->[:^^B::~B:]()`.
-12. **A base class destructor on a derived object** is accepted
+100062. **A base class destructor on a derived object** is accepted
     (`d.[:^^B::~B:]()`, as `d.B::~B()`): with a non-virtual destructor it
     destroys the base subobject only.
-13. **Wrong class** is the existing member-splice diagnostic: "'S::~S()' is
+100063. **Wrong class** is the existing member-splice diagnostic: "'S::~S()' is
     not a member of 'O'". A non-class object: "request for member ... which
     is of non-class type". There is no pseudo-destructor form, since no
     reflection designates the destructor of a scalar type.
@@ -2486,7 +2486,7 @@ template. No body, no `;`.
 
 ### Decisions (the paper is silent on each)
 
-1. **Decl-specifiers are part of the head**: `static`, `constexpr` /
+100064. **Decl-specifiers are part of the head**: `static`, `constexpr` /
    `consteval`, `explicit`. So a clone of a `constexpr` function is
    `constexpr` (all of `std::vector`), and `constexpr \(d)` on such a
    source is the error "duplicate 'constexpr'". `virtual`, `inline`,
@@ -2494,33 +2494,33 @@ template. No body, no `;`.
    `\(d)` when the source is a template (the head starts with
    `template<...>`). The drafts wrote `constexpr \(d)` everywhere; changed
    there.
-2. **noexcept is stripped**, also `noexcept(expr)`, as §2.8 says;
+100065. **noexcept is stripped**, also `noexcept(expr)`, as §2.8 says;
    `make_noexcept` gives the unconditional form, also on templates. The
    paper calls this an open question.
-3. **Errors, not exceptions.** Every misuse (`declaration_of` of
+100066. **Errors, not exceptions.** Every misuse (`declaration_of` of
    something else, `make_override` on a template or a non-member, a
    fragment function on a non-description, a non-terminal pack in
    `template_argument_list_for`) is an error at the user's call and makes
    the evaluation non-constant. The other `<meta>` functions throw
    `std::meta::exception`; these are builtins of the token family, which
    never did.
-4. **What `declaration_of` accepts**: any function except a destructor
+100067. **What `declaration_of` accepts**: any function except a destructor
    (constructors, operators, conversion functions, static and explicit
    object member functions, free functions), function templates, and any
    other template (class, alias, variable template, concept) for the two
    template lists. `\(d)` of a non-function template is an error; a
    constructor needs `clone_naming::name` (it is then a constructor of the
    class it is injected into if the name is that class).
-5. **Equality** is structural: same source, same name tokens, same
+100068. **Equality** is structural: same source, same name tokens, same
    prefixes, same transformations. `declaration_of(^^f) ==
    declaration_of(^^f)`. A description is not a function, type or
    template for any other query.
-6. **`make_override`** needs an implicit object member function that is
+100069. **`make_override`** needs an implicit object member function that is
    not a template; whether it overrides anything is checked where the
    clone is injected ("marked 'override', but does not override").
    Applying it twice is the same as once. `final` and `virtual` of the
    source are not carried over.
-7. **`forwarding_call_for` on a member function**:
+100070. **`forwarding_call_for` on a member function**:
    `static_cast<cv C ref>(receiver).name(args)` where `C` is the *source's
    class* (an entity token) and `cv`/`ref` the member's qualifiers; no
    cast (`(receiver).name(args)`) when the member has neither. The cast is
@@ -2528,12 +2528,12 @@ template. No body, no `;`.
    `get() const`, `&` / `&&`). Consequence: the receiver has to be a `C`
    or derived from it; duck typing on another class works only for
    unqualified members.
-8. **The name in the call is the source's**, looked up as a member by
+100071. **The name in the call is the source's**, looked up as a member by
    identifier (so overload resolution runs again among the source class's
    overloads with the clone's parameter types), never
    `clone_naming::name`. Operators are called as `.operator+=(args)`,
    conversion functions as `.operator T()`.
-9. **Explicit template arguments in the call** ("which, if any, must be
+100072. **Explicit template arguments in the call** ("which, if any, must be
    provided explicitly?"): the leading template parameters up to the last
    one that cannot be deduced from the function parameters (computed with
    `for_each_template_parm` on the parameter types, non-deduced contexts
@@ -2544,7 +2544,7 @@ template. No body, no `;`.
    at least one. Passing all of them was tried first and is wrong with
    `{.forward = false}`: `T0` of `f(T0&&)` pinned to `int` cannot bind the
    lvalue `p0`. A conversion function template gets none.
-10. **Static member functions**: `C::name(args)`, the receiver is not
+100073. **Static member functions**: `C::name(args)`, the receiver is not
     used. **Free functions and function templates**: the entity token of
     the function or template (`[: f :](args)`, `template [: t :]<T0>(args)`),
     the receiver is not used. **Explicit object member functions**:
@@ -2552,16 +2552,16 @@ template. No body, no `;`.
     body has no `this`, so the receiver is written with `p0`
     (`^^{ p0.impl }`). **Constructors**: an error; use
     `argument_list_for` in a mem-initializer.
-11. **`argument_list_for`** never lists an explicit object parameter. A
+100074. **`argument_list_for`** never lists an explicit object parameter. A
     C variadic `...` is cloned in the head and absent from the list (it
     cannot be forwarded).
-12. **Forwarding** is `static_cast<decltype(p)&&>(p)` for every parameter,
+100075. **Forwarding** is `static_cast<decltype(p)&&>(p)` for every parameter,
     by-value ones included (they are moved), as §4.1 writes it.
-13. **`template_parameter_list_for` on a non-template** is the empty
+100076. **`template_parameter_list_for` on a non-template** is the empty
     sequence, `template_argument_list_for` too. With `{.defaults = false}`
     no default argument is written (needed for partial specializations).
     Constraints of the template are not in the list (they are in `\(d)`).
-14. **`clone_naming::name` is not checked.** Any tokens; what is not a
+100077. **`clone_naming::name` is not checked.** Any tokens; what is not a
     declarator-id fails where the clone is injected. `operator()` works.
 15. **Where a head may be injected** is not restricted: member function
     into a namespace (`void f(int)`), free function into a class.
@@ -3109,17 +3109,17 @@ User decisions of 2026-12-02 (`recon/milestones-r1.md`, last sections).
 
 ### Expansion order (decision)
 
-1. The preprocessor runs first, over the whole translation unit, before
+100078. The preprocessor runs first, over the whole translation unit, before
    anything of ours. A token sequence literal and the arguments of a macro
    call hold tokens after preprocessing.
-2. Text made at compile time is never preprocessed: `std::meta::tokenize`
+100079. Text made at compile time is never preprocessed: `std::meta::tokenize`
    and the text a native function returns are lexed only.
-3. Our macros expand outer first. The arguments of a call are passed raw
+100080. Our macros expand outer first. The arguments of a call are passed raw
    (macro calls in them are not expanded first); the result is spliced
    where the call was and scanned again there, so macro calls in it
    (`tokenize("inner!(41)")`) are expanded in the context of the original
    call.
-4. `native_call` is one expansion of our kind: source text in, text out,
+100081. `native_call` is one expansion of our kind: source text in, text out,
    lexed, and the tokens go through 3 when they are parsed.
 
 ### Lex-only text (item D)
@@ -3374,17 +3374,17 @@ no parameter `t` exists while the declaration is substituted.
 
 "One piece" is now decided in this order (`token_seq_source_text`):
 
-1. the text as written, if all tokens are in one file in order, none
+100082. the text as written, if all tokens are in one file in order, none
    comes from a preprocessor macro, and the text between the first and
    the last lexes to the same tokens (`token_seq_written_text`); the
    diagnostics of that lexing are discarded (they leaked: "stray '#'");
-2. otherwise, if no token is made by the compiler and the tokens are a
+100083. otherwise, if no token is made by the compiler and the tokens are a
    run of consecutive tokens of the translation unit after preprocessing:
    the text of the tokens, spaced as `display_string_of` does. This
    covers tokens from preprocessor macros (as before), a directive
    between the tokens (`#if 0 ... #endif` in a macro argument: `x + z`)
    and an empty preprocessor macro (`a EMPTY b`: `a b`);
-3. otherwise the exception.
+100084. otherwise the exception.
 
 The run is compared by token kind and location: the pure location for a
 token that went through an expansion (it has a marked location, below),
@@ -4535,7 +4535,7 @@ template-head (per-instantiation; registered in
 decorator is on a partial specialization). The type is judged after
 substitution and alias expansion.
 
-1. **X named as a type itself** is completed there: the type of a
+100085. **X named as a type itself** is completed there: the type of a
    declaration or of a type-id after the declarator, cv-qualifiers and
    array bounds removed, and the return type of a declared function
    (`Box<long> x;`, `extern Box<long> e;`, `using B = Box<long>;`,
@@ -4544,7 +4544,7 @@ substitution and alias expansion.
    declaration and, through `groktypename`, every type-id).
    `Box<long>* p;`, `void f(Box<long>&);`, `static_cast<Box<long>*>(q)` do
    **not** complete it.
-2. **Any specialization formed whose template arguments mention X in any
+100086. **Any specialization formed whose template arguments mention X in any
    form** completes X first: X, cv X, X*, X&, X&&, arrays, pointers to
    member, function types (return and parameters), nested in the template
    arguments of class specializations (`pair<Box<long>*, int>`), packs.
@@ -4561,15 +4561,15 @@ substitution and alias expansion.
    template, the default argument `hash<_Value>` of
    `std::unordered_set<Box<long>>`, which is formed during the set's
    coercion).
-3. **Self-reference**: X that is being instantiated or defined
+100087. **Self-reference**: X that is being instantiated or defined
    (`TYPE_BEING_DEFINED`: `std::vector<Node<T>>`,
    `std::unique_ptr<Node<T>>`, `std::vector<Node<T>*>` members of
    `Node<T>`) is skipped; its decorators run once at the end of its own
    instantiation.
-4. **Errors**: completing X is an ordinary implicit instantiation; if it is
+100088. **Errors**: completing X is an ordinary implicit instantiation; if it is
    ill-formed there (`std::hash<Box<S>>` with `S` incomplete), that is a
    hard error, also during deduction (SFINAE does not apply to it).
-5. **Language rule, not checked (ill-formed, no diagnostic required)**: if
+100089. **Language rule, not checked (ill-formed, no diagnostic required)**: if
    instantiating X changes the meaning of entities whose uses do not
    mention X (a decorator of `Box<T>` that injects
    `std::hash<Pair<T>>`) and the program depends on that change, it is
@@ -4706,21 +4706,21 @@ the result is an entity token, exactly as if
 Order (`std::meta::__interp` in `<meta>`; the compiler only builds the
 call, so a dependent operand is decided at the instantiation):
 
-1. convertible to `token_sequence` (a sequence, `list_builder`, a class
+100090. convertible to `token_sequence` (a sequence, `list_builder`, a class
    with `operator token_sequence`): its tokens, as before;
-2. `info` itself, or implicitly convertible to `info`: converted, then an
+100091. `info` itself, or implicitly convertible to `info`: converted, then an
    entity token (or the tokens, if the value is a token sequence). This
    comes before the value-token cases, so a class that is also structural
    or string-like (`size()`/`data()`) is converted to info ("info wins");
-3. `token`, `operators`, `punctuator`: as before;
-4. a class with a non-explicit conversion function (not a template) to
+100092. `token`, `operators`, `punctuator`: as before;
+100093. a class with a non-explicit conversion function (not a template) to
    `info` (or a reference to it) in the class or a base, whose conversion
    nevertheless fails (several conversion functions: ambiguous;
    inaccessible): the conversion is still done, so the usual error is
    reported ("conversion from 'AB' to 'std::meta::info' is ambiguous",
    with "required from here" at the interpolation). Found by reflection
    (`__has_info_conversion`: `members_of`/`bases_of`, unchecked access);
-5. otherwise as before (value token, string token, or "cannot become a
+100094. otherwise as before (value token, string token, or "cannot become a
    token"): a class convertible to `int` only or to `info` only through an
    `explicit` conversion function is unchanged.
 
@@ -6440,7 +6440,7 @@ namespace enclosing the declaration; for a member the outermost class's),
 on_class_completing / on_derived metafunction (mode 2); for an on_finalize
 metafunction (mode 1, the class complete) it is the old injection into
 the complete class (friends only, `cp_inject_into_class`), internal kind
-9. Another class: the existing "allowed only from a decorator of that
+100095. Another class: the existing "allowed only from a decorator of that
 class" error. Decorator macros: what `cp_decorator_macro_apply` converts
 is kept in `decorator_macro_ops` and applied by the chain of the
 declaration (also when the macros expand to no decorator). The operation
@@ -6607,19 +6607,19 @@ before: a receiver macro `consteval seq inc(seq r, seq) { return ^^{
 the `token_sequence` constructor, each a constexpr call, plus overload
 resolution for the two `__tokens_literal` arguments).
 
-1. **Probes.** `cp_macro_name_bang` looked up every unqualified name
+100096. **Probes.** `cp_macro_name_bang` looked up every unqualified name
    followed by `<` (to rule out `a < b > (c)` for variables) before
    scanning the template argument list; the lookup is now done last, once
    the `!` and bracket of a call follow. `cp_parser_splice_macro` returns
    at once for a name not followed by `!`, `<` or `::`. The probes went
    from ~2.4% to ~0.3% of the instructions of a TU that includes `<meta>`
    (callgrind; not visible in wall time of the checking build).
-2. **Arguments.** The receiver and arguments are still calls
+100097. **Arguments.** The receiver and arguments are still calls
    `std::meta::__tokens_literal (r)` (diagnostics print them that way), but
    after the first one, which `build_std_meta_call` makes, they are copies
    of its CALL_EXPR with the new argument in a new TARGET_EXPR
    (`build_token_seq_object`): no lookup or overload resolution.
-3. **`__interp` and `__tokens_literal` in the compiler.**
+100098. **`__interp` and `__tokens_literal` in the compiler.**
    `cxx_eval_call_expression` hands calls of `std::meta::__tokens_literal`
    and of the specializations of `std::meta::__interp` for a
    `token_sequence`, `info`, `token`, `operators` or `punctuator` operand to
@@ -6649,7 +6649,7 @@ resolution for the two `__tokens_literal` arguments).
      (`cxx_token_meta_call_same_p`).
    Fewer constexpr operations are counted, so `-fconstexpr-ops-limit` is
    reached later.
-4. **Template macros.** A raw-token or receiver macro (non-member,
+100099. **Template macros.** A raw-token or receiver macro (non-member,
    non-template, `consteval`, not deprecated, two by-value
    `token_sequence` parameters, returns `token_sequence`) whose constexpr
    body is only `return __tokens_literal (literal);` with interpolators
@@ -6662,7 +6662,7 @@ resolution for the two `__tokens_literal` arguments).
    the first 16 direct expansions of a TU are compared token for token
    with the evaluation (`gcc_assert`). Expression macros benefit when
    their implementation is such a macro (`sqe!` with `sq_impl`).
-5. `cp_expansion_location` makes one marked location, not two, for a
+100100. `cp_expansion_location` makes one marked location, not two, for a
    one-token range.
 
 Timings (checking `-O0` build-b, `-fsyntax-only`, user+sys, median of
@@ -7741,6 +7741,256 @@ attribute ignored because 'HC' is already defined").
 
 `dllexport`/`dllimport`: nothing in the path is target-specific (the
 attributes go through the ordinary attribute table and handlers); untested.
+## Dumps: what metaprogramming did
+
+Branch `dump-options` on `083f23b5837`. Macros and metafunctions make and
+change code that `-E` never shows (they run after preprocessing). Three
+facilities show it; all of them are for people (understanding,
+debugging), and none promises text that compiles again.
+
+| Facility | Option / name | File |
+|---|---|---|
+| expansion log | `-fdump-lang-injection` | `<base>.006l.injection` |
+| final class definitions | `-fdump-lang-class-final` | `<base>.007l.class-final` |
+| compile-time printing | `std::meta::pretty_string_of (ts)`, `std::meta::note_at (ts)` | diagnostics |
+
+Both dumps are GCC lang dumps (`cp_register_dumps`), so `=stdout`,
+`=file` and the naming rules of `-fdump-lang-*` apply (with
+`-fsyntax-only` the driver names them `a-<file>.006l.injection`). They
+need `-ftoken-injection` (or a flag that implies it). Each file starts with
+a line `;; -fdump-lang-<name>, format 1`; the number changes if the format
+changes incompatibly.
+
+Complementary existing dumps: `-fdump-tree-original` shows function
+bodies after every expansion has been parsed (what the injected tokens
+became, as trees); `-fdump-lang-class` shows the layout of every class
+(sizes, offsets, vtables), including members and bases that metaprogramming
+added. `-fdump-lang-class-final` shows the same classes as source text.
+
+### Expansion log (`-fdump-lang-injection`)
+
+One record per event, in the order of the events. A record is a header
+line and, if the event has tokens, the tokens formatted (below), one line
+each, prefixed by `| `:
+
+    <indent>#<n> <kind> <name>[ -> <target>] at <file>:<line>:<col>[ <extra>]
+    <indent>  | <text>
+
+- `<indent>` is two spaces per nesting level. An event while the tokens of
+  an injection are parsed (an expansion inside an expansion, a macro call in
+  queued tokens) is one level deeper than the event that made them; what
+  the evaluation of a decorator, a hook or a macro does is one level
+  deeper than its run. The record of a macro is written when its
+  evaluation is done (it carries the expansion), so what the evaluation
+  did (a `queue_injection`, a `native_call` ...) comes *before* the macro's
+  record, one level deeper. The record of a decorator or hook run is
+  written before the run.
+- `<n>` counts the records of the translation unit from 1.
+- `<name>` is the macro or the metafunction responsible, qualified: the
+  macro (raw-token macros: the function; expression and operator macros:
+  the name as called, with `<extra>` = `impl <implementation>`), the
+  decorator, the hook metafunction, or for a builtin of `<meta>` the
+  innermost function being evaluated outside namespace `std`
+  (`<consteval-block>` for a consteval block itself). For `op:on_*` it
+  is the metafunction attached.
+- `<target>`: the entity the event acts on (the decorated entity, the class
+  of `queue_injection (cls, ts)`, the namespace of a namespace injection or
+  of `at_runtime`, the member removed ...); absent when there is none.
+- The location is the trigger: the macro call (its name), the decorator,
+  the call of the builtin.
+
+| Kind | Event | Text |
+|---|---|---|
+| `macro:raw` | raw-token macro `m!(...)` | the expansion |
+| `macro:receiver` | raw-token macro with a receiver `obj.m!(...)` | the expansion |
+| `macro:expr` | expression macro (`macro_expr`), also at instantiation | the expansion |
+| `macro:operator` | operator macro (`macro_expr` on an operator) | the expansion |
+| `macro:variable` | token sequence variable `v!` | its tokens |
+| `macro:decorator` | decorator macro, target the decorated entity | the expansion |
+| `native_call` | `std::meta::native_call` that succeeded | the tokens it returned |
+| `queue_injection` | the call (in a decorator it becomes add_members / define_outside) | the tokens |
+| `immediate_injection` | the call (the tokens are parsed at once, nested records follow) | the tokens |
+| `at_runtime` | the call, target the namespace | the statements |
+| `annotate`, `deannotate` | the call, target the entity | `[[=value]]` |
+| `remove` | the call, target the member (none for an annotation) | the declaration or `[[=value]]` |
+| `add_base` | the call, target the class | `public Base`, `... initialized with (...)` |
+| `set_body`, `set_initializer` | the call, target the function / variable | the new tokens |
+| `decorator` | a metafunction decorator runs, target the entity | |
+| `hook:on_class_completing`, `hook:on_derived` | a run of the work queue, `<extra>` = `round <r>` (from 1) | |
+| `hook:on_instantiation` | a run on a specialization being instantiated | |
+| `hook:on_finalize`, `hook:on_definition` | a run after the entity is complete / defined | |
+| `op:keep`, `op:add_members`, `op:define_outside`, `op:on_finalize`, `op:on_class_completing`, `op:on_definition`, `op:on_derived`, `op:on_instantiation` | an operation of the returned `decorator_result`, one level below its run (the `queue_injection` calls of the evaluation have their own records) | the tokens of add_members / define_outside |
+
+Example (`g++.dg/decorators/dump-injection-decorator.C`, file names
+shortened):
+
+    #10 decorator change -> D at t.C:57:1
+      #11 annotate change -> D at t.C:27:12
+        | [[=7]]
+      #12 deannotate change -> D at t.C:28:14
+        | [[=1]]
+      #13 add_base change -> D at t.C:29:12
+        | public Base
+      #14 remove change -> D::y at t.C:32:14
+        | int D::y
+      #15 queue_injection change -> D at t.C:33:19
+        | double q;
+      #16 op:add_members change -> D at t.C:57:1
+        | int z = 3 /*value*/;
+      #17 op:define_outside change -> D at t.C:57:1
+        | int outside () {
+        |   return 1;
+        | }
+      #18 op:on_finalize fin -> D at t.C:57:1
+      #19 op:on_class_completing check -> D at t.C:57:1
+    #20 hook:on_class_completing check -> D at t.C:57:1 round 1
+    #21 hook:on_derived derived_hook -> D at t.C:23:1 round 1
+    #22 hook:on_finalize fin -> D at t.C:57:1
+
+Nested macro expansions (`token-injection/dump-injection-macros.C`):
+
+    #5 macro:raw answer at t.C:45:11
+      | twice!(21)
+      #6 macro:expr twice at t.C:27:46 impl twice_impl
+        | (21) * 2
+
+To grep: `grep -E '^ *#[0-9]+ macro:'` (every expansion),
+`grep -E '^ *#[0-9]+ (decorator|hook:)'` (every run), `grep -E '^ *\|'`
+(only tokens).
+
+### The token formatter
+
+`print_token_vec` (parser.cc), shared by the log, the class dump and
+`pretty_string_of`; `display_string_of` is the same printer without line
+breaks and marks (`print_token_seq`, unchanged):
+
+- spaces as `display_string_of` puts them (where the source had one, and
+  where two tokens would otherwise join);
+- a `{` opens a block: a new line and two more spaces of indentation, the
+  `}` on a line of its own; unless the `{` is inside parentheses or
+  brackets, follows `=`, `,`, `(`, `[` or `return`, or is inside such a
+  brace: then it is a braced list and stays on the line; an empty block is
+  `{ }`;
+- a line ends after `;` (not inside parentheses or a braced list), after a
+  block's `}` (unless `;`, `,` or `)` follows), after `public:` and the
+  other access labels;
+- an entity token (`\(^^T)`, bound to an entity rather than looked up by
+  name) is the qualified name of its entity followed by `/*entity*/`; a
+  value token (`\(42)`, a class value) its value followed by `/*value*/`.
+  In `display_string_of` they stay `^^T` and `42`.
+
+A class body written as `struct S { int x; };` thus becomes three lines;
+`T{1}` after a name is taken for a block (the formatter does not parse).
+
+### Final class definitions (`-fdump-lang-class-final`)
+
+For every class that metaprogramming touched (members added by
+add_members, queue_injection, immediate_injection, a macro expansion or a
+consteval block in the class, members removed, bases added, bodies or
+initializers replaced, annotations added or removed), when it is complete
+(`finish_struct`, and `instantiate_class_template` after
+`finish_struct_1`), the definition as text:
+
+- the head: `template<> ` for a specialization (explicit, or an implicit
+  instantiation), `template<parameters> ` for a template pattern
+  (decorator before the template-head), the class-key, the annotations as
+  `[[=v]]` (the value displayed as for `display_string_of` of an
+  annotation), the qualified name, `final`, the final base clause (access
+  and `virtual` always written), and a comment for every base added:
+  `// base B added by <metafunction> at <file>:<line>`;
+- the members in their final order, with access labels where the access
+  changes (computed from the members, not copied from the source): a
+  member written in the class as written (its member-declaration; a macro
+  call in it stays a macro call); a member that came from another buffer
+  of tokens with `// added by <who> at <file>:<line>` (`<who>`: the
+  decorator or hook whose add_members or queue_injection made it, the
+  macro, or `<consteval-block>`; the location is where the injection was
+  made: the decorator, the macro call, the queue_injection call); a removed
+  member as `// removed by <who> at <file>:<line>: <declaration>` where it
+  was; a replaced body or initializer in its new form with
+  `// body set by ...` / `// initializer set by ...`;
+- a member whose annotations changed: its written `[[=...]]` are left out
+  of its tokens and the final list is put in front;
+- an instantiated class has no tokens of its own: its members are printed
+  by GCC's declaration printer (`void f();`), injected ones from their
+  tokens; the same for any member without tokens; compiler-generated
+  members (implicit special members, the injected-class-name) are not
+  shown. Friends, `static_assert` and consteval blocks are not members and
+  are not shown.
+
+Example (`g++.dg/decorators/dump-class-final.C`):
+
+    struct [[=7]] D : public Base {  // base Base added by change at t.C:21
+      int x;
+      // removed by change at t.C:24: int y;
+      int get () const {
+        return x;
+      }  // added by make_getter at t.C:50
+      int f () {
+        return 7;
+      }  // body set by rebody at t.C:31
+      [[=2]] [[=5]] int m = 99;  // initializer set by reinit at t.C:38
+      int n [[= 3]] = 4;
+    private:
+      int z = 3 /*value*/;  // added by change at t.C:47
+      using base_t = Base /*entity*/;  // added by change at t.C:47
+      double q;  // added by change at t.C:47
+    };
+
+    template<> struct Wrap<long int> {
+      long int t;
+      void f();
+      int extra = 5;  // added by extra at t.C:69
+    };
+
+How it works: with the dump on, `cp_parser_member_declaration` brackets
+each member-declaration (`dump_frames`, with the class being defined);
+`finish_member_declaration` (`cp_dump_class_member`) records each member of
+that class with the token range of its member-declaration: indices into the
+pristine copy of the main buffer or of the injected buffer it starts in
+(`main_pristine_tokens`, `injected_buffer::pristine`, made with the dump on
+even without `-fproc-macro`), or a copy when it spans buffers. A member is
+"added" when its buffer is not the buffer the class itself was defined in
+(the discriminator of the class's location, see `cp_expansion_location`).
+`injected_buffer::dump_by` says who made a buffer: the macro, the
+`decorator_op::by` of an add_members operation, the caller of
+queue_injection (`cp_dump_queue_by`, keyed by the token sequence) or of
+immediate_injection. `remove`, `add_base`, `set_body`, `set_initializer`,
+`annotate`, `deannotate` and the removal of an annotation note their
+effect (`cp_dump_class_*`). The per-class data (`dump_classes`) is
+GC-rooted and dropped when the class is complete.
+
+### Compile-time printing
+
+`<meta>`:
+
+    consteval string_view pretty_string_of(token_sequence);  // the dump's formatter
+    consteval void note_at(token_sequence t);                // note_at(t, pretty_string_of(t))
+
+`display_string_of(token_sequence)` stays the single-line form. The
+builtin is `__builtin_token_pretty (info)` (`CP_BUILT_IN_TOKEN_PRETTY`,
+`cxx_eval_token_builtin`). `note_at (ts)` is the smallest addition to the
+`error_at`/`warning_at`/`note_at` family: a note at the first token of
+`ts` (where its tokens were written), with the text on several lines. To
+print at the user's call instead:
+`std::constexpr_print_str (pretty_string_of (ts))`.
+
+### Cost
+
+With the dumps off every hook is behind `cp_injection_dump_p` /
+`cp_class_final_dump_p`, set once in `c_parse_file`;
+`cp_parser_member_declaration` is a wrapper that tests the flag. The only
+unconditional change: the `on_derived` items of the work queue are
+`TREE_VEC`s of 4 instead of 3 elements (the fourth marks them for the
+dump).
+
+### Changes outside the C++ front end
+
+`dumpfile.cc`: `FIRST_ME_AUTO_NUMBERED_DUMP` 6 -> 8 (two more lang dumps;
+the tree dumps are numbered two higher, `008t.original`), and in
+`dump_switch_p_1` a longer registered switch that matches wins, so that
+`-fdump-lang-class-final` is not `-fdump-lang-class` with the option
+`final` (which warned and enabled both).
 
 ### Decisions (the brief was silent)
 
@@ -7755,4 +8005,36 @@ attributes go through the ordinary attribute table and handlers); untested.
 | `cp_deannotate_entity` | kept although nothing calls it any more |
 | Ported tests | renamed `-needs-remove` -> `-remove`; parts that need an unsupported removal dropped, with a comment |
 
-KNOWN_ISSUES 370-377.
+KNOWN_ISSUES 410-420.
+| Option names | `-fdump-lang-injection`, `-fdump-lang-class-final` (two dumps; the second name needed the longest-match rule) |
+| Record layout | header `#n kind name -> target at loc extra`, tokens as `| ` lines; indentation for nesting (no depth field) |
+| Kind names | `macro:*`, builtins by their `<meta>` name, `decorator`, `hook:<result>`, `op:<result>` |
+| Metafunction of a builtin's record | the innermost user function being evaluated (a helper of the decorator, not the decorator), `<consteval-block>` for the block |
+| Order for macros | the macro's record after its evaluation (it carries the expansion); what the evaluation did comes first, one level deeper |
+| `queue_injection` | recorded at the call, with the tokens (not when the queue is parsed); in a decorator not repeated as `op:add_members` |
+| `keep` | recorded (`op:keep`) |
+| Entity and value tokens | `Name /*entity*/`, `42 /*value*/`, also in `pretty_string_of` |
+| Implicit instantiations | `template<> struct S<int>` too; members from GCC's declaration printer |
+| Template patterns | printed when touched (decorator before the template-head), head `template<parameters>` without default arguments |
+| Access | labels computed from the members (an injected `private:` shows as a label before the member) |
+| Annotations | written ones kept in the tokens unless metaprogramming changed that entity's annotations; then the final list in front |
+| Not shown | friends, static_asserts, consteval blocks, compiler-generated members |
+| Compile-time | `pretty_string_of (token_sequence)` (no `token` overload) and `note_at (token_sequence)` |
+
+### Tests
+
+`token-injection/dump-injection-macros.C` (raw, receiver, expression,
+operator macros, token sequence variable, nested expansion, entity and
+value tokens), `token-injection/dump-injection-queue.C` (queue_injection
+from a block and from a helper into a namespace, an expansion nested in
+queued tokens, immediate_injection, at_runtime),
+`token-injection/dump-pretty-string-of.C` (`pretty_string_of`, braced
+lists, marks, `display_string_of` unchanged, `note_at (ts)`),
+`decorators/dump-injection-decorator.C` (decorator runs, every builtin,
+the operations, work-queue rounds, on_derived, on_finalize,
+on_instantiation, a decorator macro), `decorators/dump-class-final.C`
+(added and removed members, an added base, a replaced body and
+initializer, annotations, a written macro call, an explicit
+specialization, an implicit instantiation, a consteval block, an untouched
+class not printed). `native_call` was checked by hand (it needs a
+library).

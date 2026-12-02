@@ -4334,6 +4334,9 @@ finish_member_declaration (tree decl)
   /* We should see only one DECL at a time.  */
   gcc_assert (DECL_CHAIN (decl) == NULL_TREE);
 
+  if (cp_class_final_dump_p)
+    cp_dump_class_member (decl);
+
   /* Don't add decls after definition.  */
   gcc_assert (TYPE_BEING_DEFINED (current_class_type)
 	      /* We can add lambda types when late parsing default

@@ -106,7 +106,7 @@ static struct dump_file_info dump_files[TDI_end] =
   DUMP_FILE_INFO (".lto-stream-out", "ipa-lto-stream-out", DK_ipa, 0),
   DUMP_FILE_INFO (".profile-report", "profile-report", DK_ipa, 0),
 #define FIRST_AUTO_NUMBERED_DUMP 1
-#define FIRST_ME_AUTO_NUMBERED_DUMP 6
+#define FIRST_ME_AUTO_NUMBERED_DUMP 8
 
   DUMP_FILE_INFO (NULL, "lang-all", DK_lang, 0),
   DUMP_FILE_INFO (NULL, "tree-all", DK_tree, 0),
@@ -1898,6 +1898,26 @@ dump_switch_p_1 (const char *arg, struct dump_file_info *dfi, bool doglob)
 
   if (*option_value && *option_value != '-' && *option_value != '=')
     return 0;
+
+  /* -fdump-lang-class-final is not -fdump-lang-class with the option
+     "final": a longer switch that matches wins.  */
+  if (!doglob && *option_value == '-')
+    {
+      size_t len = strlen (dfi->swtch);
+      auto longer = [&] (const dump_file_info &o)
+	{
+	  if (!o.swtch || strlen (o.swtch) <= len)
+	    return false;
+	  const char *v = skip_leading_substring (arg, o.swtch);
+	  return v && (!*v || *v == '-' || *v == '=');
+	};
+      for (size_t i = TDI_none + 1; i != TDI_end; i++)
+	if (longer (dump_files[i]))
+	  return 0;
+      for (size_t i = 0; i < m_extra_dump_files_in_use; i++)
+	if (longer (m_extra_dump_files[i]))
+	  return 0;
+    }
 
   const char *filename;
   flags = parse_dump_option (option_value, &filename);
