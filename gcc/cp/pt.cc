@@ -673,6 +673,57 @@ cp_region_end (int levels)
     }
 }
 
+/* X2: put the template parameters PARMS of a decorated function or
+   variable template in scope, so that the result of its decorators for the
+   specialization with ARGS is parsed as template code (each declaration of
+   the result is a template with these parameters).  The parameters get
+   ARGS as default arguments: a helper template of the result whose
+   parameters cannot be deduced gets those of the specialization.  Returns
+   the number of levels pushed (cp_pop_decorated_template_parms).  */
+
+int
+cp_push_decorated_template_parms (tree parms, tree args)
+{
+  auto_vec<tree> levels;
+  for (tree p = parms; p; p = TREE_CHAIN (p))
+    levels.safe_push (p);
+  tree copy = NULL_TREE;
+  for (unsigned j = levels.length (); j-- > 0;)
+    {
+      tree p = levels[j];
+      int level = TMPL_PARMS_DEPTH (p);
+      tree v = copy_node (TREE_VALUE (p));
+      tree largs = (level <= TMPL_ARGS_DEPTH (args)
+		    ? TMPL_ARGS_LEVEL (args, level) : NULL_TREE);
+      for (int i = 0; i < TREE_VEC_LENGTH (v); ++i)
+	{
+	  tree e = copy_node (TREE_VEC_ELT (v, i));
+	  tree parm = TREE_VALUE (e);
+	  if (largs && i < TREE_VEC_LENGTH (largs)
+	      && !error_operand_p (parm)
+	      && !template_parameter_pack_p (parm))
+	    TREE_PURPOSE (e) = TREE_VEC_ELT (largs, i);
+	  TREE_VEC_ELT (v, i) = e;
+	}
+      copy = tree_cons (TREE_PURPOSE (p), v, copy);
+      TEMPLATE_PARMS_CONSTRAINTS (copy) = TEMPLATE_PARMS_CONSTRAINTS (p);
+    }
+  int n = TMPL_PARMS_DEPTH (parms);
+  push_inline_template_parms_recursive (copy, n);
+  return n;
+}
+
+void
+cp_pop_decorated_template_parms (int levels)
+{
+  for (int i = 0; i < levels; ++i)
+    {
+      --processing_template_decl;
+      current_template_parms = TREE_CHAIN (current_template_parms);
+      poplevel (0, 0, 0);
+    }
+}
+
 /* Instantiate the statements STMTS of a region into the current
    statement list.  */
 

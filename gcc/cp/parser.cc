@@ -38828,77 +38828,52 @@ cp_decorated_spec_p (tree spec)
   return cp_decorated_info (spec) != NULL_TREE;
 }
 
-/* One token of kind TYPE (a keyword if KEYWORD is not RID_MAX) at LOC.  */
+/* E is what the result of the decorators of a function or variable
+   template declares under the template's name, parsed as template code
+   (cp_decorated_parse_ns): its templates with the parameters of the
+   decorated template are replaced by their specializations with ARGS.  */
 
-static cp_token
-cp_decorated_token (cpp_ttype type, enum rid keyword, tree value,
-		    location_t loc)
+static tree
+cp_decorated_specialize (tree e, tree args)
 {
-  cp_token t;
-  memset (&t, 0, sizeof t);
-  t.type = type;
-  t.keyword = keyword;
-  t.u.value = keyword != RID_MAX ? ridpointers[keyword] : value;
-  t.location = loc;
-  return t;
-}
-
-/* Tokens that bind the names of the template parameters PARMS to the
-   arguments ARGS at namespace scope: `using T = int;' for a type,
-   `constexpr auto N = 3;' for a value.  Template template parameters and
-   packs are not bound.  */
-
-static vec<cp_token, va_gc> *
-cp_decorated_bindings (tree parms, tree args, location_t loc)
-{
-  vec<cp_token, va_gc> *v = NULL;
-  int adepth = TMPL_ARGS_DEPTH (args);
-  for (tree p = parms; p; p = TREE_CHAIN (p))
+  if (!e || e == error_mark_node)
+    return e;
+  /* The pattern of a member template, found among the fields.  */
+  auto tmpl_of = [] (tree t)
     {
-      int level = TMPL_PARMS_DEPTH (p);
-      if (level > adepth)
+      if ((TREE_CODE (t) == FUNCTION_DECL || VAR_P (t))
+	  && DECL_LANG_SPECIFIC (t) && DECL_TEMPLATE_INFO (t)
+	  && TREE_CODE (DECL_TI_TEMPLATE (t)) == TEMPLATE_DECL
+	  && DECL_TEMPLATE_RESULT (DECL_TI_TEMPLATE (t)) == t)
+	return DECL_TI_TEMPLATE (t);
+      return t;
+    };
+  e = TREE_CODE (e) == OVERLOAD ? e : tmpl_of (e);
+  auto fits = [&] (tree t)
+    {
+      return (TREE_CODE (t) == TEMPLATE_DECL
+	      && TMPL_PARMS_DEPTH (DECL_TEMPLATE_PARMS (t))
+		 == TMPL_ARGS_DEPTH (args));
+    };
+  if (TREE_CODE (e) == TEMPLATE_DECL && variable_template_p (e))
+    return fits (e) ? instantiate_template (e, args, tf_warning_or_error) : e;
+  tree r = NULL_TREE;
+  hash_set<tree> seen;
+  for (tree f : lkp_range (e))
+    {
+      f = tmpl_of (f);
+      if (seen.add (f))
 	continue;
-      tree vec = TREE_VALUE (p);
-      tree largs = TMPL_ARGS_LEVEL (args, level);
-      for (int i = 0; i < TREE_VEC_LENGTH (vec) && i < TREE_VEC_LENGTH (largs);
-	   i++)
+      if (fits (f) && DECL_FUNCTION_TEMPLATE_P (f))
 	{
-	  tree parm = TREE_VALUE (TREE_VEC_ELT (vec, i));
-	  tree name = DECL_NAME (parm);
-	  tree arg = TREE_VEC_ELT (largs, i);
-	  if (!name || !arg || arg == error_mark_node || ARGUMENT_PACK_P (arg)
-	      || TREE_CODE (arg) == TEMPLATE_DECL)
+	  tree s = instantiate_template (f, args, tf_none);
+	  if (s == error_mark_node)
 	    continue;
-	  if (TYPE_P (arg))
-	    {
-	      vec_safe_push (v, cp_decorated_token (CPP_KEYWORD, RID_USING,
-						    NULL_TREE, loc));
-	      vec_safe_push (v, cp_decorated_token (CPP_NAME, RID_MAX, name,
-						    loc));
-	      vec_safe_push (v, cp_decorated_token (CPP_EQ, RID_MAX, NULL_TREE,
-						    loc));
-	      vec_safe_push (v, cp_decorated_token (CPP_PREPARSED_EXPR, RID_MAX,
-						    get_reflection (loc, arg),
-						    loc));
-	    }
-	  else
-	    {
-	      vec_safe_push (v, cp_decorated_token (CPP_KEYWORD, RID_CONSTEXPR,
-						    NULL_TREE, loc));
-	      vec_safe_push (v, cp_decorated_token (CPP_KEYWORD, RID_AUTO,
-						    NULL_TREE, loc));
-	      vec_safe_push (v, cp_decorated_token (CPP_NAME, RID_MAX, name,
-						    loc));
-	      vec_safe_push (v, cp_decorated_token (CPP_EQ, RID_MAX, NULL_TREE,
-						    loc));
-	      vec_safe_push (v, cp_decorated_token (CPP_PREPARSED_EXPR, RID_MAX,
-						    arg, loc));
-	    }
-	  vec_safe_push (v, cp_decorated_token (CPP_SEMICOLON, RID_MAX,
-						NULL_TREE, loc));
+	  f = s;
 	}
+      r = ovl_make (f, r);
     }
-  return v;
+  return r ? r : error_mark_node;
 }
 
 /* Parse the token sequence SEQ, preceded by the tokens PREFIX, as
@@ -38907,7 +38882,8 @@ cp_decorated_bindings (tree parms, tree args, location_t loc)
 
 static tree
 cp_decorated_parse_ns (tree ns, vec<cp_token, va_gc> *prefix, tree seq,
-		       location_t loc)
+		       location_t loc, tree parms = NULL_TREE,
+		       tree args = NULL_TREE)
 {
   vec<cp_token, va_gc> *v = vec_safe_copy (prefix);
   vec<cp_token, va_gc> *b = TOKEN_SEQ_TOKENS (seq);
@@ -38920,11 +38896,17 @@ cp_decorated_parse_ns (tree ns, vec<cp_token, va_gc> *prefix, tree seq,
   ++function_depth;
   push_nested_namespace (ns);
   tree scope = cp_metaclass_push_reserved_namespace ();
+  /* PARMS: the result is parsed as template code, with the template
+     parameters in scope (cp_push_decorated_template_parms).  */
+  int levels = 0;
+  if (parms)
+    levels = cp_push_decorated_template_parms (parms, args);
   if (cache)
     {
       cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
       cp_lexer_note_injection (lexer);
       cp_parser *p = cp_parser_new (lexer);
+      p->num_template_parameter_lists = levels;
       injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
       f->parser = p;
       f->prev = injection_parser_frames;
@@ -38938,6 +38920,7 @@ cp_decorated_parse_ns (tree ns, vec<cp_token, va_gc> *prefix, tree seq,
       cp_lexer_destroy (lexer);
       injection_parser_frames = f->prev;
     }
+  cp_pop_decorated_template_parms (levels);
   pop_namespace ();
   pop_namespace ();
   pop_nested_namespace (ns);
@@ -38957,7 +38940,8 @@ cp_decorated_parse_ns (tree ns, vec<cp_token, va_gc> *prefix, tree seq,
 
 static void
 cp_decorated_parse_class (tree cls, tree parms, tree args, tree seq,
-			  tree name, tree reserved, location_t loc)
+			  tree name, tree reserved, location_t loc,
+			  tree inner_parms, tree inner_args)
 {
   vec<cp_token, va_gc> *v = vec_safe_copy (TOKEN_SEQ_TOKENS (seq));
   for (unsigned i = 0; i < vec_safe_length (v); ++i)
@@ -39005,16 +38989,23 @@ cp_decorated_parse_class (tree cls, tree parms, tree args, tree seq,
   tree ns = decl_namespace_context (cls);
   push_nested_namespace (ns);
   begin_scope (sk_block, NULL_TREE);
-  cp_bind_template_parms (parms, args);
+  /* The levels of the enclosing class templates are bound by name; the
+     parameters of the member template itself, INNER_PARMS (those of the
+     member template of the specialization of the class), are in scope, so
+     the result is parsed as template code and its member templates are
+     specialized with INNER_ARGS (cp_decorated_specialize).  */
+  cp_bind_template_parms (TREE_CHAIN (parms), args);
   push_nested_class (cls);
   bool saved_def = TYPE_BEING_DEFINED (cls);
   TYPE_BEING_DEFINED (cls) = 1;
   tree saved_fields = TYPE_FIELDS (cls);
+  int levels = cp_push_decorated_template_parms (inner_parms, inner_args);
 
   cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
   cp_lexer_note_injection (lexer);
   cp_parser *p = cp_parser_new (lexer);
   p->num_classes_being_defined = 1;
+  p->num_template_parameter_lists = levels;
   injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
   f->parser = p;
   f->prev = injection_parser_frames;
@@ -39022,11 +39013,14 @@ cp_decorated_parse_class (tree cls, tree parms, tree args, tree seq,
   cp_lexer_set_source_position_from_token (lexer->next_token);
   cp_parser_member_specification_opt (p);
   cp_parser_require_end_of_injection (p);
+  cp_pop_decorated_template_parms (levels);
+  p->num_template_parameter_lists = 0;
 
   /* What was added: member functions and static data members only; a
      static data member is entered in the sorted member vector.  */
   for (tree d = TYPE_FIELDS (cls); d && d != saved_fields; d = DECL_CHAIN (d))
-    if (VAR_P (d))
+    if (VAR_P (d)
+	|| (TREE_CODE (d) == TEMPLATE_DECL && variable_template_p (d)))
       {
 	tree *slot = find_member_slot (cls, DECL_NAME (d));
 	if (slot && !*slot)
@@ -39063,7 +39057,8 @@ cp_decorated_class_entity (tree cls, tree reserved)
   for (tree d = TYPE_FIELDS (cls); d; d = DECL_CHAIN (d))
     if (DECL_NAME (d) == reserved)
       {
-	if (VAR_P (d))
+	if (VAR_P (d)
+	    || (TREE_CODE (d) == TEMPLATE_DECL && variable_template_p (d)))
 	  return d;
 	if (TREE_CODE (d) == FUNCTION_DECL || DECL_FUNCTION_TEMPLATE_P (d))
 	  fns = ovl_make (d, fns);
@@ -39105,9 +39100,6 @@ cp_decorated_transform (tree spec)
   tree ns = CP_DECL_CONTEXT (tmpl);
   tree name = DECL_NAME (spec);
   cp_metaclass_note_decl (spec, TREE_VEC_ELT (info, 1));
-  vec<cp_token, va_gc> *prefix
-    = (CLASS_TYPE_P (ns) ? NULL
-       : cp_decorated_bindings (DECL_TEMPLATE_PARMS (tmpl), args, loc));
 
   tree result = error_mark_node;
   tree proto = spec;
@@ -39150,15 +39142,28 @@ cp_decorated_transform (tree spec)
 	    if (!decorated_reserved_names)
 	      decorated_reserved_names = hash_map<tree, tree>::create_ggc (8);
 	    decorated_reserved_names->put (reserved, spec);
+	    tree inner = INNERMOST_TEMPLATE_ARGS (args);
 	    cp_decorated_parse_class (cls, DECL_TEMPLATE_PARMS (tmpl), args,
-				      seq, name, reserved, loc);
+				      seq, name, reserved, loc,
+				      DECL_TEMPLATE_PARMS
+					(DECL_TI_TEMPLATE (spec)),
+				      inner);
 	    e = cp_decorated_class_entity (cls, reserved);
+	    if (errorcount == errs)
+	      e = cp_decorated_specialize (e, inner);
 	  }
 	else
 	  {
-	    tree scope = cp_decorated_parse_ns (ns, prefix, seq, loc);
+	    /* The result is parsed as template code with the template
+	       parameters in scope and its templates are specialized with
+	       the arguments of SPEC.  */
+	    tree scope = cp_decorated_parse_ns (ns, NULL, seq, loc,
+						DECL_TEMPLATE_PARMS (tmpl),
+						args);
 	    e = lookup_qualified_name (scope, name, LOOK_want::NORMAL,
 				       /*complain=*/false);
+	    if (errorcount == errs)
+	      e = cp_decorated_specialize (e, args);
 	  }
 	if (errorcount != errs || !e || e == error_mark_node)
 	  {

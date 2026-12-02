@@ -9760,6 +9760,8 @@ extern tree cp_region_fn;
 extern int cp_region_begin (tree, tree);
 extern void cp_region_end (int);
 extern void cp_region_tsubst (tree, tree);
+extern int cp_push_decorated_template_parms (tree, tree);
+extern void cp_pop_decorated_template_parms (int);
 extern tree cp_region_known_expr (tree);
 extern tree cp_region_known_type (tree);
 extern bool cp_region_decl_p (tree);

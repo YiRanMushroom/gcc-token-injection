@@ -18,13 +18,14 @@ struct A { int v = 4; };
 struct C {
   template <class T> @depr int h(T t) const { return t; } // { dg-message "declared here" }
 };
-int u1 = C{}.h(1); // { dg-warning "'int C::h<int>\\(int\\) const' is deprecated" }
+int u1 = C{}.h(1); // { dg-warning "'int C::h<int>\\(T\\) const \\\[with T = int\\\]' is deprecated" }
 // { dg-bogus "__decorated_" "" { target *-*-* } .-1 }
 
-template <class T> @same int k(T t) { return t.nope; } // { dg-error "'T' \\{aka 'struct A'\\} has no member named 'nope'" }
+// The transformed form is template code: an error in its body is one of
+// the instantiation, as in the template.
+template <class T> @same int k(T t) { return t.nope; } // { dg-error "'struct A' has no member named 'nope'" }
 // { dg-bogus "__details_metafunction_generated" "" { target *-*-* } .-1 }
-int u2 = k(A{}); // { dg-error "no matching function" }
-// { dg-message "does not accept the arguments" "" { target *-*-* } 24 }
+int u2 = k(A{}); // { dg-message "required from here" }
 
 consteval seq twice_impl(seq, seq a) { return ^^{ ((\(a)) * 2) }; }
 consteval seq to_macro(std::meta::info f) {
