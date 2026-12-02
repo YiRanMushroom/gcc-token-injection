@@ -294,6 +294,10 @@ struct GTY(()) late_macro_entry {
   bool mark_p;
   cp_token * GTY((skip)) op_start;
   cp_token * GTY((skip)) op_close;
+  /* A call outside of a function body (a trailing return type, a
+     noexcept-specifier): a TREE_LIST of the function parameters that
+     were in scope.  */
+  tree fn_parms;
 };
 
 /* M3: GC root chain for the parsers made for namespace injections and

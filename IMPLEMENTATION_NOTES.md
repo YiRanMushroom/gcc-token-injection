@@ -3199,6 +3199,165 @@ could only replace the `a++` node: `(a.v + 1) * 2` instead of
   template with and without a macro), `operator-template-reparse-2.C`
   (errors at definition and at instantiation).
 
+## Round 2026-12-02 d: fixes from the combination test
+
+Reproducers were in `/opt/p3294/scratch/combo`; each fix has a test.
+
+### `decltype` of a macro call (KNOWN_ISSUES 49, decltype part)
+
+Rule: the operand of `decltype` is what the spliced tokens are. An
+unparenthesized id-expression or class member access gives the declared
+type: `decltype(name_a!())` with the expansion `a` is `A`,
+`decltype(a.getv!())` with the expansion `(a).v` is `int`; parentheses in
+the source count (`decltype((a.getv!()))` is `int&`).
+
+- At the parse (`cp_parser_decltype_expr`): GCC first tries an
+  id-expression, then a class member access, then a full expression, each
+  from the first token of the operand. A macro call was only expanded in
+  the third attempt, so the expansion was always "an expression". Now, if
+  the operand has `name !` in it (a token scan up to the closing
+  parenthesis), the operand is parsed once tentatively as an expression
+  before the three attempts. Splices are done on the token stream and
+  stay when the tentative parse is abandoned, so the attempts see the
+  expanded tokens. Cost: the operand is parsed twice; a hard error in it
+  is given twice (as GCC does for `decltype((b).nosuch)` anyway).
+- At an instantiation (a call that waits, outside of a block of a
+  function template: trailing return type, member declaration, alias
+  template): `tsubst` of a `DECLTYPE_TYPE` whose operand is a
+  `MACRO_EXPR_CALL` not in parentheses (`warning_suppressed_p
+  (OPT_Wparentheses)`, which is how `finish_parenthesized_expr` marks an
+  expression) sets `cp_late_decltype_mode` to 1;
+  `cp_macro_expr_instantiate` hands it to the parse of this call's
+  expansion only, and `cp_late_parse_cache` then parses the tokens with
+  `cp_parser_decltype_expr` (the operand ends at the end of the tokens,
+  `cp_decltype_operand_ends_at_eof`) and reports back whether it was an
+  id-expression or member access (mode 2) or not (3), which replaces
+  `DECLTYPE_TYPE_ID_EXPR_OR_MEMBER_ACCESS_P`.
+- Inside a block of a function template nothing was needed: the statement
+  waits as tokens.
+- Tests: `decltype-macro.C`.
+
+### Function parameters in a trailing return type
+
+`template <class T> auto f(T t) -> decltype(t.getv!())`: the call waits
+for the instantiation, where its expansion `(t).v` is parsed by name, and
+no parameter `t` exists while the declaration is substituted.
+
+- At the call, `cp_macro_parms_in_scope` records the named `PARM_DECL`s
+  of the enclosing `sk_function_parms` binding levels in
+  `late_macro_entry::fn_parms` (only outside of a function body).
+- At the instantiation, `macro_parm_scope` opens an `sk_function_parms`
+  scope and pushes a copy of what `tsubst_expr` gives for each parameter
+  in an unevaluated context: the stand-in `PARM_DECL` that `tsubst` makes
+  for a parameter named in a late-specified return type (a copy, because
+  `pushdecl` chains the declaration). Parameter packs are not pushed.
+- `noexcept(noexcept(t.m!()))` works the same way.
+- A `MACRO_EXPR_CALL` is printed as written (`decltype (t.getv!())` in a
+  candidate note; `cp_macro_call_parts`, `error.cc`); brackets are always
+  shown as `()`.
+- Mangling (`mangle.cc`): a waiting call in a signature is the vendor
+  extended expression `u<n>__macro_call<N>E`, N being the number of the
+  call in the translation unit.
+- Tests: `decltype-macro.C`, `decltype-macro-neg.C`.
+
+### `source_text_of`: directives and empty macros
+
+"One piece" is now decided in this order (`token_seq_source_text`):
+
+1. the text as written, if all tokens are in one file in order, none
+   comes from a preprocessor macro, and the text between the first and
+   the last lexes to the same tokens (`token_seq_written_text`); the
+   diagnostics of that lexing are discarded (they leaked: "stray '#'");
+2. otherwise, if no token is made by the compiler and the tokens are a
+   run of consecutive tokens of the translation unit after preprocessing:
+   the text of the tokens, spaced as `display_string_of` does. This
+   covers tokens from preprocessor macros (as before), a directive
+   between the tokens (`#if 0 ... #endif` in a macro argument: `x + z`)
+   and an empty preprocessor macro (`a EMPTY b`: `a b`);
+3. otherwise the exception.
+
+The run is compared by token kind and location: the pure location for a
+token that went through an expansion (it has a marked location, below),
+the location as it is otherwise (a `tokenize` token has the location of
+the call with its range, which is not a source token's). Test:
+`source-text-directive.C`.
+
+### Lex-only text: diagnostics
+
+- While `tokenize` or a native result is lexed, libcpp's diagnostic
+  callback is replaced (`c_cpp_lex_only`, `lex_only_diagnostic`):
+  warnings and pedwarns are dropped (the one for `__VA_ARGS__` came out
+  located in `<meta>`); errors of the lexer are given at the place where
+  the text is made.
+- `c_lex_with_flags` gives the tokens of such text that place as location
+  from the start (`c_lex_text_location`), so its own errors ("stray '#'",
+  "missing terminating \" character") are not at line numbers after the
+  end of the file.
+- Test: `tokenize-no-preprocess-3.C`.
+
+### `@` as a token
+
+The decorators round made `@` a token with `-fmetaclass`; that includes
+token sequence literals and `tokenize`. `decorators/tokens-at.C` pins
+that a decorated declaration can come from a literal injected at
+namespace scope, from `tokenize`, from a macro and from a decorator.
+
+### Diagnostics
+
+- **Ranges across an expansion.** A token of an expansion keeps the
+  location where it is written, so the range of `hundred!() == 200`
+  started in the macro's literal. `cp_materialize_injection` now gives
+  every token of the injected buffer number N a location marked with N + 1
+  in the discriminator field of an ad-hoc location
+  (`cp_expansion_location`: same place and range, three ad-hoc entries per
+  token so that the start and finish of the range are marked too).
+  `make_location (caret, start, finish)` calls `make_location_hook`
+  (`input.cc`), which the C++ front end sets to `cp_make_location`: if
+  the three locations are not of one buffer, start and finish are
+  replaced by the call site of the expansion they are in (following
+  `injected_buffer::site` outwards) until they are in the caret's buffer;
+  if that cannot be (the caret is in an expansion and the start is
+  outside: the `+` of `1 plus1!()`), the range is the caret alone, so an
+  error for that `+` stays in the literal and the range of
+  `1 plus1!() == 3` starts at `plus1`. A range of one buffer keeps the
+  mark. Expanded file, line and column of a token
+  are unchanged, so all other diagnostics are as before.
+  `assign_discriminator` (`tree-cfg.cc`) removes the mark instead of
+  asserting that there is none. Test: `expansion-range.C`.
+- **Injected tokens that close their scope**
+  (`cp_parser_require_end_of_injection`): a `}` left over is reported as
+  "injected tokens close the class definition in which they are
+  injected" (or namespace definition, function definition; "the expansion
+  of macro ... closes ..." if the buffer is a macro's); at global scope
+  "unexpected '}' in injected token sequence". Test: `inject-escape.C`.
+- **Exception in the innermost macro of a chain**: while the
+  implementation of a macro called inside another expansion is
+  evaluated, `cp_macro_evaluating_name`/`_site` are set and
+  `maybe_print_injection_context` puts "in expansion of macro 'inner'"
+  first. `input_location` is the call during the evaluation, so the error
+  is at the call, not at its `)`. Not for a call at the outermost level
+  (the error is at the call already, and no note is added to the existing
+  diagnostics). Test: `macro-exception-chain.C`.
+
+### Small items
+
+- ICE for `erroneous.name!` (bracketless, object is `error_mark_node`):
+  `cp_parser_macro_call` no longer looks for a token sequence constant
+  member in that case. Test: `bracketless-neg-receiver.C`.
+- `std::meta::has_definition(info)`: for a function, member function,
+  constructor, destructor or function template; throws for anything
+  else. True if a definition is visible where it is evaluated:
+  `DECL_INITIAL` set (also while the function is being defined), deleted,
+  defaulted (implicit special members included), or a member function
+  defined in its class whose body is saved for the end of the class
+  (`DECL_PENDING_INLINE_P`). For a specialization that is not
+  instantiated, the template's definition counts. Implemented as
+  `__builtin_token_query (6, r)` (no `metafns.gperf` entry).
+- `function_body_of` for a member function whose body is not parsed yet
+  throws "the body of 'f' is not parsed at this point; member function
+  bodies are parsed at the end of the class". Test:
+  `token-reflections/has-definition.C`.
+
 ## X2: `class(metafn) Name { ... }` (project extension)
 
 **Superseded syntax**: `class(metafn)` was replaced by decorators
@@ -3703,4 +3862,23 @@ implemented yet".
 
 ### Known limits
 
-KNOWN_ISSUES 208-212.
+KNOWN_ISSUES 216-220.
+
+### After the merge of the mainline round 2026-12-02 d
+
+No code conflicts. Checked by `decorators/integration-round-d.C`:
+
+- `token_refl_base` reads the pristine copy of an injected buffer, which
+  `cp_materialize_injection` now takes after marking the token locations
+  (`cp_expansion_location`). X1 tokens of code parsed from injected tokens
+  therefore carry marked locations; injected again they are re-marked from
+  the pure location, and `source_text_of` still gives the literal's text.
+- `has_definition` asked by a replacing decorator sees the prototype as
+  parsed in place (a written body counts); asked by a void decorator it
+  sees the real function right after its declaration, and a member
+  function defined in its class counts while its body waits for the end
+  of the class.
+- `decltype` of a macro call in a decorated declaration: the decorator
+  re-emits the declaration as written, and the re-parse gives the same
+  types as the prototype (declared type without parentheses, a reference
+  with them).

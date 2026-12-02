@@ -1001,6 +1001,21 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       return token_sequence(__token_tag(), __r);
     }
 
+    /// Whether a definition of the function, member function,
+    /// constructor or destructor (or of the function template) that __r
+    /// represents is visible where this is evaluated.  A defaulted or
+    /// deleted function has one; a member function defined in its class
+    /// has one from its declaration on, although its body is parsed at
+    /// the end of the class.
+    consteval bool
+    has_definition(info __r)
+    {
+      if (!is_function(__r) && !is_function_template(__r))
+	throw exception(u8"reflection does not represent a function",
+			^^token_sequence);
+      return __builtin_token_query(6, __r) != 0;
+    }
+
     consteval token_kind
     token_kind_of(token __t)
     { return token_kind(__builtin_token_query(1, __t._M_info())); }

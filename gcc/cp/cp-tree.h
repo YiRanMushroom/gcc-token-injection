@@ -9740,6 +9740,10 @@ extern tree cp_inst_block_args;
 extern tree cp_macro_expansion_context (location_t);
 extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
+extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);
+extern int cp_late_decltype_mode;
+extern tree cp_macro_evaluating_name;
+extern location_t cp_macro_evaluating_site;
 extern bool cp_dependent_operator_site_p (tree);
 extern void cp_dependent_operator_copy (tree, tree);
 extern tree cp_operator_macro_instantiate (tree, tree, tree, tree,

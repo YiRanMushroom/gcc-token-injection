@@ -4078,6 +4078,20 @@ write_expression (tree expr)
 	{
 	  switch (code)
 	    {
+	    case MACRO_EXPR_CALL:
+	      {
+		/* A macro call that waits for the instantiation, in a
+		   signature: a vendor extended expression named by the
+		   number of the call in this translation unit.  */
+		char buf[40];
+		sprintf (buf, "__macro_call%u",
+			 (unsigned) tree_to_uhwi (TREE_OPERAND (expr, 0)));
+		write_char (0x75);
+		write_source_name (get_identifier (buf));
+		write_char (0x45);
+	      }
+	      break;
+
 	    case TRAIT_EXPR:
 	      error ("use of built-in trait %qE in function signature; "
 		     "use library traits instead", expr);
