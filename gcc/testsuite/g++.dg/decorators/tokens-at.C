@@ -7,8 +7,8 @@
 using seq = std::meta::token_sequence;
 using std::meta::info;
 
-consteval seq with_deco(info proto) {
-  return ^^{ struct \(std::meta::id(identifier_of(proto))) { int deco = 7; }; };
+consteval std::meta::decorator_result with_deco(info) {
+  return std::meta::add_members(^^{ int deco = 7; });
 }
 
 static_assert((^^{ @ }).size() == 1);
@@ -25,9 +25,13 @@ static_assert(S2{}.deco == 7);
 consteval seq decorated(seq, seq name) { return ^^{ @with_deco struct \(name) {}; }; }
 decorated!(S3)
 static_assert(S3{}.deco == 7);
-// From a decorator.
-consteval seq again(info proto) {
-  return ^^{ @with_deco struct \(std::meta::id(identifier_of(proto))) {}; };
+// From a decorator: a decorated member it adds, a decorated declaration it
+// defines outside.
+consteval std::meta::decorator_result again(info cls) {
+  return std::meta::add_members(^^{ @with_deco struct Nested {}; })
+	   .with_next(std::meta::define_outside
+		      (^^{ @with_deco struct \(std::meta::id(identifier_of(cls), "_out")) {}; }));
 }
 @again struct S4 { };
-static_assert(S4{}.deco == 7);
+static_assert(S4::Nested{}.deco == 7);
+static_assert(S4_out{}.deco == 7);

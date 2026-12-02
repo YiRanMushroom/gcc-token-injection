@@ -43,7 +43,15 @@
    returning std::vector<info> gives, and what one taking a range of
    reflections gets); diagnostics at the location of a token; and
    depend_on_file, which adds a file to the dependency output (-M, -MD,
-   -MMD) of the translation unit.  */
+   -MMD) of the translation unit.
+
+   Version 3 adds invoke_info, which calls a function given as a
+   reflection (any constexpr or consteval function, a function template
+   with deduction, or a specialization made by substitute: explicit
+   template arguments), lookup of fundamental type names ("int"), and
+   lists of values (TIN_VALUE_LIST), through which values of class types
+   cross the boundary without any layout assumption (wire types, see
+   list_new below and token_injection_wire.hpp).  */
 
 #ifndef TOKEN_INJECTION_NATIVE_H
 #define TOKEN_INJECTION_NATIVE_H
@@ -57,13 +65,14 @@ extern "C" {
 /* The version of the table described here.  A compiler that provides a
    newer version provides every member of the older ones, in the same
    place; new members are only appended.  */
-#define TIN_API_VERSION 2u
+#define TIN_API_VERSION 3u
 
 typedef uint32_t tin_handle;
 typedef tin_handle tin_seq;    /* a token sequence */
 typedef tin_handle tin_token;  /* one token */
 typedef tin_handle tin_info;   /* a reflection */
 typedef tin_handle tin_array;  /* an array of reflections (version 2) */
+typedef tin_handle tin_list;   /* a list of values (version 3) */
 
 /* A value passed to or returned by invoke (version 2).  */
 enum
@@ -76,7 +85,8 @@ enum
   TIN_VALUE_BOOL = 5,    /* i: 0 or 1 */
   TIN_VALUE_STRING = 6,  /* s: NUL-terminated */
   TIN_VALUE_ARRAY = 7,   /* handle: an array of reflections */
-  TIN_VALUE_ACCESS = 8   /* i: TIN_ACCESS_*, a std::meta::access_context */
+  TIN_VALUE_ACCESS = 8,  /* i: TIN_ACCESS_*, a std::meta::access_context */
+  TIN_VALUE_LIST = 9     /* handle: a list of values (version 3) */
 };
 
 /* The access contexts invoke can pass (TIN_VALUE_ACCESS).  */
@@ -91,7 +101,7 @@ enum
 typedef struct tin_value
 {
   uint32_t kind;    /* TIN_VALUE_* */
-  uint32_t handle;  /* TIN_VALUE_INFO, TIN_VALUE_ARRAY */
+  uint32_t handle;  /* TIN_VALUE_INFO, TIN_VALUE_ARRAY, TIN_VALUE_LIST */
   union
   {
     int64_t i;
@@ -205,7 +215,15 @@ typedef struct tin_api
      stays an alias), a template, a variable, an enumerator or a single
      function; not found, ambiguous or an overload set is a failure.  It
      stands for ^^a::b::c in code shared between compile time and native
-     code.  */
+     code.  Since version 3 a fundamental type name is accepted too, in
+     one spelling each: void, bool, char, signed char, unsigned char,
+     wchar_t, char8_t, char16_t, char32_t, short, unsigned short, int,
+     unsigned (or unsigned int), long, unsigned long, long long,
+     unsigned long long, float, double, long double, decltype(nullptr).
+     Since version 3 invoke is a thin wrapper over the code of
+     invoke_info (see there): a reflection argument where the parameter
+     type is not std::meta::info is the value it reflects, and results
+     of types without a kind of their own are reflections.  */
   int32_t (*invoke) (const char *name, const tin_value *args,
                      uint32_t nargs, tin_value *out);
   uint32_t (*array_size) (tin_array a);
@@ -226,6 +244,85 @@ typedef struct tin_api
      -MMD), like an #include'd file; nothing if no dependency output is
      requested.  1.  */
   int32_t (*depend_on_file) (const char *path);
+
+  /* Version 3.  Check api->version >= 3 before using it.  */
+
+  /* Call the function that the reflection FN designates with ARGS and
+     store the result in *OUT; 1 on success, 0 after a failure (message in
+     last_error).  FN reflects a function (any constexpr or consteval
+     function: a user's function found with lookup or passed in as an
+     entity token, a static member function, a std::meta function), a
+     function template (its template arguments are deduced from ARGS as
+     for a call) or a function template specialization (substitute
+     (template, {args...}) through invoke gives one: that is how explicit
+     template arguments are given, e.g. extract<int>).  Not supported: a
+     non-static member function, a constructor or destructor.
+     Arguments: as for invoke; in addition an INFO argument where the
+     parameter type is not std::meta::info is the value it reflects (as
+     [: r :] gives it): r must reflect a value or an object (what
+     reflect_constant and reflect_object give), a variable or an
+     enumerator.  Where the parameter type is dependent (a template
+     parameter, a pack) or the candidates of an overload set disagree, a
+     reflection of a value or an object is passed as the value and any
+     other reflection as the reflection.  So every argument can be a
+     reflection (reflect_constant (42) for 42).
+     Results: void -> NONE (the call is made); a reference -> INFO,
+     reflect_object of the object it designates (which must have static
+     storage duration); info -> INFO, bool -> BOOL, signed integer -> INT,
+     unsigned -> UINT, floating -> DOUBLE; pointer to char -> STRING (the
+     constant string it points to; NULL for a null pointer);
+     string_view, u8string_view and std::string -> STRING;
+     std::vector<info> -> ARRAY; std::meta::member_offset -> INT (bits)
+     and std::source_location -> STRING as for invoke; any other
+     structural type (an enumeration, a class, a pointer) -> INFO,
+     reflect_constant of the value (extract gives it back); any other
+     type (std::vector<int>, a class with private members, ...) is a
+     failure.
+     Failures: FN is not a function, no overload matches (deduction or
+     conversion failed), the call is not a constant expression, the
+     callee throws (the message is what () of a std::exception, otherwise
+     "the function threw an exception").  invoke (name, ...) is the same
+     code for std::meta::NAME, with the version-2 differences kept: an
+     enumeration result is INT/UINT, and access_context::unchecked () is
+     appended when nothing matches without it.  */
+  int32_t (*invoke_info) (tin_info fn, const tin_value *args,
+                          uint32_t nargs, tin_value *out);
+
+  /* Lists of values (TIN_VALUE_LIST): any kinds, nested lists included.
+     list_append copies V (a string is copied at once); list_at stores
+     element I in *OUT (a string is owned by the compiler).  1, or 0
+     after a failure (invalid handle, index out of range).
+
+     Wire types.  A class T with
+       constexpr std::tuple<E...> to_wire () const;
+       static constexpr T from_wire (E...);
+       static constexpr unsigned long long wire_check;
+     (TIN_WIRE in token_injection_wire.hpp writes them) crosses the
+     boundary as a list: first the check value (UINT; 0 means unchecked),
+     then one value per element of to_wire: bool BOOL, signed integer
+     and enumeration INT, unsigned integer UINT, floating DOUBLE,
+     std::meta::info INFO, std::string / std::string_view STRING,
+     std::vector LIST of its elements, a wire type LIST.  The compiler
+     evaluates to_wire to send a value and calls from_wire to receive
+     one; a check value that differs (when neither is 0), a wrong number
+     of elements or a wrong kind is a failure ("wire: S: check value 1
+     does not match 2 (the members differ)").  Where they cross: a LIST
+     argument of invoke / invoke_info for a parameter of a wire type; a
+     result of a wire type is a LIST; \(v) of a wire type in the
+     argument of native_call is a value token that token_value reads;
+     seq_append_value makes a value token from a LIST.  */
+  tin_list (*list_new) (void);
+  int32_t (*list_append) (tin_list l, const tin_value *v);
+  uint32_t (*list_size) (tin_list l);
+  int32_t (*list_at) (tin_list l, uint32_t i, tin_value *out);
+  /* The value of the value token T (\(v)): INT, UINT, BOOL, DOUBLE, or
+     LIST for a wire type; 0 for any other token.  */
+  int32_t (*token_value) (tin_token t, tin_value *out);
+  /* Append a value token of the type TYPE (a reflection of a type) with
+     the value V: a wire type from a LIST (decoded at once: a mismatch is
+     a failure here), an arithmetic or enumeration type from INT, UINT,
+     BOOL or DOUBLE.  Injected, the token is a prvalue of TYPE.  */
+  int32_t (*seq_append_value) (tin_seq s, tin_info type, const tin_value *v);
 } tin_api;
 
 /* The signature of a structured native function.  */

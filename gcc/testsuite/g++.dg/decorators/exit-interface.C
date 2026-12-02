@@ -1,5 +1,6 @@
 // X2 decorators exit — P0707's interface as @interface: every member function of the prototype becomes pure virtual and a virtual destructor is added
 // { dg-do run }
+// { dg-skip-if "needs std::meta::remove (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>

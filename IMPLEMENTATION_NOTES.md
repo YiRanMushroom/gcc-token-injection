@@ -3470,6 +3470,9 @@ namespace scope, from `tokenize`, from a macro and from a decorator.
 
 ## X2: `class(metafn) Name { ... }` (project extension)
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): no prototypes; kept for history.
+
 **Superseded syntax**: `class(metafn)` was replaced by decorators
 (`@metafn struct Name`), section "X2 round 1" at the end. The
 machinery below is what decorators use for classes.
@@ -3660,6 +3663,11 @@ splicing needed nothing in X2. Checked by `metaclass/integration-macros.C`:
 
 ## X2 round 1: decorators `@E declaration` (replace `class(metafn)`)
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): decorators run on the real open entity, there is no prototype, no
+> reserved scope and no replacement; the grammar, the lexing of `@` and
+> the places where decorators are recognized are unchanged.
+
 Branch `decorators` on the mainline tip `453c07dc650`, user decisions of
 2026-12-02. **The `class(metafn)` / `struct(...)` / `union(...)` syntax
 is removed**; everything the X2 section above describes is reached with
@@ -3773,6 +3781,10 @@ KNOWN_ISSUES 204-207.
 
 ## X2 round 1 b: token reflections of code parsed from injected tokens
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): the recording of X1 ranges in injected buffers stays; "decorated
+> again in every outer stage" is moot (no stages).
+
 Branch `decorators-2` on `d6ba443af39`, coordinator follow-up of
 2026-12-02 (combination test t06: a decorated class nested in a decorated
 class whose decorator copies the body).
@@ -3823,6 +3835,13 @@ class whose decorator copies the body).
   parsed from a copy; a queued injection).
 
 ## X2 round 2: variables, function and variable templates, void decorators
+
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): §1 (prototype variables, neutering) and §2 (transformed forms,
+> discard and re-resolve) are gone: variables are decorated after their
+> init-declarator, function/variable template specializations run their
+> decorators for effects only (`cp_decorated_spec_used`); §3 was already
+> superseded by "No void decorators".
 
 Branch `decorators-2` (after "X2 round 1 b"), user decisions of
 2026-12-02. Tests: `decorators/exit-variable.C`, `exit-fn-template.C`,
@@ -5061,6 +5080,366 @@ destructor of a `releasing_vec` gives its vector to the cache of
 reserving, and the copy had room for exactly its elements. The arguments
 are now pushed into a vector from the cache.
 
+### Version 3: call by reflection (`invoke_info`, `std::meta::invoke`)
+
+User design of 2026-12-02. Branch `invoke-info`, cut from the mainline
+`64d610990d8`. The by-name `invoke` reached only `std::meta` functions and
+could not give explicit template arguments (`extract<int>`). Version 3
+calls a function given as a reflection, natively and at compile time.
+
+    // token_injection_native.h, appended to tin_api (TIN_API_VERSION 3)
+    int32_t (*invoke_info) (tin_info fn, const tin_value *args,
+                            uint32_t nargs, tin_value *out);
+    // <meta>
+    template<class R, class... Args> consteval R invoke(info fn, Args&&...);
+    template<class... Args> consteval info invoke_reflect(info fn, Args&&...);
+    // token_injection_native.hpp
+    template<class R, class... A> R tin::invoke(info fn, const A&...);
+    info tin::substitute(info templ, std::initializer_list<info>);
+    template<class T> info tin::reflect_constant(T);   // arithmetic T
+    template<class T> T tin::extract(info);            // arithmetic, bool,
+                                                       // string_view, string
+    template<class T> info tin::reflect_type();        // ^^T, arithmetic T
+
+#### The callee
+
+- `fn` reflects a function (any constexpr or consteval function: a user's
+  function found with `lookup` or passed in as an entity token, a static
+  member function, a `std::meta` function), a function template (its
+  template arguments deduced from the arguments as for a call) or a
+  specialization. Explicit template arguments: `substitute (templ,
+  {targs...})` first (it resolves a function template specialization),
+  then invoke that: `invoke_info (substitute (^^std::meta::extract,
+  {^^int}), r)`.
+- Not supported (decision, as allowed by the brief): non-static member
+  functions (implicit or explicit object), constructors, destructors:
+  "'S::mem' is a non-static member function". A static member function
+  works (it is called like a free function).
+- `invoke_callee (r, &err)` (`reflect.cc`): a `REFLECT_UNDEF` reflection
+  whose handle (baselink stripped) is a `FUNCTION_DECL` or an `OVERLOAD`
+  (a bare function template `TEMPLATE_DECL`, as `members_of` gives it, is
+  wrapped with `ovl_make`, as `splice` does); anything else is "'X' is
+  not a function or function template". Names in messages are
+  `invoke_name`: the qualified name of a function or template without
+  its signature (`lang_decl_name (f, 1)`), the display string otherwise.
+
+#### Arguments: reflections as values (`invoke_build_call`)
+
+The arguments are trees (native: `native_arg_tree`, the v2 conversions;
+compile time: the objects the forwarding references refer to). A
+`REFLECT_EXPR` argument at position I is passed according to the
+parameter types at I of all candidates (`invoke_param_class`):
+
+- every candidate has a parameter of type `std::meta::info` there (after
+  removing a reference and cv): the reflection;
+- every candidate has a non-dependent parameter of another type there:
+  the value it reflects, as `[: r :]` gives it (`invoke_reflected_value`:
+  the handle of a value or object reflection, a variable or an
+  enumerator, `mark_used` and `convert_from_reference`); a reflection of
+  anything else is "argument 1: 'int' is not a reflection of a value,
+  object, variable or enumerator";
+- a dependent parameter type, a pack, the ellipsis, or candidates that
+  disagree (decision): a value or object reflection (what
+  `reflect_constant` / `reflect_object` give) is passed as the value,
+  any other reflection (a type, a variable, a function, ...) as the
+  reflection. So `invoke<int> (^^twice, reflect_constant (6))` is 12, and
+  `members_of (^^C)` through the by-name invoke still gets the class.
+
+Candidates with no parameter I are ignored (not viable). Then
+`finish_call_expr (fns, args, tf_none)` with `in_consteval_if_p` set and
+`processing_template_decl` cleared (as `native_meta_call` did); failure
+is "no overload matches these arguments (deduction or conversion
+failed)". The by-name invoke uses the same function with
+`std::meta::NAME`; its v2 retry with `access_context::unchecked ()`
+appended is kept (only there).
+
+#### Native results (`native_invoke_result`, parser.cc)
+
+In this order, by the type of the call:
+
+| Result | `tin_value` |
+|---|---|
+| `void` | `NONE` (decision: the kind, not a null info; the call is made) |
+| a reference (glvalue) | `INFO`: `reflect_object` of the referenced object (static storage duration, otherwise reflect_object's exception "reflect_object failed") |
+| `info` | `INFO` |
+| `bool` / signed / unsigned integer / floating | `BOOL` / `INT` / `UINT` / `DOUBLE` |
+| an enumeration | by-name `invoke`: `INT`/`UINT` (v2 kept, decision); `invoke_info`: `INFO` (reflect_constant) |
+| `std::meta::member_offset`, `std::source_location` | `INT` (bits), `STRING` "file:line:column" (v2) |
+| pointer to (cv) char | `STRING`, the constant string it points to (a string literal or a template parameter object; `s` NULL for a null pointer), otherwise "the result does not point to a constant string" (new; what `extract<const char*>` of `reflect_constant_string` gives) |
+| `basic_string_view`, `basic_string` | `STRING` (via `reflect_constant_string`; `std::string` is new) |
+| `std::vector<info>` | `ARRAY` (vectors of other types are no longer read as an empty array) |
+| any other structural type | `INFO`: `reflect_constant` of the value (`extract` gives it back) |
+| any other type | failure "the result type 'std::vector<int>' is not a structural type: its value cannot be reflected (use invoke<R> to get it by value)" |
+
+The two versions differ only in the enumeration row and the
+`unchecked ()` retry: a v2 library sees the same results as before
+except that `std::string` and class results that used to fail now give
+`STRING` / `INFO`, and an `INFO` argument at a non-`info` parameter is
+now its value (it used to fail).
+
+The evaluation is the v2 one (`cxx_eval_native_invoke`: quiet, under a
+`CLEANUP_POINT_EXPR`); failures: "the call is not a constant expression"
+(a function that is not constexpr, or any other non-constant
+evaluation), the `what ()` of a thrown `std::exception`
+("invoke_info: lib::meta_thrower: no luck"), "the function threw an
+exception" for other thrown types. Every message starts with
+"invoke_info: NAME: ".
+
+#### Compile time: `std::meta::invoke<R>` and `std::meta::invoke_reflect`
+
+- Declared in `<meta>` without bodies, so `metafunction_p` holds and
+  `process_metafunction` gets the call; the names `invoke` and
+  `invoke_reflect` are dispatched to `eval_invoke` before the metafunction
+  table (which has at most three fixed arguments).
+- `eval_invoke`: argument 0 is the `info` (it need not be a constant
+  expression where `invoke` is called: a consteval function parameter, a
+  loop variable over `members_of`); each further argument is a forwarding
+  reference: its evaluated address is dereferenced
+  (`cp_build_fold_indirect_ref`), so the argument is the user's object
+  itself, alive in the user's evaluation (any type, structural or not; an
+  rvalue argument is passed as an xvalue with `move`); an `info` argument
+  is evaluated to its `REFLECT_EXPR` so that the value rule applies. The
+  call is built by `invoke_build_call` and returned to the evaluator,
+  which evaluates it in the user's context (non-quiet): an exception the
+  callee throws propagates out of `invoke` (catchable), a callee that is
+  not constant is the usual "call to non-'constexpr' function" error.
+- `invoke<R>`: the type of the call must be R after removing cv (a
+  reference result: R is the referenced type and the value is copied);
+  otherwise `std::meta::exception` "invoke: the result type is 'int', not
+  'long int'" (decision: exact match, no conversions; R = void discards
+  any result). Any result type, including non-structural ones
+  (`std::string`); a class prvalue is constructed directly in the object
+  that the user's `invoke` call initializes (the `TARGET_EXPR` of the
+  built call is stripped; with the temporary, a short `std::string`
+  pointed into the temporary and its destructor failed).
+- `invoke_reflect` (the name: an overload `invoke(fn, args...)` next to
+  `invoke<R>(fn, args...)` would be ambiguous, since an explicit R would
+  be taken as the first element of `Args`): `invoke_result_reflection`
+  (shared with the native "other structural type" row): void -> the null
+  reflection after the call; a glvalue -> `reflect_object` (static
+  storage duration, otherwise reflect_object's exception); a structural
+  prvalue -> `reflect_constant`; any other type -> `std::meta::exception`
+  "invoke_reflect: the result type 'std::string' is not a structural
+  type: its value cannot be reflected (use invoke<R> to get it by
+  value)".
+- Errors that are not the callee's (not a function, no match, wrong R,
+  not reflectable) throw `std::meta::exception` like other metafunctions
+  (`throw_exception`), so they can be caught.
+- No `invoke<fn>(args...)` form: with a constant `fn`, `[:fn:](args...)`
+  does it.
+
+#### Lookup of fundamental types, C++ layer
+
+- `lookup` (by-name invoke "lookup") accepts the fundamental type names,
+  one spelling each (`int`, `unsigned`/`unsigned int`, `long long`,
+  `long double`, `char8_t`, `decltype(nullptr)`, ...;
+  `native_fundamental_type`): native code needs `^^int` for
+  `substitute (^^extract, {^^int})`. Other types are built from these
+  with the type traits of `std::meta` through the by-name invoke
+  (`add_pointer (add_const (lookup ("char")))`).
+- `tin::invoke<R>(info, args...)` (R also `void`), `tin::substitute
+  (templ, {a, b})`, `tin::reflect_type<T>()` (`lookup` of
+  `fundamental_name<T>()`), `tin::reflect_constant<T>(v)` for arithmetic
+  T (`reflect_constant<T>` called by reflection, so the value has exactly
+  type T and `extract<T>` gives it back: the plain by-name
+  `reflect_constant (42)` makes a `long long`), `tin::extract<T>(r)` for
+  arithmetic T and bool (`invoke<T> (substitute (lookup
+  ("std::meta::extract"), {reflect_type<T> ()}), r)`) and for
+  `std::string_view` / `std::string` (`extract<const char*>`, the
+  pointer-to-char row). The wrappers need version 3 (`api3`).
+
+#### Tests
+
+- `g++.dg/token-injection/meta-invoke.C`: fn as a consteval function
+  parameter, a plain `for` over `members_of` calling the static member
+  functions, deduction, `substitute` then invoke (`twice<long>`,
+  `extract<int>`, `extract<bool>`), reflections as values (a value, a
+  variable, a dependent parameter, an `info` parameter kept, mixed),
+  results (enum, `const E`, a short and a long `std::string`, a
+  reference, void, a discarded result), `invoke_reflect` (structural
+  value, enum, class, reference -> reflect_object, void -> null,
+  dependent value argument).
+- `meta-invoke-neg.C`: the messages of: not a function (namespace,
+  type), non-static member function, no match, deduction failure, a
+  reflection that is not a value, wrong R (two), non-structural result
+  for `invoke_reflect` (`std::string`, `std::vector<int>`), a reference to
+  an automatic object; a callee's `int` exception caught around
+  `invoke`, a callee's `std::meta::exception`; a non-constexpr callee and
+  an uncaught invoke exception as errors.
+- CTest `structured_v3` (`example/v3.cpp`, native function `v3_facts`):
+  `tin::extract<int/bool/char/double/std::string>`, a `std::meta`
+  function template by reflection, a user function passed as an entity
+  token and found by `lookup` (same handle), a static member function,
+  deduction (INT -> long long, DOUBLE), `substitute` then invoke, value
+  arguments (value, variable, dependent, info kept), an enum and a class
+  result as reflections (injected as entity tokens they are the values),
+  a reference result (`is_object`, extract), `const char*` and
+  `std::string` results, void -> NONE, and ten failure messages. The
+  version check of `structured_version` now says "provides 3";
+  `native-call-structured.C` checks version 3 and the offsets of `invoke`
+  and `invoke_info`.
+
+### Version 3: wire types (class values across the boundary)
+
+User design of 2026-12-02, same branch and version bump as call by
+reflection. A value of a class type crosses the native boundary as a list
+of values, without any assumption about its layout.
+
+#### Convention
+
+A wire type `T` has
+
+    constexpr std::tuple<E...> to_wire() const;
+    static constexpr T from_wire(E...);            // or a template
+    static constexpr unsigned long long wire_check;   // 0: unchecked
+
+where each `E` is a wire element: bool, an integer, a floating type, an
+enumeration, `std::meta::info` (natively `tin::info`), `std::string` /
+`std::string_view`, `std::vector` of a wire element, or a wire type. The
+compiler recognizes a wire type by the three member names
+(`native_wire_type_p`, `lookup_member`); `<meta>` by the concept
+`__wire_type` (to_wire and wire_check).
+
+#### Interface (`token_injection_native.h`, appended after `invoke_info`)
+
+- `TIN_VALUE_LIST = 9`, `tin_list`; `list_new`, `list_append` (copies the
+  value; a string at once), `list_size`, `list_at` (the style of the
+  arrays of version 2; a list may hold any kinds, nested lists included).
+  Session entry kind `'l'` with a `vec<tin_value, va_gc>`.
+- A wire value is a list: the check value (UINT), then one value per
+  element: BOOL, INT (signed integers and enumerations), UINT, DOUBLE,
+  INFO, STRING, LIST (a vector, a nested wire type).
+- Where wire values cross: a LIST argument of `invoke` / `invoke_info` for
+  a parameter of a wire type (the class type that the parameter has in
+  every candidate, `invoke_param_type`; otherwise "argument 1: a list
+  needs a parameter of a wire type (with to_wire, from_wire and
+  wire_check)"); a result of a wire type is a LIST (before every other
+  row of the result table); `token_value (t, out)` reads a value token
+  (scalars, and the token `\(v)` makes for a wire value); `seq_append_value
+  (s, type, v)` appends a value token of the type `type` (a reflection:
+  the native side names the type, e.g. `lookup ("ns::S")`) made from a
+  LIST (wire type) or a scalar (arithmetic or enumeration type).
+
+#### The encoding in the compiler (`<meta>`)
+
+`std::meta::__wire_encode (const T&) -> info` and `__wire_decode<T> (info)
+-> T` are consteval library code; the compiler calls them
+(`native_wire_call`) and converts between their encoding and `tin_value`s
+(`native_wire_read`, `native_wire_build`, parser.cc). The encoding of a
+value is a reflection:
+
+| Element | Encoding |
+|---|---|
+| a list (wire value, vector) | `reflect_constant_array` of the encoded elements (a template parameter object of type `const info[N]`, which reflects as a variable); an empty vector is the null reflection (no array of 0 elements) |
+| bool / signed integer, enumeration / unsigned / floating | `reflect_constant` of the value as `bool` / `long long` / `unsigned long long` / `double` |
+| info | `reflect_constant` of the reflection (a value of type info) |
+| string | `reflect_constant_string` |
+
+So the compiler only reads and builds reflections: values from
+`REFLECT_EXPR_HANDLE`, arrays from the `DECL_INITIAL` of the template
+parameter object (`native_array_elements` fills elements a `CONSTRUCTOR`
+leaves out or gives as a range), strings from its `STRING_CST`; building
+uses `reflect_constant_of_value`, and `reflect_constant_string` /
+`reflect_constant_array` (of an `info[N]` compound literal) evaluated
+with `native_eval`. `__wire_decode` checks, in this order: a list, the
+number of elements (the check value and N members), the check value
+(unless either side's is 0), each element's kind; failures throw
+`std::meta::exception`:
+
+    wire: geo3::skew: check value 9025937542101042737 does not match 15430975211982290706 (the members differ)
+    wire: geo3::few: 3 elements expected (the check value and 2 members), 2 received
+    wire: geo3::kinded: element 1: a signed integer expected, a string received
+
+`to_wire` / `from_wire` run in the constant evaluator (an encoding
+evaluated with `native_eval` inside `native_call`'s evaluation: transient
+`std::string`s and vectors are fine).
+
+- Native -> compiler through `invoke`: the argument is the unevaluated
+  call `__wire_decode<T> (encoding)`, evaluated as part of the call; a
+  mismatch is a failure of the invoke ("invoke_info: geo3::take_few:
+  wire: geo3::few: ...").
+- Compiler -> native: `__wire_encode (result)` evaluated, then read.
+- `\(v)` of a wire type (in any token sequence, in particular the
+  argument of `native_call`): `__interp` in `<meta>` encodes the value
+  (the operand is a reference to the user's object, so non-structural
+  members are fine) and calls `__builtin_token_seq (14, ^^T, encoding)`,
+  which makes one value token (`CPP_PREPARSED_EXPR`) holding the
+  unevaluated call `__wire_decode<T> (encoding)`. Injected, it is a prvalue
+  of T (`consteval shape f () { return \(s); }`); `token_value` finds the
+  encoding in the call (`native_wire_token_encoding`). A class value token
+  could not carry a value with `std::string` members otherwise (it holds a
+  constant).
+- `seq_append_value` decodes at once (a mismatch fails there, e.g.
+  "seq_append_value: wire: geo3::skew: check value ..."); the token is the
+  decode call as above. For an arithmetic type the token is the converted
+  constant (`build_static_cast`).
+
+#### Native side (`token_injection_native.hpp`, C++17)
+
+`tin::is_wire<T>`; `detail::wire_encode` / `wire_decode` (the same checks
+and messages, with `T::wire_name` if present, otherwise "a wire type":
+"wire: few: 2 elements expected (the check value and 1 members), 3
+received"); `invoke` arguments of a wire type are encoded
+(`arg_holder::make`), `invoke<T>` / `from_value<T>` decode;
+`tin::value_of<T> (token)`; `tin::append_value (seq, type, v)`.
+
+#### The shared header (`token_injection_wire.hpp`) and generation
+
+- Dual mode, by the convention of the support header: with
+  `TOKEN_INJECTION_RUNTIME` defined it includes the C++ layer and
+  `tin::wire::info` is `tin::info`; otherwise `<meta>` and
+  `std::meta::info`.
+- `TIN_WIRE (T, m1, m2, ...)` (up to 16 members, after them in the class)
+  writes `wire_tuple` (`std::tuple<decltype (m1), ...>`), `wire_name`
+  (`#T`), `wire_check`, `to_wire` (a tuple of copies) and a variadic
+  `from_wire` (aggregate initialization), in both modes; `constexpr` is
+  dropped in native code compiled as C++17 (`TIN_WIRE_CONSTEXPR`;
+  `std::string` is not a literal type there).
+- The check value (decision): `tin::wire::check<wire_tuple> ("m1, m2")`,
+  a constexpr C++17 FNV-1a hash of each member's name and the kind of its
+  type (`b`, `i`/`u` and the size, `f` and the size, `e` and the size,
+  `r` for info, `s` for strings, `v` and the element kind, `w` and the
+  nested type's check value), never 0. It needs no reflection, so both
+  sides compute the same number from the same header; what it detects is
+  a different member name, order, count or element kind (not e.g. a
+  change between two class types with the same check value).
+- Automatic generation (decision: in the contrib header, not `<meta>`):
+  `tin::wire::make_wire (^^T)`, compile time only, a consteval function
+  returning the tokens of exactly what `TIN_WIRE (T, all members in
+  declaration order)` writes (types as entity tokens, members as
+  `this->\(m)`; the pieces with unbalanced brackets via `tokenize`); use
+  it as `consteval { std::meta::queue_injection (tin::wire::make_wire
+  (^^T)); }` inside the class. Native code cannot run it, so a type
+  shared with native code through a header is written with `TIN_WIRE`
+  (the simplest thing that works end to end: the same macro expands to
+  the same code on both sides). Since the check values are equal, a type
+  declared with `make_wire` at compile time interoperates with the same
+  type declared with `TIN_WIRE` natively (tested:
+  `generated::wire_check == written::wire_check`).
+
+#### Tests
+
+- CTest `structured_wire` (`example/wire.hpp` shared, `wire_native.cpp`
+  in the library with `TOKEN_INJECTION_RUNTIME`, `wire.cpp`): a
+  `geo3::shape` with string, int, info, vector<int>, a nested wire type,
+  a vector of it, double, bool and unsigned members: compile time ->
+  native through `\(s)` in the argument of `native_call` and `value_of`;
+  native -> compile time -> native through `invoke<shape>` of a consteval
+  function by reflection (argument and result); an empty string, vector
+  and a void type round trip; native -> compile time through
+  `append_value` (a value token in the result, injected into a consteval
+  function). Errors, both directions: check value (another member name
+  on the native side), count (unchecked, one member fewer), kind
+  (unchecked, a string for an int), a mismatch in `append_value`, a list
+  for a parameter of another wire type (decoded as that type: count
+  error), a list for an `int` parameter.
+- `g++.dg/token-injection/wire-compile-time.C`: compile-time round trip
+  (all element kinds, empty vectors), `make_wire` gives the check value
+  of `TIN_WIRE`, other member name / type change the check value, the
+  three mismatch messages, one side unchecked, `\(v)` injected.
+- `native-call-structured.C`: `TIN_VALUE_LIST == 9` and the offset of the
+  last member.
+
 ### Compile-time diagnostics: `std::meta::error_at`, `warning_at`, `note_at`
 
 User decision of 2026-12-02. In `<meta>`:
@@ -5504,6 +5883,12 @@ KNOWN_ISSUES 287-291.
 
 ## Decorated function templates as template code; decorator grammar
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): §1 (the result for a specialization) and §7 (annotations survive
+> replacement) are gone; §4: decorator macros expand on the open entity
+> when the decorators run; §5/§6: no redefine, no `when`, add_members takes
+> effect at once, on_instantiation runs while the specialization is open.
+
 Branch `decorator-grammar` on `combo2-fixes`. User decisions (approved
 2026-12-02). Tests: `decorators/fn-template-template-code.C`,
 `member-template-template-code.C`, `grammar.C`, `neg-grammar.C`;
@@ -5790,6 +6175,10 @@ scope (the chain of section 5). Test `decorators/annotations-survive.C`.
 
 ## Integration of decorator-grammar (integration-6)
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): the remapping of prototype entity tokens and the annotation
+> collection after each decorator are gone.
+
 decorator-grammar was based on combo2-fixes; merged after annotate and
 template-member-decorators (up to a01a6d23df4). Changes beyond the textual
 merge (commit "Merge fix: decorator-grammar with annotate and member
@@ -5947,6 +6336,10 @@ KNOWN_ISSUES 308-311.
 
 ### annotate-extras with decorator-grammar (integration-6)
 
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): the bullet on annotations surviving replacement with deannotate is
+> moot.
+
 Commit "Merge fix: annotate-extras with decorator-grammar":
 
 - `cxx_at_runtime_namespace` is set for every decorator evaluation, not
@@ -5986,6 +6379,12 @@ class is substituted as before. Test:
 `token-injection/entity-token-member-template-nttp.C`.
 
 ## No void decorators; on_finalize, on_class_completing, on_definition, on_derived
+
+> **Superseded** by "Decorators on the open entity" (branch
+> `open-entity`): §1: no prototype parse; §4: on_class_completing also from a class's
+> own decorator, per specialization before completion; §6: on_derived
+> runs in the first round of the work queue; §7: one path for class
+> templates (decorators on the open specialization).
 
 Branch `on-finalize` on `e086a38d8ff`, user decisions of 2026-12-02.
 Tests: `decorators/queue-injection-result.C`, `on-finalize-order.C`,
@@ -6310,3 +6709,601 @@ Whole TU (G instructions, base / after): `sq!` ×10000 4.96 / 3.67,
 code a receiver-macro call went from ~162K to ~45K instructions; ~36K of
 what is left is `cp_materialize_injection`. `println!` is unchanged
 (its cost is the evaluation of its loops; see `std::meta::native_call`).
+
+## Decorators on the open entity
+
+Branch `open-entity` on `cf2879792a2` (= mainline), design "level A" of
+the project owner (2026-12-02). **This section replaces the prototype
+sections above** (X2 rounds 1 and 2, decorated function templates as
+template code §1, structured results §5 to §7, the integration-6 and
+annotate-extras bullets on prototypes, "No void decorators" §1 and §7);
+where they disagree, this section is current. Tests: `g++.dg/decorators/`
+(every test ported, see "Tests" below), new `open-entity-*.C`.
+
+### The model
+
+- **No prototypes.** A decorated declaration is parsed once, as written;
+  its decorators run on the **real entity while it is still open**, and
+  every operation takes effect at once:
+
+  | Entity | When the decorators run | Where |
+  |---|---|---|
+  | class (namespace, class, block scope; explicit specialization) | at the closing `}` of the member-specification, before `finish_struct` (no layout; member function bodies, NSDMIs and default arguments not parsed yet) | `cp_decorated_class_closing`, called in `cp_parser_class_specifier` |
+  | class template, decorator before the template-head | the same, on the template (the pattern is open; add_members adds template code) | same |
+  | class template, decorator after the template-head | on each specialization while it is instantiated, after its members were made, before `finish_struct_1` | `cp_decorated_class_open`, called in `instantiate_class_template` |
+  | function definition (namespace or block scope, also out-of-class member definitions) | after `start_function`, before the body is parsed; evaluated after `push_to_top_level` | `cp_decorated_function_open`, hook in `cp_parser_function_definition_from_specifiers_and_declarator` |
+  | function declaration, variable (namespace, block scope) | after the first init-declarator (a variable after its initializer, so `auto` is deduced) | hook at the end of `cp_parser_init_declarator` |
+  | member (function, data member, alias, member template) | after the member-declaration (a member function's body waits for the class anyway) | fallback in `cp_parser_decorated_declaration_1` |
+  | alias, class that is only declared, anything else | after the declaration, on what it added to its scope | fallback (`cp_decorated_mark` / `cp_decorated_new_entity`) |
+  | function / variable template, decorator after the template-head | on each specialization when it is first used (selected by overload resolution, named, address taken, explicitly instantiated), once per TU, for effects only | `cp_decorated_spec_used` (call.cc, class.cc, pt.cc hooks) |
+
+  The reflection passed is the entity itself (`cp_decorated_target`: the
+  class type for its implicit typedef, the TEMPLATE_DECL for the pattern
+  of a template being declared).
+
+- **How the decorators find their entity.** `cp_parser_decorated_declaration_1`
+  fills a `decorator_pending` (decorators, location, scope kind, first
+  token and lexer, the class-key of a class-specifier found by the lexical
+  scan `cp_decorated_class_key`, the length of the fin queue) and points
+  `decorator_pending_decl` at it. The first place that applies takes it
+  (`cp_decorated_take`): the class-specifier whose class-key is that token
+  (taken after the `{`, when the class-head is committed), else a
+  function definition or an init-declarator outside a class, not in an
+  uncommitted tentative parse. Lambdas, class-specifiers that did not take
+  it and function bodies clear `decorator_pending_decl` while they are
+  parsed, so a declaration inside them never takes the decorators of the
+  enclosing declaration. If nothing took them, the fallback runs them on
+  the entity the declaration added to its scope (for a class: the members
+  put in front of TYPE_FIELDS and the TYPE_DECLs appended at its end).
+  Nested decorated declarations save and restore the pointer.
+
+- **Running** (`cp_decorators_run`): decorator macros are expanded first
+  on the open entity (their attributes are applied with
+  `cplus_decl_attributes`, their `queue_injection` calls become
+  operations), then every metafunction decorator is called
+  (`cp_metaclass_apply_ops`, mode 0) and its operations are applied at once
+  (`cp_decorator_apply_open`). A decorator that fails stops the
+  decorators of that declaration; what earlier decorators did stays.
+
+### Operations
+
+`std::meta::decorator_result` lost `redefine`, the `token_sequence` result
+shorthand and `std::meta::when` (field `timing`; kind 1 is now
+"malformed"). A decorator must return `decorator_result`: anything else
+(void, `token_sequence`, ...) is "a decorator must return
+'std::meta::decorator_result', not 'T'". Metafunctions run by a result
+(on_finalize, on_class_completing, ...) may also return void.
+
+| Operation | Effect (`cp_decorator_apply_open`) |
+|---|---|
+| `keep()` | nothing |
+| `add_members(ts)` | the class must be open (being defined): the tokens are parsed at once as member-declarations at the end of its member-specification (`cp_open_class_add_members`: with the parser at the closing brace, `cp_parser_metaclass_final`; during an instantiation, `cp_inject_into_class_instantiation`). Later decorators and queries see the members; decorators written on them run as they are parsed. Not a class: "'add_members' applies to the definition of a class"; complete: "class 'C' is already complete: 'add_members' after its work queue" |
+| `define_outside(ts, ns)` | after the declaration (for a member: when the outermost class is complete), in the fin queue as before; per specialization only with `-fdecorator-eager-instantiation` |
+| `on_finalize(fn)` | after the declaration / outermost class, as before; a class's own run before its members' (inserted at `fin_at`) |
+| `on_definition(fn)` | as before; per specialization it is on_finalize |
+| `on_class_completing(fn)` | joins the **work queue** of the open class: from a decorator of a class definition (new: the class itself) or of a member (the enclosing class); elsewhere an error |
+| `on_derived(fn)` | attached to the class (as before); runs in the first round of the work queue of every class derived later |
+| `on_instantiation(fn)` | attached to the class template (decorator before the head); runs on each specialization **while it is open** (before: after completion), as a member of its work queue (mode 2: add_members allowed) |
+| `queue_injection(cls, ts)` | in a decorator or a queue metafunction: add_members; after completion (on_finalize): "class 'C' is already complete: 'queue_injection' ..." |
+
+### The work queue (`cp_class_work_queue`)
+
+After the class's own decorators: the on_class_completing metafunctions
+attached to it (members' decorators while the body was parsed, in
+declaration order, then its own decorators, in order), and in the first
+round the on_derived metafunctions of its bases (`cp_on_derived_collect`,
+most basic first). A round takes everything attached to the class so far;
+what is attached during a round (by those metafunctions, by decorators of
+members they add) runs in the next round. At most 256 rounds
+(`DECORATOR_QUEUE_ROUNDS`): then "the work queue of 'C' is not empty after
+256 rounds" at the class, with a note per metafunction of the last round
+(up to three) "'f' was attached again in the last round", and the class is
+completed. Each round is ordered by attachment. Results of queue
+metafunctions: as for decorators (mode 2). For a specialization the
+queue runs inside `cp_decorated_class_open`, with what waits stored in
+`decorated_spec_later` until `cp_decorated_class_instantiated` (after
+`finish_struct_1`).
+
+Order for a class C (`open-entity-queue-order.C`): member decorators as
+the members are parsed; at `}` C's decorators (bottom-up); the queue
+(members' on_class_completing, C's, on_derived of bases; then later
+rounds); completion; C's on_finalize; the members' on_finalize. For a
+specialization: its members' decorators (declaration order), its own
+decorators after the template-head, the on_instantiation metafunctions of
+its template, the queue; completion; the operations that waited.
+
+### Freeze
+
+Once a class is complete (after its work queue) `add_members` and
+`queue_injection (cls, ...)` on it are errors (before: on_finalize
+reopened a complete class for member functions, static data members and
+friends; `cp_decorated_add_members_now`, `cp_inject_into_class` are
+gone). Consistency is checked only at completion: the normal diagnostics
+of `finish_struct`.
+
+### Queries on the open class
+
+`members_of` and friends already worked on a class being defined
+(P4380R1 §2.4, `TYPE_BEING_DEFINED`); `bases_of`, `subobjects_of` and
+`has_inaccessible_bases` now do too (reflect.cc). Queries that need a
+complete type (`size_of`, `alignment_of`, `offset_of`, `sizeof`) throw;
+a decorator evaluation that fails to complete its open class does not
+note a SFINAE completion failure (`note_failed_type_completion`), so there
+is no -Wsfinae-incomplete warning when the class is completed.
+
+### Declaration tokens
+
+`declaration_tokens_of(e)` (kind 9) is the declaration of a decorated
+entity as written after its decorators: while the decorators run, what has
+been parsed (a class through its closing `}`, a function through its
+declarator, a variable through its init-declarator); after the
+declaration (on_finalize, later code) the whole declaration. For a
+specialization of a decorated function or variable template, the template's
+declaration as written after the decorators.
+
+### Class templates and function templates
+
+- **Per specialization** (after the head): the decorators are substituted
+  with the specialization's arguments and run on the open specialization;
+  `instantiate_class_template` sets up injection
+  (`cp_begin_class_instantiation_injection`) when
+  `cp_decorated_class_template_p` (decorators after the head, member
+  decorators, on_instantiation of its template, or any on_derived), so
+  add_members may name the template parameters. The per-instantiation
+  prototype (`cp_metaclass_instantiate`, `metaclass_templates`,
+  `cp_remap_proto_tokens`) and the decision between two paths
+  (`cp_decorator_result_call_p`) are gone.
+- **Members of class templates**: registered on the pattern as before;
+  their decorators run on the members of each open specialization
+  (`cp_run_template_member_decorators`), their on_class_completing
+  metafunctions join its queue (before: run after completion, reopening
+  it).
+- **Explicit specializations** (`template <> @d struct P<int> { ... }`)
+  are ordinary classes: their decorators run at their closing brace
+  (`cp_parser_single_declaration`).
+- **Function and variable templates after the head**: the transformed form
+  is gone (it needed redefine). `cp_decorated_spec_used` runs the
+  decorators on the specialization once; they may return keep,
+  define_outside, on_finalize, on_definition (= on_finalize). The
+  call.cc discard-and-re-resolve machinery, `cp_decorated_parse_ns`,
+  `cp_decorated_parse_class`, `cp_decorated_specialize`,
+  `cp_push_decorated_template_parms`, `decorated_reserved_names` and the
+  error.cc name mapping are removed; the remaining hooks
+  (`build_new_function_call`, `build_new_method_call`, operator
+  expressions `decorated_operator_used`, address-of, variable templates,
+  explicit instantiation) only call `cp_decorated_spec_used`.
+- **Before the head**: the decorators run on the template (class: at its
+  closing brace; function: before its body; variable: after its
+  declaration), once.
+
+### Removed machinery
+
+Reserved scopes and prototypes (`cp_metaclass_push_reserved_namespace`,
+`cp_metaclass_begin_reserved_class`, `cp_metaclass_make_prototype`,
+`metaclass_hidden_next`, `metaclass_heads`, `metaclass_pending`,
+`metaclass_proto_tokens`, `cp_parser_metaclass_class`, ...), the chain
+(`cp_metaclass_chain`, `cp_parser_metaclass_stage`,
+`cp_metaclass_chain_block`, `cp_metaclass_run`, `cp_metaclass_apply`,
+`decorator_proto_depth`), variable neutering, deferred add_members token
+insertion, annotation transfer over redefine (`cp_collect_annotations`,
+`cp_transfer_annotations`, `decorator_annotations`, `decorator_removed`),
+entity tokens of the prototype (X2, remapping of `b157e783446`). The
+"annotations preserved over redefine" rule is moot: annotations are added
+to and removed from the real entity.
+
+### Decisions taken in the owner's absence (implementation, and where the brief was silent)
+
+| Point | Choice |
+|---|---|
+| A declaration with several declarators | the first init-declarator gets the decorators (namespace, block scope); a member-declaration: the entity found by the fallback (class, function, alias, variable, in that order) |
+| Variables | after the initializer (the type is deduced; set_initializer will want a hook before it) |
+| Decorator macros | expanded at the time the decorators run, with the **open entity** as target (there is no prototype); now also allowed at block scope; still not after a template-head or in a templated entity; the attributes of an expansion are applied after the fact with `cplus_decl_attributes` |
+| on_class_completing from a class's own decorator | allowed (queues on the class itself) |
+| on_instantiation | runs while the specialization is open, in its work queue (mode 2) |
+| Class-specifier recognition | lexical (`cp_decorated_class_key`): template-heads, a requires-clause, attributes and the keywords `export inline constexpr static extern thread_local typedef const volatile` before the class-key; then name, template arguments, `final`, then `:` or `{` |
+| Unnamed and qualified classes, partial and explicit specializations | decorated like any class (the prototype-era restrictions are gone) |
+| Function decorators | evaluated after `push_to_top_level` inside `start_function`'s context; `has_definition` is true (the body is coming) |
+| Round limit | 256 rounds per class; error at the class, notes for up to three metafunctions of the last round |
+| Failure of one decorator | stops the remaining decorators of that declaration; earlier effects stay (no rollback) |
+| Not found entity | "a decorator must be followed by a declaration" (not repeated after another error in the declaration); enumerations, namespaces, concepts: "decorators on X are not implemented yet" |
+
+### Extension points (for remove, add_base, set_body, set_initializer)
+
+- New `decorator_result` kinds: `cp_decorator_result_ops` (accepted kinds,
+  fields; the `<meta>` constructors), then a case in
+  `cp_decorator_apply_open` (open entity) and in `cp_metaclass_run_thens`
+  (after completion: currently add_members/queue_injection are errors
+  there; `remove` of a complete class's member should be an error the same
+  way). Free functions like `std::meta::remove (r)` called during a
+  decorator evaluation would rather be builtins evaluated with
+  `cxx_decorator_evaluation` (as `annotate`, `cxx_eval_annotate`), acting
+  on the open class directly.
+- `remove (r)`: the open class is `current_class_type` at the closing
+  brace (parser) or the specialization being instantiated (PARSER null);
+  members are in TYPE_FIELDS (reversed while open, see `class_members_of`)
+  and in the member-name lookup (`CLASSTYPE_MEMBER_VEC` is built at
+  completion, but `get_member_slot` is used while open). A removed member
+  function also lives in `unparsed_funs_with_definitions` (its saved body)
+  and maybe in `decorator_class_complete` / the fin queue.
+- `add_base`: the base-clause was processed by `xref_basetypes` at the
+  class-head; adding a base to an open class would need to rebuild
+  TYPE_BINFO before `finish_struct` (layout happens there).
+- `set_body (f, tokens)`: function definitions: `cp_decorated_function_open`
+  runs before the body is parsed: replace the tokens the parser is about to
+  read (push a lexer for the new body in
+  `cp_parser_function_definition_from_specifiers_and_declarator`, or skip
+  the written body with `cp_parser_skip_function_definition`); member
+  functions defined in the class: their body is in
+  `DECL_PENDING_INLINE_INFO`, parsed by `cp_parser_late_parsing_for_member`
+  after the class is complete, so it can be swapped while the class is
+  open; a declared-only function would get a definition. For
+  specializations of function templates, `cp_decorated_spec_used` runs
+  before the body is instantiated.
+- `set_initializer (v, tokens)`: variables are decorated after
+  `cp_finish_decl` (`cp_parser_init_declarator`); a hook before the
+  initializer is parsed (after `start_decl`) would be needed, or
+  re-running `cp_finish_decl`. NSDMIs of an open class are in
+  `unparsed_nsdmis` until completion.
+
+### Tests
+
+All tests in `g++.dg/decorators/` were ported (three batches). Tests that
+replaced a class body, erased or renamed entities, declared several
+things instead, or changed a function's body or signature or a variable's
+initializer are kept unchanged in `<test>-needs-<op>.C` (or skipped in
+place) with `dg-skip-if "needs std::meta::<op> (open-entity)"`; the list is
+in KNOWN_ISSUES (open-entity section). `reserved-scopes.C` was removed.
+New: `open-entity-class.C`, `open-entity-added-decorated.C`,
+`open-entity-queue-order.C`, `open-entity-queue-limit.C`,
+`open-entity-frozen.C`, `open-entity-spec.C`, `open-entity-function.C`.
+
+## add_base: adding bases to an open class
+
+Branch `add-base` on `cf2879792a2`. A class is open between its `{` and
+its completion; today it can be changed from a consteval block in its body
+and from on_class_completing / on_derived metafunctions. `add_base`
+appends a direct base to it. Tests: `token-injection/add-base-*.C` (basic,
+access, virtual, polymorphic, init, init-neg, neg, template, on-derived,
+more).
+
+### API (`<meta>`, with `-ftoken-injection`)
+
+```cpp
+namespace std::meta {
+  enum class access_kind { public_, protected_, private_ };
+  struct base_options {
+    access_kind access = access_kind::public_;
+    bool is_virtual = false;
+  };
+  consteval info define_base(info type, base_options = {});
+  consteval info add_base(info cls, info base, token_sequence init = {});
+}
+```
+
+- `define_base` makes a base description (like `data_member_spec`): a
+  value, not attached to a class. `==` compares type, access and
+  virtualness; `display_string_of` gives `<base description of B>`. No
+  other query takes it (`type_of` throws "reflection does not have a
+  type").
+- `add_base(cls, base, init)`: `base` is a description or a class type
+  (public, non-virtual, also for a class-key `class`). It returns the
+  reflection of the new direct base relationship, the element `bases_of`
+  yields for it.
+- The names follow `<meta>`: the enumerators are spelled like
+  `class_key { class_, struct_, union_ }` (the keywords cannot be used);
+  `base_options` mirrors `data_member_options` (plain members with
+  defaults, designated initializers).
+- Builtins `__builtin_define_base (info, int access, bool virtual)` and
+  `__builtin_add_base (info cls, info base, info tokens)`
+  (`CP_BUILT_IN_DEFINE_BASE`, `CP_BUILT_IN_ADD_BASE`; `decl.cc`,
+  evaluation in `constexpr.cc`: `cxx_eval_define_base`,
+  `cxx_eval_add_base`). Errors are hard errors at the user's call
+  (`cx_user_call_location`), as for queue_injection and annotate.
+
+### Checks (`cxx_eval_add_base`)
+
+Where queue_injection is allowed (`ctx->global->consteval_block`: a
+consteval block, a decorator or a metafunction it attaches, a macro);
+never in a speculative evaluation. `cls` must be a class, not a union,
+being defined (`TYPE_BEING_DEFINED`, binfo made) and not complete:
+"cannot add a base to 'X': class is already complete" (also from a
+member function body, parsed after completion) / "... class is not being
+defined" (only declared). The base: a class type (typedefs and cv are
+stripped), not the class itself, complete (`complete_type_or_maybe_complain`
+instantiates a template specialization), not an anonymous struct, not
+final, not already a direct base ("duplicate base type 'B' invalid",
+whether written in the base-clause or added). The initializer is empty or
+starts with `(` or `{`.
+
+### How a base is appended (`cp_append_base`, `decl.cc`)
+
+`xref_basetypes` has built the binfo of the class from the base-clause
+before the member-specification. Rebuilding it with `xref_basetypes` on
+the longer list would replace every base binfo, and the binfos of the
+existing bases may already be referenced (`bases_of` results in constants,
+`BASELINK`s of lookups done in earlier member declarations). So the
+existing binfos are kept:
+
+- a new binfo for the class with one more slot (the embedded base vector
+  of a `TREE_BINFO` cannot grow): the header of the old one copied, the
+  old base binfos pushed, the accesses vector rebuilt with the new access
+  and the annotation slots of written bases moved by one (annotations of
+  base I are at N + I);
+- `BINFO_INHERITANCE_CHAIN` of direct and virtual bases that pointed to
+  the old binfo is redirected, `TYPE_BINFO` of every variant updated;
+- the new base is copied with `copy_binfo` after the last binfo of the
+  inheritance graph order chain, after reserving room in
+  `CLASSTYPE_VBASECLASSES`, so the chain and the virtual base order are
+  what `xref_basetypes` would have built for the full list;
+- the flags `xref_basetypes` sets from a base-clause: non-layout-POD,
+  non-aggregate (non-public, virtual, any virtual base, before C++17),
+  `TYPE_HAS_NEW_OPERATOR` and friends, diamond (also when a virtual base
+  of the new base was already there), repeated base;
+  `-Wmultiple-inheritance`, `-Wvirtual-inheritance`.
+
+Everything else is computed at completion from the binfo as for a written
+base: layout and empty bases, vtables and primary bases, overriding
+(`check_methods` runs then, so a member function declared before the
+addition, also with `override`, overrides a virtual function of the added
+base), `TYPE_POLYMORPHIC_P`, abstractness, the implicit special members,
+inherited constructors (`using B::B;` after the addition: `B` is found
+through the base), "direct base inaccessible due to ambiguity".
+
+Name lookup into the class walks the binfo, so later member declarations
+and everything parsed at completion (member function bodies, NSDMIs,
+default arguments, noexcept-specifiers) see the base. Members declared
+before the addition keep what their lookups found (`add-base-basic.C`:
+`type before;` is `::type`, `type after;` the base's).
+
+`bases_of` (`eval_bases_of`) accepts a class being defined with
+`-ftoken-injection`, as `members_of` does, and sees the bases so far.
+
+### Base initializers
+
+Mem-initializer lists of constructors are parsed with the function body
+(at completion for in-class definitions). `cp_note_added_base_init`
+records `(base type, tokens)` for the class (`added_base_inits`, keyed by
+the class). `emit_mem_initializers` (after the delegating-constructor
+return) calls `cp_add_base_mem_initializers` (`parser.cc`): for a
+**user-provided** constructor, each added base with an initializer that
+the list does not name (a `TREE_BINFO` purpose of that type) gets a
+mem-initializer `binfo, init`, where `init` is parsed from the tokens by
+`cp_parse_base_initializer` with a parser of its own, as
+`cp_parser_mem_initializer` parses what follows the mem-initializer-id
+(braced list or parenthesized expression list, `in_base_initializer` set,
+nothing may follow). The tokens are parsed once per constructor, in its
+scope (members, and parameters of that constructor). In a class template
+specialization the names of the template parameters are bound to the
+arguments (partial specializations included), as in tokens a consteval
+block injects (M6). `sort_mem_initializers` then orders by bases, so the
+construction order is that of the bases.
+
+Decision (implementation, brief: "pick the simplest sound behaviour"):
+only user-provided constructors use the initializer. An implicit or
+defaulted default constructor would default-initialize the base, and its
+properties (deleted, trivial, constexpr, noexcept) are computed from that
+by `synthesized_method_walk`; applying the initializer there would make
+them wrong (a trivial default constructor would not run it at all).
+Likewise constructors inherited from another base. So at completion
+(`cp_check_added_base_inits`, end of `finish_struct_1`): a class with an
+added base with an initializer and an implicit default constructor
+(`CLASSTYPE_LAZY_DEFAULT_CTOR` or an artificial one), a defaulted one, or
+a constructor inherited from a different base is an error ("implicit
+default constructor of 'S' does not use the initializer of the base 'B'
+added by 'add_base'", note "declare a user-provided default constructor,
+or a deleted one"). Deleted constructors are fine; copy and move
+constructors copy the base as usual; constructors inherited from the
+base itself initialize it themselves. Without an initializer nothing
+changes (the base is default-initialized where not named).
+
+### Decorators: on_derived
+
+`cp_decorated_class_closing` collects the on_derived metafunctions of the
+bases after the members' on_class_completing ones, so a base added in the
+body or by an on_class_completing metafunction runs its on_derived
+metafunctions like a written one. The collection is now repeated until
+nothing new is found, so a base added by an on_derived metafunction runs
+its own (each metafunction still once per class).
+
+### Class templates
+
+A member consteval block of a class template runs per specialization
+(M6), during `instantiate_class_template`, while the specialization is
+being defined: `add_base` changes only that specialization, and the base
+may depend on the arguments (`add_base(^^Box, ^^Extra)`,
+`if (is_polymorphic_type(^^T)) add_base(...)`). Members of the template
+are checked at its definition, where the base does not exist: they name
+its members as members of a dependent base, through `this->` or a
+qualified name. For that, a class template with a member consteval block
+counts as having a dependent base (`cp_note_class_with_consteval_block`
+in `cp_parser_consteval_block`, `any_dependent_bases_p`), so `this->e`
+waits for the instantiation instead of "has no member named 'e'". Members
+the block injects are parsed per specialization and see the base
+unqualified.
+
+### Base descriptions in the compiler
+
+`REFLECT_BASE_SPEC` (`cp-tree.h`), handle a `TREE_VEC` of three:
+`BASE_SPEC_TYPE` (main variant), `BASE_SPEC_ACCESS` (`access_*_node`),
+`BASE_SPEC_VIRTUAL` (boolean node). Added next to `REFLECT_DECL_SPEC`
+where that one is special: `compare_reflections`, `display_string_of`,
+`%E`, mangling (`sorry`), visibility (TU-local), the template argument
+hash (the type), `tsubst_expr` (unchanged), `value_dependent_expression_p`
+(never).
+
+### Decisions taken where the brief was silent
+
+| Point | Choice |
+|---|---|
+| Shape of `base_options` | `access_kind access = access_kind::public_; bool is_virtual = false;`, a new `enum class access_kind { public_, protected_, private_ }` |
+| Errors | hard errors at the call, not `meta::exception` (as queue_injection) |
+| Return of `add_base` | the `REFLECT_BASE` of the new direct base (equal to `bases_of(cls)[n]`) |
+| Old binfo | replaced, existing base binfos kept (see above) |
+| Initializer | user-provided constructors only; implicit/defaulted default constructor or constructors inherited from another base: error at completion |
+| Template parameters in the initializer | bound by name in specializations, as in M6 injections |
+| on_derived of bases added by on_derived | run (collection repeated) |
+| Class templates | a member consteval block makes the template behave as if it had a dependent base |
+| Queries on a description | only `==` and `display_string_of` |
+
+KNOWN_ISSUES 323-330.
+
+
+## std::meta::remove and std::meta::is_open
+
+Branch `meta-remove` on `cf2879792a2`. Tests:
+`token-injection/remove-members.C`, `remove-visibility.C`,
+`remove-template.C`, `remove-hook.C`, `remove-annotation.C`,
+`remove-neg.C`, `remove-use-neg.C`.
+
+`<meta>`: `consteval void remove(info r)` (`__builtin_meta_remove`,
+`CP_BUILT_IN_META_REMOVE`) and `consteval bool is_open(info r)`
+(`__builtin_meta_is_open`, `CP_BUILT_IN_META_IS_OPEN`), evaluated by
+`cxx_eval_meta_remove` (constexpr.cc); the work is `cp_meta_remove` and
+`cp_meta_is_open` in reflect.cc. Both mark the evaluation state-dependent
+(the caller is not cached). `remove` is allowed where annotate is (a
+consteval block, a decorator or hook metafunction, a macro), never in a
+speculative evaluation; `is_open` anywhere.
+
+### What can be removed
+
+| `r` reflects | Result |
+|---|---|
+| an annotation (from `annotations_of`) | that annotation is removed from its entity (below) |
+| a non-static or static data member, a member function (also a constructor, the destructor, an operator, a conversion function, a virtual function), a typedef or alias, a nested class or enumeration, a member function / class / alias / variable template, of a class that is being defined | removed from the class |
+| an unscoped member enumeration | removed with its enumerators |
+| a member of a complete class (also of a specialization) | error "cannot remove a member of a class that is already complete", note "'C' completed here" at the closing brace (the point of instantiation for a specialization) |
+| a member removed before | error "'C::m' was already removed from 'C'", note "removed here" |
+| a direct base relationship, a namespace, an enumerator, a value, the null reflection, a class that is not a member (also the class being defined itself), a member of an anonymous union | error |
+| a nested class that is being defined | error "cannot remove 'C::N' while it is being defined" |
+| a namespace-scope function (also a friend) | error "removing a namespace-scope function (...) is not supported yet" |
+
+"Being defined" is `TYPE_BEING_DEFINED && !COMPLETE_TYPE_P`: inside the
+class body (consteval blocks; also from a nested class for the enclosing
+class), in `on_class_completing` / `on_derived` metafunctions (they run
+before the closing brace), in consteval blocks of a class template while a
+specialization is instantiated (members declared before the block).
+Hooks that run on a completed specialization (on_class_completing of
+members of class templates, decorators after the template-head) get the
+"already complete" error.
+
+### How a member is removed (`remove_class_member`, reflect.cc)
+
+- Unlinked from `TYPE_FIELDS` (variants made while the class is being
+  defined that share the old head get the new one) and from
+  `CLASSTYPE_DECL_LIST` (specializations).
+- A function: removed from its overload set in `CLASSTYPE_MEMBER_VEC`
+  (unsorted while the class is being defined; conversion functions after
+  the marker; an empty slot is removed). The flags that
+  `grok_special_member_properties` / `grok_op_properties` set for that
+  name are cleared and recomputed from the functions left
+  (`TYPE_HAS_USER_CONSTRUCTOR`, copy / default / list / constexpr
+  constructor, copy assignment, conversion, operator new / delete), so the
+  implicit members are declared again at completion: a removed copy
+  constructor gives back the implicit default and copy constructors, a
+  removed destructor makes the class trivially destructible, removing the
+  last virtual function makes it non-polymorphic. Everything else
+  (layout, vtables, aggregate, triviality) is computed at completion from
+  what is left.
+- Name lookup: `forget_class_binding` (name-lookup.cc) unlinks the
+  bindings of the name in the active scopes of the class from
+  `IDENTIFIER_BINDING` and `class_shadowed`. Class bindings are made
+  lazily by `outer_binding`, so the next lookup sees the class as it is
+  now (e.g. finds again a base member the removed one hid). The cached
+  scope of the class (`previous_class_level`) is dropped unless active.
+- A static data member: its dynamic initialization (`static_aggregates`,
+  `tls_aggregates`) is dropped.
+- Late parsing: `cp_parser_late_parse_class_members` skips removed members
+  (`cp_removed_member_p`): their default arguments, noexcept-specifiers,
+  NSDMIs, contracts and bodies are not parsed.
+- Recorded in `removed_entities`: the declaration (for a template also its
+  DECL_TEMPLATE_RESULT) -> the class and the location of the call of
+  remove.
+
+Changes are visible at once: `members_of` reads `TYPE_FIELDS`, qualified
+lookup searches the class, unqualified lookup recomputes the bindings. A
+later declaration of the same name (a member written after the block,
+`queue_injection`, `add_members` from a hook) is an ordinary new member:
+remove + add replaces a member (changes its type or signature).
+
+### Deferred consistency check
+
+Nothing is checked at the removal. A use of a removed member:
+
+- a splice of a reflection formed before (`splice`, reflect.cc): in an
+  NSDMI, a member function body, at namespace scope, in injected tokens
+  (entity tokens become splices); a type entity token (`CPP_DECLTYPE` in
+  `cp_materialize_injection`) is checked there;
+- an odr-use reached any other way (`mark_used`: variables, functions)
+
+is the error "'C::m' was removed from 'C'" with the note "removed here".
+A spliced removed type gives the error and is still used as the type (no
+follow-on errors). Names in late-parsed bodies and NSDMIs simply find
+nothing; the ordinary lookup errors ("was not declared in this scope",
+"is not a member of", "has no member named") get a note "'C::m' was
+removed from 'C' here" (`cp_note_removed_name`: a member of that name
+removed from the class looked in, or from a class being defined that
+encloses the current scope). Queries on a reflection of a removed member
+(`identifier_of`, `parent_of`, `type_of`, ...) still answer.
+
+### Annotations
+
+`remove(a)` removes exactly one annotation from the entity
+`annotations_of` found it on, written or added by annotate. The chain
+surgery is shared with deannotate (`remove_annotations_if`: the chain
+after the last match is kept, the part before it copied, variants that
+shared the chain updated); deannotate is `remove_annotations_if` with the
+value comparison. Removing an annotation twice: "the annotation was
+already removed" with a note.
+
+Identification: the reflection holds the attribute TREE_LIST, but a
+reflection passed as a call argument is unshared
+(`unshare_expr_without_location`, generic walk_tree without the C++ hook:
+it copies the TREE_LISTs and stops at a TARGET_EXPR), and one inlined from
+a constexpr variable into a function body is copied completely
+(`copy_fn`). So `eval_annotations_of` records, for each annotation it
+reflects (keyed by the attribute's TREE_VALUE), the entities whose chain
+held it (`annotation_owners`), and `remove_annotation` matches first by
+identity (the same TREE_VALUE or the same value expression), then by value
+(same type and value, as deannotate): among equal annotations of one
+entity the first in `annotations_of` order goes; equal annotations on
+several entities are an error ("cannot tell which entity this annotation
+belongs to; use 'std::meta::deannotate'"). Annotations of base
+relationships are not recorded (not supported).
+
+**deannotate can be dropped from `<meta>`**: `for (info a :
+annotations_of(e)) if (/* value matches */) remove(a);` does the same.
+The C++ function `cp_deannotate_entity` stays (the decorator pipeline in
+parser.cc re-applies removals to the final entity with it).
+
+### is_open
+
+True for a class that is being defined and not complete (the class
+itself, an enclosing class from a nested class, at `on_class_completing`
+time, a specialization while it is instantiated); false for complete
+classes, other types and other entities. For a function or function
+template: true while it is not defined (only declared, or its in-class
+body not parsed yet; not deleted or defaulted), false once defined, for
+builtins, implicitly declared members and removed members.
+
+### Decisions (the brief was silent)
+
+- `remove` of a member of an enclosing class from a nested class body is
+  allowed (the outer class is still being defined).
+- Removing an unscoped member enumeration removes its enumerators from
+  the class scope too; an enumerator alone cannot be removed.
+- A nested class cannot be removed while it is being defined; the class
+  being defined itself is "not a member of a class".
+- Queries on reflections of removed members keep working; only uses
+  (splice, entity token, odr-use) are errors.
+- Namespace-scope functions: "not supported yet". The namespace binding
+  table (`named_decl_hash`) cannot delete an entry, so a function that is
+  the only binding of its name would need a placeholder; copies of the
+  overload made by using-declarations and hidden friends would go stale;
+  a later declaration with the same signature would be merged into the
+  removed one by duplicate_decls.
+- Annotations whose reflections were copied: matched by value, the first
+  equal one in `annotations_of` order goes (above).
+- A removed `static inline` member with a dynamic initializer is not
+  initialized.
+
+KNOWN_ISSUES 323-333.

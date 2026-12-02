@@ -1,4 +1,4 @@
-// X2 decorators exit — @with_mixins<A, B>, a variable template of a callable object: the class gets the prototype's members and those of A and B, copied as tokens (X1)
+// X2 decorators exit — @with_mixins<A, B>, a variable template of a callable object: the members of A and B, copied as tokens (X1), are added to the open class
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass -ftoken-reflections" }
 
@@ -7,11 +7,10 @@
 
 template <class... Mixins>
 struct with_mixins_fn {
-  consteval auto operator()(std::meta::info proto) const -> std::meta::token_sequence {
-    std::meta::token_sequence body
-      = member_specification_tokens_of(class_definition_of(proto));
+  consteval std::meta::decorator_result operator()(std::meta::info) const {
+    std::meta::token_sequence body = ^^{ };
     ((body += member_specification_tokens_of(class_definition_of(^^Mixins))), ...);
-    return ^^{ struct \(std::meta::id(identifier_of(proto))) { \(body) }; };
+    return std::meta::add_members(body);
   }
 };
 template <class... Mixins>
@@ -36,7 +35,7 @@ static_assert(std::is_same_v<decltype(Widget::count), int>);
 static_assert(std::is_same_v<decltype(Widget::name), const char*>);
 static_assert(nonstatic_data_members_of(^^Widget, std::meta::access_context::unchecked()).size() == 3);
 
-// No mixins: the prototype's members only.
+// No mixins: the members as written only.
 @with_mixins<> struct Plain { int v = 1; };
 static_assert(sizeof(Plain) == sizeof(int));
 

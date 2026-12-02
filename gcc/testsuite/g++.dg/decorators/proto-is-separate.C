@@ -1,117 +1,68 @@
-// project extension (milestones-r1.md X2) — the prototype is a type of its own: a reflection of it interpolated into the returned body still means the prototype; the final class is reached by writing its name, id(identifier_of(proto))
-// PROJECT DESIGN (X2 细则, owner decision): "the prototype class is an
-// independent type; a reflection of it inserted into the returned body still
-// refers to the prototype, the compiler substitutes nothing.  To get the
-// final Name, write it by name; identifier_of(prototype) is Name.
-// Declarations carried as tokens (X1, M10) are resolved again by name and so
-// naturally refer to the final class."
+// X2 decorators on the open entity — there is no prototype: the reflection a decorator gets is the real class, so interpolated into add_members it names the class itself, and the types of the members written in the class are about the class itself (formerly: the prototype was a type of its own).
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 #include <type_traits>
-#include <utility>
 
-using seq = std::meta::token_sequence;
+using std::meta::info;
+using result = std::meta::decorator_result;
 
-// Decorators return declarations: the class definition with the
-// prototype's name around BODY.
-consteval std::meta::token_sequence as_class(std::meta::info p, std::meta::token_sequence body) {
-  return ^^{ struct \(std::meta::id(identifier_of(p))) { \(body) }; };
+// A reflection of the class interpolated into the added members.
+consteval result with_self(info cls) {
+  return std::meta::add_members(^^{
+    using self_type = \(cls);
+    \(cls)* other = nullptr;
+    static \(cls) make() { return {}; }
+  });
 }
-
-// Copies data members by type reflection: types that mention the prototype
-// keep meaning the prototype.
-consteval auto by_reflection(std::meta::info proto) -> seq {
-  seq body = ^^{ using proto_type = \(proto); };
-  for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked()))
-    body += ^^{ \(type_of(m)) \(std::meta::id(identifier_of(m))) {}; };
-  return as_class(proto, body);
-}
-@by_reflection struct Node {
-  Node* next;                           // written inside the prototype: the prototype's Node
+@with_self struct Node {
+  Node* next;
   int value;
 };
-static_assert(not std::is_same_v<Node::proto_type, Node>);
-static_assert(std::is_same_v<decltype(Node::next), Node::proto_type*>);
-static_assert(not std::is_same_v<decltype(Node::next), Node*>);
-static_assert(std::is_same_v<decltype(Node::value), int>);
-// The prototype is a complete class with the members as written.
-static_assert(std::is_same_v<decltype(Node::proto_type::next), Node::proto_type*>);
-static_assert(dealias(^^Node::proto_type) != ^^Node);
+static_assert(std::is_same_v<Node::self_type, Node>);
+static_assert(std::is_same_v<decltype(Node::other), Node*>);
+static_assert(std::is_same_v<decltype(Node::make()), Node>);
+static_assert(std::is_same_v<decltype(Node::next), Node*>);
 
-// The same for a member function: `Shape* clone()` cloned through
-// return_type_of gives the prototype's pointer.
-consteval auto fns_by_reflection(std::meta::info proto) -> seq {
-  seq body = ^^{ using proto_type = \(proto); };
-  for (auto m : members_of(proto, std::meta::access_context::unchecked())) {
+// The types of the members written in the class mention the class itself:
+// type_of gives them, and they may be used to add more members.
+consteval result check_types(info cls) {
+  for (auto m : nonstatic_data_members_of(cls, std::meta::access_context::unchecked()))
+    if (identifier_of(m) == "next" && type_of(m) != add_pointer(cls))
+      throw "the member does not point to the class";
+  return std::meta::keep();
+}
+consteval result copy_types(info cls) {
+  std::meta::token_sequence body = ^^{ };
+  for (auto m : nonstatic_data_members_of(cls, std::meta::access_context::unchecked()))
+    body += ^^{ \(type_of(m)) \(std::meta::id("copy_", identifier_of(m))) {}; };
+  return std::meta::add_members(body);
+}
+@check_types @copy_types struct List { List* next; List** back; int v; };
+static_assert(std::is_same_v<decltype(List::copy_next), List*>);
+static_assert(std::is_same_v<decltype(List::copy_back), List**>);
+static_assert(std::is_same_v<decltype(List::copy_v), int>);
+
+// Member functions likewise: return_type_of of `Shape* clone()` is Shape*.
+consteval result fns_by_reflection(info cls) {
+  std::meta::token_sequence body = ^^{ };
+  for (auto m : members_of(cls, std::meta::access_context::unchecked())) {
     if (not is_function(m) or is_special_member_function(m) or not has_identifier(m)) continue;
-    body += ^^{ \(return_type_of(m)) \(std::meta::id(identifier_of(m)))(); };
+    body += ^^{ \(return_type_of(m)) \(std::meta::id(identifier_of(m), "_again"))(); };
   }
-  return as_class(proto, body);
+  return std::meta::add_members(body);
 }
 @fns_by_reflection struct Shape {
   Shape* clone();
 };
-static_assert(std::is_same_v<decltype(std::declval<Shape&>().clone()), Shape::proto_type*>);
+static_assert(std::is_same_v<decltype(std::declval<Shape&>().clone_again()), Shape*>);
 
-// To mean the final class, write its name.
-consteval auto by_name(std::meta::info proto) -> seq {
-  auto name = std::meta::id(identifier_of(proto));
-  return ^^{ struct \(name) {
-    \(name)* next = nullptr;
-    \(name)* clone();
-    static \(name) make();
-    \(name)(int) {}                     // a constructor needs the name anyway
-    \(name)() = default;
-  }; };
+// What a decorator annotates is the class itself.
+struct tag { int v; };
+consteval result tagged(info cls) {
+  std::meta::annotate(cls, std::meta::reflect_constant(tag{7}));
+  return std::meta::keep();
 }
-@by_name struct Shape2 { };
-static_assert(std::is_same_v<decltype(Shape2::next), Shape2*>);
-static_assert(std::is_same_v<decltype(std::declval<Shape2&>().clone()), Shape2*>);
-static_assert(std::is_same_v<decltype(Shape2::make()), Shape2>);
-static_assert(std::is_constructible_v<Shape2, int>);
-
-// A metafunction that wants "the same members, about the final class" maps
-// the type itself: compare with the prototype and write the name instead.
-consteval auto name_or_type(std::meta::info proto, std::meta::info type) -> seq {
-  if (type == proto) return ^^{ \(std::meta::id(identifier_of(proto))) };
-  if (is_pointer_type(type)) return ^^{ \(name_or_type(proto, remove_pointer(type)))* };
-  return ^^{ \(type) };
-}
-consteval auto remapped(std::meta::info proto) -> seq {
-  seq body = ^^{ };
-  for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked()))
-    body += ^^{ \(name_or_type(proto, type_of(m))) \(std::meta::id(identifier_of(m))) {}; };
-  return as_class(proto, body);
-}
-@remapped struct List { List* next; List** back; int v; };
-static_assert(std::is_same_v<decltype(List::next), List*>);
-static_assert(std::is_same_v<decltype(List::back), List**>);
-
-// Declarations carried as tokens are resolved again by name (M10
-// declaration cloning; X1 token reflections likewise).
-consteval auto cloned(std::meta::info proto) -> seq {
-  seq body = ^^{ };
-  for (auto m : members_of(proto, std::meta::access_context::unchecked())) {
-    if (not is_function(m) or is_special_member_function(m) or not has_identifier(m)) continue;
-    auto d = std::meta::declaration_of(m);
-    body += ^^{ \(d); };
-  }
-  return as_class(proto, body);
-}
-@cloned struct Tree {
-  Tree* parent() const;
-  void attach(Tree& child);
-};
-// Plan 3.4: declaration_of gives a semantic clone, not tokens; the types in
-// it still mean the prototype.
-static_assert(not std::is_same_v<decltype(&Tree::parent), Tree* (Tree::*)() const>);
-static_assert(not std::is_same_v<decltype(&Tree::attach), void (Tree::*)(Tree&)>);
-
-// The prototype and the final class are unrelated types: no conversion.
-Node::proto_type* p1 = static_cast<Node*>(nullptr);     // { dg-error "" }
-
-// The prototype may escape: nothing prevents it; it is a class with a name no lookup
-// finds.  Its member functions declared without a body are simply undefined;
-// those with a body are ordinary inline functions of the prototype.
+@tagged struct Tagged { };
+static_assert(std::meta::extract<tag>(annotations_of_with_type(^^Tagged, ^^tag)[0]).v == 7);

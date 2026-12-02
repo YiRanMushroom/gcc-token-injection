@@ -3136,6 +3136,300 @@ cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
   return void_node;
 }
 
+/* add_base: evaluate the N arguments of the call T into ARGS.  False if
+   the evaluation cannot go on: then return NULL_TREE if *JUMP_TARGET is
+   set, otherwise T.  */
+
+static bool
+cxx_eval_builtin_args (const constexpr_ctx *ctx, tree t, tree *args, int n,
+		       bool *non_constant_p, bool *overflow_p,
+		       tree *jump_target)
+{
+  for (int i = 0; i < n; ++i)
+    {
+      args[i] = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, i),
+					      vc_prvalue, non_constant_p,
+					      overflow_p, jump_target);
+      if (*jump_target || *non_constant_p)
+	return false;
+    }
+  return true;
+}
+
+/* add_base: evaluate the call T to __builtin_define_base (type, access,
+   virt), access 0 public, 1 protected, 2 private: a base description
+   (REFLECT_BASE_SPEC), not attached to any class.  */
+
+static tree
+cxx_eval_define_base (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
+		      bool *overflow_p, tree *jump_target)
+{
+  location_t loc = cx_user_call_location (EXPR_LOCATION (t));
+  tree args[3];
+  if (!cxx_eval_builtin_args (ctx, t, args, 3, non_constant_p, overflow_p,
+			      jump_target))
+    return *jump_target ? NULL_TREE : t;
+  tree type = (REFLECT_EXPR_P (args[0])
+	       && TYPE_P (REFLECT_EXPR_HANDLE (args[0]))
+	       ? REFLECT_EXPR_HANDLE (args[0]) : NULL_TREE);
+  HOST_WIDE_INT a = (TREE_CODE (args[1]) == INTEGER_CST
+		     && tree_fits_shwi_p (args[1])
+		     ? tree_to_shwi (args[1]) : -1);
+  tree access = (a == 0 ? access_public_node
+		 : a == 1 ? access_protected_node
+		 : a == 2 ? access_private_node : NULL_TREE);
+  if (!type || !MAYBE_CLASS_TYPE_P (type) || TREE_CODE (type) == UNION_TYPE
+      || !access)
+    {
+      if (ctx->quiet)
+	;
+      else if (!type)
+	error_at (loc, "first argument of %<define_base%> does not "
+		  "represent a type");
+      else if (!access)
+	error_at (loc, "invalid access in %<base_options%>");
+      else
+	error_at (loc, "base type %qT fails to be a struct or class type",
+		  type);
+      *non_constant_p = true;
+      return t;
+    }
+  tree v = make_tree_vec (3);
+  BASE_SPEC_TYPE (v) = TYPE_MAIN_VARIANT (type);
+  BASE_SPEC_ACCESS (v) = access;
+  BASE_SPEC_VIRTUAL (v) = (integer_zerop (args[2]) ? boolean_false_node
+			   : boolean_true_node);
+  tree r = build1_loc (loc, REFLECT_EXPR, meta_info_type_node, v);
+  SET_REFLECT_EXPR_KIND (r, REFLECT_BASE_SPEC);
+  TREE_CONSTANT (r) = true;
+  TREE_READONLY (r) = true;
+  TREE_SIDE_EFFECTS (r) = false;
+  return r;
+}
+
+/* add_base: evaluate the call T to __builtin_add_base (cls, base, init):
+   append the base BASE (a base description, or a type for a public
+   non-virtual base) to the class CLS, which is being defined, with the
+   default initializer INIT (a token sequence, empty for none).  Return
+   the reflection of the new direct base relationship.  Allowed where
+   queue_injection is.  */
+
+static tree
+cxx_eval_add_base (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
+		   bool *overflow_p, tree *jump_target)
+{
+  location_t loc = cx_user_call_location (EXPR_LOCATION (t));
+  tree args[3];
+  if (!cxx_eval_builtin_args (ctx, t, args, 3, non_constant_p, overflow_p,
+			      jump_target))
+    return *jump_target ? NULL_TREE : t;
+  if (ctx->manifestly_const_eval == mce_unknown)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  bool quiet = ctx->quiet;
+  auto fail = [&] () { *non_constant_p = true; return t; };
+  if (!ctx->global->consteval_block)
+    {
+      if (!quiet)
+	error_at (loc, "%<add_base%> not evaluated from %<consteval%> block, "
+		  "decorator or macro");
+      return fail ();
+    }
+  tree cls = (REFLECT_EXPR_P (args[0])
+	      && TYPE_P (REFLECT_EXPR_HANDLE (args[0]))
+	      ? REFLECT_EXPR_HANDLE (args[0]) : NULL_TREE);
+  if (!cls || !CLASS_TYPE_P (cls))
+    {
+      if (!quiet)
+	error_at (loc, "first argument of %<add_base%> does not represent "
+		  "a class");
+      return fail ();
+    }
+  cls = TYPE_MAIN_VARIANT (cls);
+  if (COMPLETE_TYPE_P (cls))
+    {
+      if (!quiet)
+	{
+	  auto_diagnostic_group d;
+	  error_at (loc, "cannot add a base to %qT: class is already "
+		    "complete", cls);
+	  cp_note_class_completion_site (cls);
+	}
+      return fail ();
+    }
+  /* Deferred class completion: a pending class is still open.  */
+  if (!(TYPE_BEING_DEFINED (cls) || CLASSTYPE_PENDING_COMPLETION (cls))
+      || !TYPE_BINFO (cls))
+    {
+      if (!quiet)
+	error_at (loc, "cannot add a base to %qT: class is not being "
+		  "defined", cls);
+      return fail ();
+    }
+  if (TREE_CODE (cls) == UNION_TYPE)
+    {
+      if (!quiet)
+	error_at (loc, "cannot add a base to the union %qT", cls);
+      return fail ();
+    }
+  tree basetype = NULL_TREE;
+  tree access = access_public_node;
+  bool virt = false;
+  if (REFLECT_BASE_SPEC_P (args[1]))
+    {
+      tree v = REFLECT_EXPR_HANDLE (args[1]);
+      basetype = BASE_SPEC_TYPE (v);
+      access = BASE_SPEC_ACCESS (v);
+      virt = BASE_SPEC_VIRTUAL (v) == boolean_true_node;
+    }
+  else if (REFLECT_EXPR_P (args[1]) && TYPE_P (REFLECT_EXPR_HANDLE (args[1])))
+    basetype = REFLECT_EXPR_HANDLE (args[1]);
+  else
+    {
+      if (!quiet)
+	error_at (loc, "second argument of %<add_base%> is neither a type "
+		  "nor a base description");
+      return fail ();
+    }
+  basetype = TYPE_MAIN_VARIANT (basetype);
+  if (!MAYBE_CLASS_TYPE_P (basetype) || TREE_CODE (basetype) == UNION_TYPE)
+    {
+      if (!quiet)
+	error_at (loc, "base type %qT fails to be a struct or class type",
+		  basetype);
+      return fail ();
+    }
+  if (same_type_p (basetype, cls))
+    {
+      if (!quiet)
+	error_at (loc, "class %qT cannot be a base of itself", cls);
+      return fail ();
+    }
+  {
+    auto_diagnostic_group d;
+    iloc_sentinel ils (loc);
+    if (!complete_type_or_maybe_complain (basetype, NULL_TREE,
+					  quiet ? tf_none
+					  : tf_warning_or_error))
+      return fail ();
+  }
+  if (ANON_AGGR_TYPE_P (basetype))
+    {
+      if (!quiet)
+	error_at (loc, "base type %qT is anonymous struct type", basetype);
+      return fail ();
+    }
+  if (CLASSTYPE_FINAL (basetype))
+    {
+      if (!quiet)
+	error_at (loc, "cannot derive from %<final%> base %qT in derived "
+		  "type %qT", basetype, cls);
+      return fail ();
+    }
+  tree b;
+  for (unsigned i = 0; BINFO_BASE_ITERATE (TYPE_BINFO (cls), i, b); ++i)
+    if (same_type_p (BINFO_TYPE (b), basetype))
+      {
+	if (!quiet)
+	  error_at (loc, "duplicate base type %qT invalid", basetype);
+	return fail ();
+      }
+  tree seq = token_seq_of_value (args[2]);
+  if (!seq)
+    {
+      if (!quiet)
+	error_at (loc, "third argument of %<add_base%> is not a token "
+		  "sequence");
+      return fail ();
+    }
+  int init_kind = token_seq_init_kind (seq);
+  bool has_init = init_kind != 0;
+  if (init_kind == 2)
+    {
+      if (!quiet)
+	error_at (loc, "the initializer of a base added by %<add_base%> "
+		  "must start with %<(%> or %<{%>");
+      return fail ();
+    }
+  /* The call has an effect each time, do not cache the caller.  */
+  ctx->global->state_dependent = true;
+  tree binfo = cp_append_base (cls, basetype, access, virt);
+  if (has_init)
+    cp_note_added_base_init (cls, basetype, seq);
+  tree r = build1_loc (loc, REFLECT_EXPR, meta_info_type_node, binfo);
+  SET_REFLECT_EXPR_KIND (r, REFLECT_BASE);
+  TREE_CONSTANT (r) = true;
+  TREE_READONLY (r) = true;
+  TREE_SIDE_EFFECTS (r) = false;
+  return r;
+}
+
+/* Evaluate the call T to __builtin_meta_remove (r) (std::meta::remove) or,
+   if IS_OPEN_P, __builtin_meta_is_open (r) (std::meta::is_open).  remove is
+   allowed where annotate is; is_open anywhere.  Both depend on the state of
+   the translation unit: the caller is not cached.  */
+
+static tree
+cxx_eval_meta_remove (const constexpr_ctx *ctx, tree t, bool is_open_p,
+		      bool *non_constant_p, bool *overflow_p,
+		      tree *jump_target)
+{
+  location_t loc = EXPR_LOCATION (t);
+  const char *name = is_open_p ? "is_open" : "remove";
+  if (!call_stack.is_empty ())
+    if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
+      if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), name))
+	loc = EXPR_LOCATION (call_stack.last ());
+  tree arg = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, 0),
+					   vc_prvalue, non_constant_p,
+					   overflow_p, jump_target);
+  if (*jump_target)
+    return NULL_TREE;
+  if (*non_constant_p)
+    return t;
+  if (!REFLECT_EXPR_P (arg))
+    {
+      if (!ctx->quiet)
+	error_at (loc, "argument of %qs is not a reflection", name);
+      *non_constant_p = true;
+      return t;
+    }
+  ctx->global->state_dependent = true;
+  if (is_open_p)
+    return (cp_meta_is_open (REFLECT_EXPR_HANDLE (arg),
+			     REFLECT_EXPR_KIND (arg))
+	    ? boolean_true_node : boolean_false_node);
+  if (ctx->manifestly_const_eval == mce_unknown)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  if (!ctx->global->consteval_block)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "%<remove%> not evaluated from %<consteval%> block, "
+		  "decorator or macro");
+      *non_constant_p = true;
+      return t;
+    }
+  if (null_reflection_p (arg))
+    {
+      if (!ctx->quiet)
+	error_at (loc, "cannot remove a null reflection");
+      *non_constant_p = true;
+      return t;
+    }
+  if (!cp_meta_remove (loc, REFLECT_EXPR_HANDLE (arg),
+		       REFLECT_EXPR_KIND (arg)))
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  return void_node;
+}
+
 /* Evaluate the call T to __builtin_queue_injection (seq) or, if NS_P,
    __builtin_queue_injection_ns (ns, seq): remember the token sequence
    until the evaluation of the enclosing consteval block ends.  */
@@ -3425,9 +3719,24 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
 	return cxx_eval_annotate (ctx, t, non_constant_p, overflow_p,
 				  jump_target, DECL_FE_FUNCTION_CODE (fun));
 
+      case CP_BUILT_IN_META_REMOVE:
+      case CP_BUILT_IN_META_IS_OPEN:
+	return cxx_eval_meta_remove (ctx, t,
+				     DECL_FE_FUNCTION_CODE (fun)
+				     == CP_BUILT_IN_META_IS_OPEN,
+				     non_constant_p, overflow_p, jump_target);
+
       case CP_BUILT_IN_AT_RUNTIME:
 	return cxx_eval_at_runtime (ctx, t, non_constant_p, overflow_p,
 				    jump_target);
+
+      case CP_BUILT_IN_DEFINE_BASE:
+	return cxx_eval_define_base (ctx, t, non_constant_p, overflow_p,
+				     jump_target);
+
+      case CP_BUILT_IN_ADD_BASE:
+	return cxx_eval_add_base (ctx, t, non_constant_p, overflow_p,
+				  jump_target);
 
       case CP_BUILT_IN_IMMEDIATE_INJECTION:
 	return cxx_eval_immediate_injection (ctx, t, non_constant_p,

@@ -1,21 +1,22 @@
 // Decorator grammar: after the name, one braced-init-list instead of the
 // call makes the decorator object (designated initializers allowed); a
-// class template is deduced or given template arguments.
+// class template is deduced or given template arguments.  Each decorator
+// defines the declared function with define_outside.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 
-using seq = std::meta::token_sequence;
+using dr = std::meta::decorator_result;
 
 namespace mixin {
   enum class at { front, back };
   struct inject {
     int predicate = 0;
     at where = at::back;
-    consteval seq operator()(std::meta::info p) const {
+    consteval dr operator()(std::meta::info p) const {
       int v = predicate * 10 + (where == at::front ? 1 : 2);
-      return ^^{ int \(std::meta::id(identifier_of(p)))() { return \(v); } };
+      return std::meta::define_outside(^^{ int \(std::meta::id(identifier_of(p)))() { return \(v); } });
     }
   };
 }
@@ -23,8 +24,8 @@ namespace mixin {
 template <class T>
 struct tag {
   T a, b;
-  consteval seq operator()(std::meta::info p) const {
-    return ^^{ int \(std::meta::id(identifier_of(p)))() { return \(a + b); } };
+  consteval dr operator()(std::meta::info p) const {
+    return std::meta::define_outside(^^{ int \(std::meta::id(identifier_of(p)))() { return \(a + b); } });
   }
 };
 

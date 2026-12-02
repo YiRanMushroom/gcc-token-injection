@@ -3163,6 +3163,7 @@ min_vis_expr_r (tree *tp, int *walk_subtrees, void *data)
 	case REFLECT_ANNOTATION:
 	case REFLECT_TOKENS:
 	case REFLECT_DECL_SPEC:
+	case REFLECT_BASE_SPEC:
 	  /* Annotations are always local to the TU.  */
 	  tpvis = VISIBILITY_ANON;
 	  *walk_subtrees = 0;
@@ -6698,6 +6699,12 @@ mark_used (tree decl, tsubst_flags_t complain /* = tf_warning_or_error */)
 
   if (!DECL_P (decl))
     return true;
+
+  /* A member removed from its class by std::meta::remove.  */
+  if (VAR_OR_FUNCTION_DECL_P (decl)
+      && cp_removed_member_p (decl)
+      && !cp_check_removed_use (decl, input_location, complain))
+    return false;
 
   /* Set TREE_USED for the benefit of -Wunused.  */
   TREE_USED (decl) = true;

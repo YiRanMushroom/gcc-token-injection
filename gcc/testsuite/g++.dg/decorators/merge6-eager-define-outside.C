@@ -3,7 +3,9 @@
 // attached by on_instantiation) injects into the namespace of the class or
 // into the given one, once per specialization (decorator-grammar with
 // annotate's flag); add_members and annotate from on_instantiation change
-// only the specialization itself and need no flag.
+// only the specialization itself and need no flag.  on_instantiation runs
+// on the specialization while it is open (open-entity): it counts the
+// data members declared so far, it cannot ask for the size.
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 
@@ -31,7 +33,8 @@ template <class T> @run_out3 struct R { T v; };
 // Attached by on_instantiation, with add_members and annotate.
 struct tag { int v; };
 consteval decorator_result per_spec(info cls) {
-  annotate(cls, reflect_constant(tag{(int) std::meta::size_of(cls)}));
+  annotate(cls, reflect_constant(tag{(int) nonstatic_data_members_of
+				      (cls, access_context::unchecked ()).size ()}));
   return add_members(^^{ static constexpr int added = 1; })
 	   .with_next(define_outside(^^{ template <> constexpr int sz<\(cls)> = 200; }));
 }
@@ -39,7 +42,7 @@ consteval decorator_result attach(info) { return on_instantiation(^^per_spec); }
 @attach template <class T> struct S { T v; };
 
 // add_members after the template-head names the specialization (the
-// decorator ran on the per-instantiation prototype): a hidden friend.
+// decorator runs on the open specialization): a hidden friend.
 consteval decorator_result self(info cls) {
   return add_members(^^{ friend constexpr int self_size(const \(cls)&) { return sizeof(\(cls)); } });
 }

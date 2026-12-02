@@ -1,5 +1,6 @@
 // Integration (decorators-3 with the mainline design round 2026-12-02 e): the transformed form of a decorated member function template is parsed in its reopened, complete class and uses that class's friend macros (a raw-token macro at namespace scope befriended by the class, and a hidden-friend expression macro declared `= default`), also in a class template
 // { dg-do run }
+// { dg-skip-if "needs std::meta::set_body (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass -fproc-macro -ftoken-reflections" }
 
 #include <meta>

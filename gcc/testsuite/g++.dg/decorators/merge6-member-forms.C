@@ -2,7 +2,8 @@
 // the decorator grammar (decorator-grammar): a struct decorator with a
 // braced-init-list on a member function of a class template, declared in
 // the class and defined outside; decorators returning decorator_result on
-// members of a plain class, together with a void struct decorator.
+// members of a plain class.  The decorator that replaced a member
+// function's body is in merge6-member-forms-needs-set_body.C.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -32,9 +33,6 @@ struct M {
 template <class T> T* M<T>::get() const { return p; }
 template <class T> int M<T>::size() { return sizeof(T); }
 
-consteval decorator_result with_body(info p) {
-  return redefine(^^{ int \(id(identifier_of(p)))() const { return 5; } });
-}
 struct seen { int v; };
 consteval void note_seen(info e) { annotate(e, reflect_constant(seen{8})); }
 consteval decorator_result out_and_then(info) {
@@ -46,8 +44,7 @@ consteval decorator_result more(info) {
 
 namespace n {
   struct C {
-    @with_body int f() const;
-    @mark{ 2 } @with_body int g() const;
+    @mark{ 2 } int g() const { return 5; }
     @out_and_then int x = 0;
     @more struct Inner { };
   };
@@ -60,7 +57,7 @@ int main() {
   constexpr int g = mark_of(^^n::C::g);
   constexpr int s = extract<seen>(annotations_of_with_type(^^n::C::x, ^^seen)[0]).v;
   if (m.get() != nullptr || M<long>::size() != sizeof(long) || a != 1 || b != 3
-      || c.f() != 5 || c.g() != 5 || g != 2 || n::c_out != 9 || s != 8
+      || c.g() != 5 || g != 2 || n::c_out != 9 || s != 8
       || n::C::Inner{}.extra() != 6)
     __builtin_abort ();
 }

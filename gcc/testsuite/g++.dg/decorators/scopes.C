@@ -1,22 +1,23 @@
-// X2 decorators — decorated classes in scopes other than a namespace: nested classes (prototype in a hidden nested class) and local classes (prototype a hidden local class); decorated member aliases and member functions
+// X2 decorators — decorated classes in scopes other than a namespace: nested classes and local classes, at their closing braces while they are open (the members they add are usable by later members and statements); decorated member functions.  The decorator that gave a declared member function a body is in scopes-needs-set_body.C.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 
-using seq = std::meta::token_sequence;
+using result = std::meta::decorator_result;
 
-consteval auto with_next(std::meta::info proto) -> seq {
-  seq body = ^^{ };
-  for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked()))
-    body += ^^{ \(type_of(m)) \(std::meta::id(identifier_of(m))) = 41; };
-  body += ^^{ int next() const { return v + 1; } };
-  return ^^{ struct \(std::meta::id(identifier_of(proto))) { \(body) }; };
+// Adds next() and the number of data members it saw.
+consteval auto with_next(std::meta::info cls) -> result {
+  int n = nonstatic_data_members_of(cls, std::meta::access_context::unchecked()).size();
+  return std::meta::add_members(^^{
+    int next() const { return v + 1; }
+    enum { count = \(n) };
+  });
 }
 
 struct Outer {
   @with_next struct Inner {
-    int v;
+    int v = 41;
   };
   Inner member;                        // usable by later members
   int get() const { return member.next(); }
@@ -25,36 +26,38 @@ struct Outer {
 int local_use() {
   int captured = 1;
   @with_next struct Local {
-    int v;
+    int v = 41;
   };
   return Local{}.next() + captured - 1;
 }
 
-// Two decorators on a local class: every result but the last must be one
-// class definition there.
-consteval auto plus_one(std::meta::info proto) -> seq {
-  return ^^{ struct \(std::meta::id(identifier_of(proto))) { int v; int w = 1; }; };
+// Two decorators on a local class: the second sees what the first added.
+consteval auto plus_one(std::meta::info) -> result {
+  return std::meta::add_members(^^{ int w = 1; });
 }
 int local_chain() {
-  @with_next @plus_one struct L2 { int v; };
-  return L2{}.w;                      // with_next copied w with 41
+  @with_next @plus_one struct L2 { int v = 40; };
+  static_assert(L2::count == 2);      // v and w
+  return L2{}.w + L2{}.next();
 }
 
-// A member function: the prototype is a member of a hidden nested class;
-// the decorator emits a member of the class.
-consteval auto doubled(std::meta::info f) -> seq {
-  auto name = std::meta::id(identifier_of(f));
-  return ^^{ int \(name)() const { return 2 * \(std::meta::id(identifier_of(f), "_impl"))(); }
-	     int \(std::meta::id(identifier_of(f), "_impl"))() const { return base; } };
+// A member function: the decorator runs on the member of the open class.
+struct tag { int v; };
+consteval auto noted(std::meta::info f) -> result {
+  if (!is_function(f) || identifier_of(parent_of(f)) != "WithMember")
+    throw "not the member function";
+  std::meta::annotate(f, std::meta::reflect_constant(tag{2}));
+  return std::meta::keep();
 }
 struct WithMember {
   int base = 21;
-  @doubled int value() const;
+  @noted int value() const { return 2 * base; }
 };
+static_assert(std::meta::extract<tag>(annotations_of_with_type(^^WithMember::value, ^^tag)[0]).v == 2);
 
 int main() {
   if (Outer{}.get() != 42) __builtin_abort();
   if (local_use() != 42) __builtin_abort();
-  if (local_chain() != 41) __builtin_abort();
+  if (local_chain() != 42) __builtin_abort();
   if (WithMember{}.value() != 42) __builtin_abort();
 }

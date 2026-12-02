@@ -8218,6 +8218,10 @@ finish_struct_1 (tree t)
 	  TYPE_TRANSPARENT_AGGR (t) = 0;
 	}
     }
+
+  /* add_base: bases added with an initializer.  */
+  if (flag_token_injection)
+    cp_check_added_base_inits (t);
 }
 
 /* When T was built up, the member declarations were added in reverse
@@ -9281,14 +9285,10 @@ resolve_address_of_overloaded_function (tree target_type,
 	}
     }
 
-  /* X2: a specialization of a decorated function template: the function
-     of the same type in its transformed form.  */
+  /* X2: the decorators of a decorated function template run on the
+     specialization whose address is taken.  */
   if (flag_metaclass && !(complain & tf_conv) && cp_decorated_spec_p (fn))
-    {
-      fn = cp_decorated_function_value (fn, complain);
-      if (fn == error_mark_node)
-	return error_mark_node;
-    }
+    cp_decorated_spec_used (fn);
 
   /* If a pointer to a function that is multi-versioned is requested, the
      pointer to the dispatcher function is returned instead.  This works

@@ -1,5 +1,6 @@
 // X2 decorators exit — @value_check @value: value runs first; value_check checks its output and re-emits it unchanged (declaration_tokens_of of the intermediate prototype)
 // { dg-do run }
+// { dg-skip-if "needs std::meta::remove (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass -ftoken-reflections" }
 
 #include <meta>

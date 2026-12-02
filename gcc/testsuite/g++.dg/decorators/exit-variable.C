@@ -1,12 +1,10 @@
-// X2 decorators round 2 exit — @registered on variables: the written variable is a prototype that gets no storage and whose initializer never runs; the decorator re-emits it and emits a registration entry (namespace scope, static data member, block scope)
+// X2 decorators round 2 exit — @registered on variables: the decorator runs on the real variable after its init-declarator (its initializer runs once, for the variable) and emits a registration entry with define_outside (namespace scope, static data member); the version that changes the variable's type is exit-variable-needs-remove.C
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 #include <cstdio>
 #include <cstring>
-
-using seq = std::meta::token_sequence;
 
 struct entry {
   const char* name;
@@ -16,41 +14,27 @@ struct entry {
   entry(const char* n, int* v) : name(n), value(v), next(head) { head = this; }
 };
 
-consteval seq registered(std::meta::info v) {
+// The decorator sees the variable's type and name.
+consteval std::meta::decorator_result registered(std::meta::info v) {
+  if (not is_variable(v) or type_of(v) != ^^int) throw "not an int variable";
   auto name = identifier_of(v);
-  return ^^{
-    \(declaration_tokens_of(v))
-    inline entry \(std::meta::id("reg_", name)){\(std::meta::str_lit(name)), &\(std::meta::id(name))};
-  };
+  return std::meta::define_outside(^^{
+    inline entry \(std::meta::id("reg_", name)){\(std::meta::str_lit(name)), &\(v)};
+  });
 }
 
 int initializations = 0;
 int counted() { return ++initializations; }
 
 @registered int verbose = 1;
-@registered int level = counted() + 2;      // counted() runs once: for the real variable only
-
-// The decorator sees the variable's type and name.
-consteval seq widened(std::meta::info v) {
-  if (type_of(v) != ^^int) throw "not an int";
-  if (is_static_member(v))
-    return ^^{ static long \(std::meta::id(identifier_of(v))); };
-  return ^^{ long \(std::meta::id(identifier_of(v))) = 1L << 40; };
-}
-@widened int big = 0;
-static_assert(sizeof(big) == sizeof(long));
+@registered int level = counted() + 2;      // counted() runs once
 
 struct Config {
-  // A static data member.
-  @widened static int limit;
+  // A static data member: the entry goes to the namespace enclosing the
+  // class, after the class.
+  @registered static int limit;
 };
-long Config::limit = 7;
-
-int block() {
-  // At block scope: the prototype's initializer is not evaluated either.
-  @widened int local = counted();
-  return local == (1L << 40);
-}
+int Config::limit = 7;
 
 int main() {
   int n = 0;
@@ -58,9 +42,7 @@ int main() {
     std::printf("%s=%d\n", e->name, *e->value);
     ++n;
   }
-  if (n != 2 or verbose != 1 or level != 3) __builtin_abort();
+  if (n != 3 or verbose != 1 or level != 3) __builtin_abort();
   if (initializations != 1) __builtin_abort();
-  if (big != (1L << 40) or Config::limit != 7) __builtin_abort();
-  if (not block() or initializations != 1) __builtin_abort();
 }
-// { dg-output "level=3\[^\n\]*\nverbose=1" }
+// { dg-output "limit=7\[^\n\]*\nlevel=3\[^\n\]*\nverbose=1" }

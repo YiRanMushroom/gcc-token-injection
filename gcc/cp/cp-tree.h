@@ -2025,8 +2025,22 @@ enum reflect_kind : addr_space_t {
   REFLECT_FUNCTION_BODY,
   /* The reflection represents the definition of a class (token
      reflections); the handle is the class type.  */
-  REFLECT_CLASS_DEFINITION
+  REFLECT_CLASS_DEFINITION,
+  /* add_base: the reflection is a base description made by
+     std::meta::define_base, not attached to a class; the handle is a
+     TREE_VEC, see BASE_SPEC_TYPE.  */
+  REFLECT_BASE_SPEC
 };
+
+/* True if NODE is a REFLECT_EXPR holding a base description.  */
+#define REFLECT_BASE_SPEC_P(NODE)   (REFLECT_EXPR_P (NODE) && REFLECT_EXPR_KIND (NODE) == REFLECT_BASE_SPEC)
+
+/* The handle V of a base description: the base class type, its access
+   (access_public_node, access_protected_node or access_private_node) and
+   whether it is virtual (boolean_true_node or boolean_false_node).  */
+#define BASE_SPEC_TYPE(V)	TREE_VEC_ELT (V, 0)
+#define BASE_SPEC_ACCESS(V)	TREE_VEC_ELT (V, 1)
+#define BASE_SPEC_VIRTUAL(V)	TREE_VEC_ELT (V, 2)
 
 /* True if NODE is a REFLECT_EXPR holding a token sequence.  */
 #define REFLECT_TOKENS_P(NODE)   (REFLECT_EXPR_P (NODE) && REFLECT_EXPR_KIND (NODE) == REFLECT_TOKENS)
@@ -7394,6 +7408,8 @@ enum cp_built_in_function {
   CP_BUILT_IN_ANNOTATE,
   CP_BUILT_IN_ANNOTATE_DUP,
   CP_BUILT_IN_DEANNOTATE,
+  CP_BUILT_IN_META_REMOVE,
+  CP_BUILT_IN_META_IS_OPEN,
   CP_BUILT_IN_AT_RUNTIME,
   CP_BUILT_IN_IMMEDIATE_INJECTION,
   CP_BUILT_IN_MACRO_CONTEXT,
@@ -7403,6 +7419,8 @@ enum cp_built_in_function {
   CP_BUILT_IN_UNCAUGHT_EXCEPTIONS,
   CP_BUILT_IN_IS_WITHIN_LIFETIME,
   CP_BUILT_IN_START_LIFETIME,
+  CP_BUILT_IN_DEFINE_BASE,
+  CP_BUILT_IN_ADD_BASE,
   CP_BUILT_IN_LAST
 };
 
@@ -7815,6 +7833,12 @@ extern tree xref_tag				(tag_types, tree,
 						 TAG_how = TAG_how::CURRENT_ONLY,
 						 bool tpl_header_p = false);
 extern void xref_basetypes			(tree, tree);
+extern tree cp_append_base			(tree, tree, tree, bool);
+extern void cp_note_added_base_init		(tree, tree, tree);
+extern tree cp_added_base_inits			(tree);
+extern void cp_check_added_base_inits		(tree);
+extern void cp_note_class_with_consteval_block	(tree);
+extern bool cp_class_with_consteval_block_p	(tree);
 extern tree start_enum				(tree, tree, tree, tree, bool, bool *);
 extern bool enum_with_enumerator_for_linkage_p	(tree);
 extern void finish_enum_value_list		(tree);
@@ -9718,6 +9742,11 @@ extern tree process_metafunction (const constexpr_ctx *, tree, tree,
 extern tree native_reflect_query (location_t, const constexpr_ctx *, int,
 				  tree, const char **);
 extern tree cxx_eval_native_invoke (const constexpr_ctx *, tree, char **);
+extern tree invoke_callee (tree, char **);
+extern char *invoke_name (tree);
+extern tree invoke_param_type (tree, unsigned);
+extern tree invoke_build_call (tree, vec<tree, va_gc> *, char **);
+extern tree invoke_result_reflection (tree, char **);
 extern tree cxx_native_call_caller (void);
 extern tree native_access_context (location_t, int, tree);
 extern hashval_t native_reflection_hash (tree);
@@ -9768,9 +9797,19 @@ extern void print_token_seq (cxx_pretty_printer *, tree);
 extern tree cxx_take_pending_injections (void);
 extern int cxx_decorator_evaluation;
 extern GTY(()) tree cxx_at_runtime_namespace;
-extern void cp_decorated_class_instantiated (tree, tree, tree, tree);
+extern void cp_decorated_class_instantiated (tree);
+extern void cp_decorated_class_open (tree, tree, tree);
+extern bool cp_decorated_class_template_p (tree);
 extern bool cp_annotate_entity (location_t, tree, tree, bool = false);
 extern bool cp_deannotate_entity (location_t, tree, tree);
+extern tree cp_add_base_mem_initializers (tree, tree);
+extern int token_seq_init_kind (tree);
+extern bool cp_meta_remove (location_t, tree, reflect_kind);
+extern bool cp_meta_is_open (tree, reflect_kind);
+extern bool cp_removed_member_p (tree);
+extern bool cp_check_removed_use (tree, location_t, tsubst_flags_t);
+extern void cp_note_removed_name (tree, tree);
+extern void cp_note_class_completion (tree, location_t);
 extern void cp_queue_at_runtime (tree, bool);
 extern bool cp_emit_at_runtime (void);
 extern void cp_decorated_complete_args (tree);
@@ -9781,18 +9820,14 @@ extern bool cp_immediate_injection (tree, tree, location_t);
 /* M6: injection during template instantiation.  */
 extern void cp_begin_class_instantiation_injection (tree, tree);
 extern void cp_end_class_instantiation_injection (void);
-extern bool cp_metaclass_template_p (tree);
 extern bool cp_decorated_spec_p (tree);
-extern tree cp_decorated_transform (tree);
-extern tree cp_decorated_spec_of_name (tree);
-extern tree cp_decorated_function_value (tree, tsubst_flags_t);
-extern tree cp_metaclass_instantiate (tree, tree, tree *);
-extern void cp_metaclass_inject_members (tree, tree);
+extern void cp_decorated_spec_used (tree);
 extern void cp_inject_at_instantiation (tree, bool, tree);
 extern int cp_inst_block_kind;
 extern void cp_maybe_parse_injected_body (tree);
 extern void cp_complete_pending_class (tree);
 extern void cp_complete_class_defining (tree);
+extern void cp_note_class_completion_site (tree);
 extern bool cp_complete_class_addition_ok (tree);
 extern location_t cp_completion_site;
 extern int cp_statement_context;
@@ -9811,8 +9846,6 @@ extern tree cp_region_fn;
 extern int cp_region_begin (tree, tree);
 extern void cp_region_end (int);
 extern void cp_region_tsubst (tree, tree);
-extern int cp_push_decorated_template_parms (tree, tree);
-extern void cp_pop_decorated_template_parms (int);
 extern tree cp_region_known_expr (tree);
 extern tree cp_region_known_type (tree);
 extern bool cp_region_decl_p (tree);

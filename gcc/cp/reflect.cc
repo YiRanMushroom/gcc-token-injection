@@ -4055,6 +4055,8 @@ display_string_text (tree r, reflect_kind kind)
     pp_printf (&pp, "^^{ %s }", token_seq_to_string (r));
   else if (kind == REFLECT_DECL_SPEC)
     pp_printf (&pp, "<declaration description of %D>", DECL_SPEC_DECL (r));
+  else if (kind == REFLECT_BASE_SPEC)
+    pp_printf (&pp, "<base description of %T>", BASE_SPEC_TYPE (r));
   else if (kind == REFLECT_FUNCTION_BODY)
     pp_printf (&pp, "<function-body of %D>", r);
   else if (kind == REFLECT_CLASS_DEFINITION)
@@ -4282,6 +4284,60 @@ cp_annotate_entity (location_t loc, tree handle, tree value, bool allow_dup)
   return true;
 }
 
+/* Remove from the attribute chain of NODE (the main variant of a class or
+   enumeration type, or a declaration) every annotation A for which
+   MATCH_P (A) is true; the common part of std::meta::deannotate and
+   std::meta::remove of an annotation.  The chain may be shared (variants
+   of a class, declarations): the chain after the last matching annotation
+   is kept, the part before it is copied without the matching ones; every
+   variant that had the old chain gets the new one.  Returns the number of
+   annotations removed.  */
+
+/* The entities (a TREE_LIST) whose attribute chain held each annotation
+   that annotations_of has reflected, keyed by the TREE_VALUE of the
+   attribute, which identifies the annotation (copy_node of chain nodes
+   keeps it; reflections of annotations are not unshared, see
+   cp_walk_subtrees), for std::meta::remove.  */
+static GTY(()) hash_map<tree, tree> *annotation_owners;
+
+template <typename F>
+static unsigned
+remove_annotations_if (tree node, F match_p)
+{
+  bool type_p = TYPE_P (node);
+  tree old = type_p ? TYPE_ATTRIBUTES (node) : DECL_ATTRIBUTES (node);
+  tree last = NULL_TREE;
+  unsigned n = 0;
+  for (tree a = old; (a = lookup_annotation (a)); a = TREE_CHAIN (a))
+    if (match_p (a))
+      {
+	last = a;
+	++n;
+      }
+  if (!last)
+    return 0;
+  tree result = TREE_CHAIN (last);
+  auto_vec<tree, 8> keep;
+  for (tree a = old; a != last; a = TREE_CHAIN (a))
+    if (lookup_annotation (a) != a || !match_p (a))
+      keep.safe_push (a);
+  for (unsigned i = keep.length (); i-- > 0;)
+    {
+      tree c = copy_node (keep[i]);
+      TREE_CHAIN (c) = result;
+      result = c;
+    }
+  if (type_p)
+    {
+      for (tree v = node; v; v = TYPE_NEXT_VARIANT (v))
+	if (v == node || TYPE_ATTRIBUTES (v) == old)
+	  TYPE_ATTRIBUTES (v) = result;
+    }
+  else
+    DECL_ATTRIBUTES (node) = result;
+  return n;
+}
+
 /* std::meta::deannotate (entity, value).  Remove every annotation of the
    entity HANDLE equal to VALUE (same type and value, as for the duplicate
    check of cp_annotate_entity), written in the source or added by
@@ -4345,37 +4401,535 @@ cp_deannotate_entity (location_t loc, tree handle, tree value)
 							 TREE_TYPE (nval))
 	      && cp_tree_equal (v, nval));
     };
-
-  tree old = type_p ? TYPE_ATTRIBUTES (node) : DECL_ATTRIBUTES (node);
-  /* The last matching attribute: the chain after it is kept (it may be
-     shared with other declarations and variants), the part before it is
-     copied without the matching ones.  */
-  tree last = NULL_TREE;
-  for (tree a = old; (a = lookup_annotation (a)); a = TREE_CHAIN (a))
-    if (equal_p (a))
-      last = a;
-  if (!last)
-    return true;
-  tree result = TREE_CHAIN (last);
-  auto_vec<tree, 8> keep;
-  for (tree a = old; a != last; a = TREE_CHAIN (a))
-    if (!equal_p (a))
-      keep.safe_push (a);
-  for (unsigned i = keep.length (); i-- > 0;)
-    {
-      tree c = copy_node (keep[i]);
-      TREE_CHAIN (c) = result;
-      result = c;
-    }
-  if (type_p)
-    {
-      for (tree v = node; v; v = TYPE_NEXT_VARIANT (v))
-	if (v == node || TYPE_ATTRIBUTES (v) == old)
-	  TYPE_ATTRIBUTES (v) = result;
-    }
-  else
-    DECL_ATTRIBUTES (node) = result;
+  remove_annotations_if (node, equal_p);
   return true;
+}
+
+/* std::meta::remove.  The entities removed so far: a member declaration
+   (and, for a template, also its DECL_TEMPLATE_RESULT) or the TREE_VALUE
+   of an annotation, mapped to a TREE_LIST whose TREE_PURPOSE is the class
+   (the owner of an annotation) and whose TREE_VALUE is an EMPTY_STMT at
+   the location of the call of remove.  */
+static GTY(()) hash_map<tree, tree> *removed_entities;
+
+/* Likewise for the annotations removed, keyed by the TREE_VALUE of the
+   attribute; the TREE_PURPOSE is the entity they were removed from.  */
+static GTY(()) hash_map<tree, tree> *removed_annotations;
+
+/* Where each class was completed (the closing brace, or the point of
+   instantiation of a specialization), keyed by TYPE_UID, for the note of
+   "cannot remove a member of a class that is already complete".  */
+static hash_map<int_hash<int, -1, -2>, location_t> *class_completion_locs;
+
+/* TYPE has just been completed at LOC.  */
+
+void
+cp_note_class_completion (tree type, location_t loc)
+{
+  if (!flag_token_injection || !CLASS_TYPE_P (type))
+    return;
+  if (!class_completion_locs)
+    class_completion_locs
+      = new hash_map<int_hash<int, -1, -2>, location_t> (64);
+  class_completion_locs->put (TYPE_UID (TYPE_MAIN_VARIANT (type)), loc);
+}
+
+/* The declaration that a removal of the entity T is recorded under.  */
+
+static tree
+removal_key (tree t)
+{
+  if (!t)
+    return NULL_TREE;
+  if (BASELINK_P (t))
+    t = BASELINK_FUNCTIONS (t);
+  if (TREE_CODE (t) == OVERLOAD)
+    t = OVL_FIRST (t);
+  if (TYPE_P (t))
+    {
+      if (typedef_variant_p (t))
+	return TYPE_NAME (t);
+      t = TYPE_MAIN_VARIANT (t);
+      if (!CLASS_TYPE_P (t) && TREE_CODE (t) != ENUMERAL_TYPE)
+	return NULL_TREE;
+      return TYPE_MAIN_DECL (t);
+    }
+  return DECL_P (t) ? t : NULL_TREE;
+}
+
+/* The record of the removal of T, or null.  */
+
+static tree
+removal_of (tree t)
+{
+  if (!removed_entities)
+    return NULL_TREE;
+  tree key = removal_key (t);
+  if (!key)
+    return NULL_TREE;
+  if (tree *r = removed_entities->get (key))
+    return *r;
+  return NULL_TREE;
+}
+
+/* True if the member T was removed from its class by std::meta::remove.  */
+
+bool
+cp_removed_member_p (tree t)
+{
+  return removed_entities && removal_of (t);
+}
+
+/* T is used (spliced, named by an entity token, odr-used) at LOC: if it
+   was removed from its class, complain (if COMPLAIN says so) and return
+   false.  */
+
+bool
+cp_check_removed_use (tree t, location_t loc, tsubst_flags_t complain)
+{
+  if (!removed_entities)
+    return true;
+  tree r = removal_of (t);
+  if (!r)
+    return true;
+  if (complain & tf_error)
+    {
+      auto_diagnostic_group d;
+      error_at (loc, "%qD was removed from %qT", removal_key (t),
+		TREE_PURPOSE (r));
+      inform (EXPR_LOCATION (TREE_VALUE (r)), "removed here");
+    }
+  return false;
+}
+
+/* Name lookup of NAME failed (in SCOPE if it is a class, otherwise in the
+   classes being defined): note the removal of a member so named.  */
+
+void
+cp_note_removed_name (tree scope, tree name)
+{
+  if (!removed_entities || !name || TREE_CODE (name) != IDENTIFIER_NODE)
+    return;
+  for (auto it = removed_entities->begin ();
+       it != removed_entities->end (); ++it)
+    {
+      tree d = (*it).first;
+      tree cls = TREE_PURPOSE ((*it).second);
+      if (!DECL_P (d) || DECL_NAME (d) != name || !CLASS_TYPE_P (cls)
+	  || (TREE_CODE (d) == FUNCTION_DECL && DECL_TEMPLATE_INFO (d)
+	      && DECL_TEMPLATE_RESULT (DECL_TI_TEMPLATE (d)) == d))
+	continue;
+      bool match = false;
+      if (scope && CLASS_TYPE_P (scope))
+	match = same_type_p (TYPE_MAIN_VARIANT (scope), cls);
+      else
+	for (tree c = current_class_type; c && CLASS_TYPE_P (c);
+	     c = TYPE_CONTEXT (c))
+	  if (same_type_p (TYPE_MAIN_VARIANT (c), cls))
+	    {
+	      match = true;
+	      break;
+	    }
+	  else if (!TYPE_CONTEXT (c) || !TYPE_P (TYPE_CONTEXT (c)))
+	    break;
+      if (match)
+	{
+	  inform (EXPR_LOCATION (TREE_VALUE ((*it).second)),
+		  "%qD was removed from %qT here", d, cls);
+	  return;
+	}
+    }
+}
+
+/* Record that KEY was removed from CLS (the owner of an annotation) at
+   LOC.  */
+
+static void
+record_removal (tree key, tree cls, location_t loc,
+		hash_map<tree, tree> *&map = removed_entities)
+{
+  if (!map)
+    map = hash_map<tree, tree>::create_ggc (16);
+  map->put (key, tree_cons (cls, build_empty_stmt (loc), NULL_TREE));
+}
+
+/* How the annotation reflected as A (a TREE_LIST like an attribute, maybe
+   a copy) matches the annotation whose attribute has the TREE_VALUE K:
+   2 if it is that one (the same TREE_VALUE, or the same value expression:
+   unshare_expr copies the TREE_LISTs of a reflection that is a call
+   argument, and stops at a TARGET_EXPR), 1 if the values are equal (same
+   type and value, as for deannotate), else 0.  */
+
+static int
+annotation_match (tree k, tree a)
+{
+  tree av = TREE_VALUE (TREE_VALUE (a));
+  if (k == TREE_VALUE (a) || TREE_VALUE (k) == av)
+    return 2;
+  tree v1 = tree_strip_any_location_wrapper (TREE_VALUE (k));
+  tree v2 = tree_strip_any_location_wrapper (av);
+  return (same_type_ignoring_top_level_qualifiers_p (TREE_TYPE (v1),
+						     TREE_TYPE (v2))
+	  && cp_tree_equal (v1, v2));
+}
+
+/* std::meta::remove of the annotation A (the TREE_LIST of the attribute
+   chain that the reflection holds, or a copy of it).  The entity is the one
+   annotations_of found it on (annotation_owners).  A copy that cannot be
+   told apart by its value expression from another annotation of the same
+   value (a scalar, a value copied with a constexpr function body) is
+   matched by value: the first such annotation in annotations_of order of
+   the entity, an error if several entities have one.  */
+
+static bool
+remove_annotation (location_t loc, tree a)
+{
+  tree node = NULL_TREE, target = NULL_TREE, id = NULL_TREE;
+  int best = 0;
+  bool ambiguous = false;
+  if (annotation_owners)
+    for (auto it = annotation_owners->begin ();
+	 it != annotation_owners->end (); ++it)
+      {
+	tree k = (*it).first;
+	int m = annotation_match (k, a);
+	if (!m || m < best)
+	  continue;
+	for (tree o = (*it).second; o; o = TREE_CHAIN (o))
+	  {
+	    tree n = TREE_VALUE (o);
+	    /* The last in the chain is the first in annotations_of.  */
+	    tree x = NULL_TREE;
+	    for (tree y = TYPE_P (n) ? TYPE_ATTRIBUTES (n) : DECL_ATTRIBUTES (n);
+		 (y = lookup_annotation (y)); y = TREE_CHAIN (y))
+	      if (TREE_VALUE (y) == k)
+		x = y;
+	    if (!x)
+	      continue;
+	    if (m > best)
+	      {
+		best = m;
+		node = n;
+		target = x;
+		id = k;
+		ambiguous = false;
+	      }
+	    else if (n != node)
+	      ambiguous = m == 1;
+	    else
+	      {
+		/* Equal values on one entity: the first in annotations_of
+		   order.  */
+		for (tree y = TYPE_P (n) ? TYPE_ATTRIBUTES (n)
+			      : DECL_ATTRIBUTES (n);
+		     (y = lookup_annotation (y)); y = TREE_CHAIN (y))
+		  if (y == target || y == x)
+		    {
+		      target = y;
+		      id = TREE_VALUE (y);
+		    }
+	      }
+	  }
+      }
+  if (ambiguous)
+    {
+      error_at (loc, "cannot tell which entity this annotation belongs to; "
+		"use %<std::meta::deannotate%>");
+      return false;
+    }
+  if (!target)
+    {
+      if (removed_annotations)
+	for (auto it = removed_annotations->begin ();
+	     it != removed_annotations->end (); ++it)
+	  if (annotation_match ((*it).first, a))
+	    {
+	      auto_diagnostic_group d;
+	      error_at (loc, "the annotation was already removed");
+	      inform (EXPR_LOCATION (TREE_VALUE ((*it).second)),
+		      "removed here");
+	      return false;
+	    }
+      error_at (loc, "the annotation is no longer there, or it is an "
+		"annotation of a direct base class relationship (not "
+		"supported)");
+      return false;
+    }
+  remove_annotations_if (node, [target] (tree x) { return x == target; });
+  record_removal (id, node, loc, removed_annotations);
+  return true;
+}
+
+/* Remove the member FIELD (the declaration on TYPE_FIELDS) from the class
+   CLS that is being defined.  */
+
+static void
+remove_class_member (tree cls, tree field)
+{
+  /* TYPE_FIELDS; variants made while the class is being defined share
+     the old head.  */
+  tree old_head = TYPE_FIELDS (cls);
+  for (tree *p = &TYPE_FIELDS (cls); *p; p = &DECL_CHAIN (*p))
+    if (*p == field)
+      {
+	*p = DECL_CHAIN (field);
+	break;
+      }
+  DECL_CHAIN (field) = NULL_TREE;
+  if (old_head != TYPE_FIELDS (cls))
+    for (tree v = TYPE_NEXT_VARIANT (cls); v; v = TYPE_NEXT_VARIANT (v))
+      if (TYPE_FIELDS (v) == old_head)
+	TYPE_FIELDS (v) = TYPE_FIELDS (cls);
+
+  /* The list of members of a specialization.  */
+  for (tree *p = &CLASSTYPE_DECL_LIST (cls); *p; )
+    if (TREE_VALUE (*p) == field && TREE_PURPOSE (*p))
+      *p = TREE_CHAIN (*p);
+    else
+      p = &TREE_CHAIN (*p);
+
+  /* The dynamic initialization of a static data member defined in the
+     class (inline, or of a template specialization).  */
+  if (VAR_P (field))
+    for (tree *list : { &static_aggregates, &tls_aggregates })
+      for (tree *p = list; *p; )
+	if (TREE_VALUE (*p) == field)
+	  *p = TREE_CHAIN (*p);
+	else
+	  p = &TREE_CHAIN (*p);
+
+  tree name = DECL_NAME (field);
+  if (DECL_DECLARES_FUNCTION_P (field) && name)
+    {
+      /* The overload set in the member vector (unsorted while the class
+	 is being defined; conversion functions after the marker).  */
+      bool conv = IDENTIFIER_CONV_OP_P (name);
+      tree lookup = conv ? conv_op_identifier : name;
+      vec<tree, va_gc> *mv = CLASSTYPE_MEMBER_VEC (cls);
+      for (unsigned ix = 0; ix < vec_safe_length (mv); ++ix)
+	{
+	  tree *slot = &(*mv)[ix];
+	  if (!*slot || OVL_NAME (*slot) != lookup)
+	    continue;
+	  if (conv)
+	    slot = &OVL_CHAIN (*slot);
+	  for (ovl_iterator iter (*slot); iter; ++iter)
+	    if (*iter == field)
+	      {
+		*slot = iter.remove_node (*slot);
+		break;
+	      }
+	  /* remove_node may leave a singleton wrapper.  */
+	  if (*slot && TREE_CODE (*slot) == OVERLOAD && !OVL_CHAIN (*slot)
+	      && !OVL_USING_P (*slot)
+	      && TREE_CODE (OVL_FUNCTION (*slot)) == FUNCTION_DECL)
+	    *slot = OVL_FUNCTION (*slot);
+	  if (!*slot || (conv && !OVL_CHAIN ((*mv)[ix])))
+	    mv->ordered_remove (ix);
+	  break;
+	}
+
+      /* What grok_special_member_properties and grok_op_properties
+	 recorded about the functions so named.  */
+      if (IDENTIFIER_CTOR_P (name))
+	{
+	  TYPE_HAS_USER_CONSTRUCTOR (cls) = 0;
+	  TYPE_HAS_COPY_CTOR (cls) = 0;
+	  TYPE_HAS_CONST_COPY_CTOR (cls) = 0;
+	  TYPE_HAS_DEFAULT_CONSTRUCTOR (cls) = 0;
+	  TYPE_HAS_LIST_CTOR (cls) = 0;
+	  TYPE_HAS_CONSTEXPR_CTOR (cls) = 0;
+	}
+      else if (name == assign_op_identifier)
+	{
+	  TYPE_HAS_COPY_ASSIGN (cls) = 0;
+	  TYPE_HAS_CONST_COPY_ASSIGN (cls) = 0;
+	}
+      else if (conv)
+	TYPE_HAS_CONVERSION (cls) = 0;
+      tree fns = get_class_binding_direct (cls, conv ? conv_op_identifier
+					   : name);
+      if (conv && fns)
+	fns = OVL_CHAIN (fns);
+      for (ovl_iterator iter (fns); iter; ++iter)
+	if (!iter.using_p ())
+	  grok_special_member_properties (*iter);
+      if (name == ovl_op_identifier (false, NEW_EXPR))
+	TYPE_HAS_NEW_OPERATOR (cls) = fns != NULL_TREE;
+      else if (name == ovl_op_identifier (false, VEC_NEW_EXPR))
+	TYPE_HAS_ARRAY_NEW_OPERATOR (cls) = fns != NULL_TREE;
+      else if (name == ovl_op_identifier (false, DELETE_EXPR))
+	TYPE_GETS_DELETE (cls) = (TYPE_GETS_DELETE (cls) & ~1) | !!fns;
+      else if (name == ovl_op_identifier (false, VEC_DELETE_EXPR))
+	TYPE_GETS_DELETE (cls) = (TYPE_GETS_DELETE (cls) & ~2) | (fns ? 2 : 0);
+    }
+
+  /* Bindings of the name in the class scopes that are active.  */
+  if (name)
+    forget_class_binding (cls, name);
+
+  /* The enumerators of an unscoped enumeration are members of the class
+     too.  */
+  if (TREE_CODE (field) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (field)
+      && UNSCOPED_ENUM_P (TREE_TYPE (field)))
+    {
+      tree e = TREE_TYPE (field);
+      for (tree *p = &TYPE_FIELDS (cls); *p; )
+	if (TREE_CODE (*p) == CONST_DECL && DECL_CONTEXT (*p) == e)
+	  {
+	    tree c = *p;
+	    *p = DECL_CHAIN (c);
+	    DECL_CHAIN (c) = NULL_TREE;
+	    forget_class_binding (cls, DECL_NAME (c));
+	  }
+	else
+	  p = &DECL_CHAIN (*p);
+      for (tree v = TYPE_NEXT_VARIANT (cls); v; v = TYPE_NEXT_VARIANT (v))
+	if (TYPE_FIELDS (v) != TYPE_FIELDS (cls))
+	  TYPE_FIELDS (v) = TYPE_FIELDS (cls);
+    }
+}
+
+/* std::meta::remove (r): R (HANDLE, KIND) is an annotation or a member of
+   a class that is being defined; remove it.  LOC is the call of remove.
+   Returns false after an error.  */
+
+bool
+cp_meta_remove (location_t loc, tree handle, reflect_kind kind)
+{
+  iloc_sentinel ils (loc);
+  if (kind == REFLECT_ANNOTATION)
+    return remove_annotation (loc, handle);
+  if (kind == REFLECT_BASE)
+    {
+      error_at (loc, "a direct base class relationship cannot be removed");
+      return false;
+    }
+  tree decl = kind == REFLECT_UNDEF ? removal_key (handle) : NULL_TREE;
+  if (!decl
+      || TREE_CODE (decl) == PARM_DECL
+      || TREE_CODE (decl) == NAMESPACE_DECL
+      || TREE_CODE (decl) == CONST_DECL
+      || TREE_CODE (decl) == USING_DECL)
+    {
+      if (decl && TREE_CODE (decl) == NAMESPACE_DECL)
+	error_at (loc, "a namespace cannot be removed");
+      else if (decl && TREE_CODE (decl) == CONST_DECL)
+	error_at (loc, "an enumerator cannot be removed");
+      else
+	error_at (loc, "%<std::meta::remove%> needs a reflection of an "
+		  "annotation or of a member of a class");
+      return false;
+    }
+  if (tree r = removal_of (decl))
+    {
+      auto_diagnostic_group d;
+      error_at (loc, "%qD was already removed from %qT", decl,
+		TREE_PURPOSE (r));
+      inform (EXPR_LOCATION (TREE_VALUE (r)), "removed here");
+      return false;
+    }
+  tree cls = DECL_CONTEXT (decl);
+  if (!cls || !CLASS_TYPE_P (cls))
+    {
+      if (DECL_DECLARES_FUNCTION_P (decl) && DECL_NAMESPACE_SCOPE_P (decl))
+	error_at (loc, "removing a namespace-scope function (%qD) is not "
+		  "supported yet", decl);
+      else
+	error_at (loc, "%qD is not a member of a class and cannot be "
+		  "removed", decl);
+      return false;
+    }
+  if (ANON_AGGR_TYPE_P (cls))
+    {
+      error_at (loc, "a member of an anonymous union or struct cannot be "
+		"removed");
+      return false;
+    }
+  if (COMPLETE_TYPE_P (cls)
+      /* Deferred class completion: a pending class is still open.  */
+      || !(TYPE_BEING_DEFINED (cls) || CLASSTYPE_PENDING_COMPLETION (cls)))
+    {
+      auto_diagnostic_group d;
+      error_at (loc, "cannot remove a member of a class that is already "
+		"complete");
+      location_t *cl = (class_completion_locs
+			? class_completion_locs->get (TYPE_UID (cls)) : NULL);
+      if (cl)
+	inform (*cl, "%qT completed here", cls);
+      else
+	inform (DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (cls)), "%qT declared "
+		"here", cls);
+      return false;
+    }
+  if (DECL_SELF_REFERENCE_P (decl)
+      || (TREE_CODE (decl) == FIELD_DECL && DECL_ARTIFICIAL (decl)))
+    {
+      error_at (loc, "%<std::meta::remove%> needs a reflection of an "
+		"annotation or of a member of a class");
+      return false;
+    }
+  if (TREE_CODE (decl) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (decl)
+      && CLASS_TYPE_P (TREE_TYPE (decl))
+      && TYPE_BEING_DEFINED (TREE_TYPE (decl)))
+    {
+      error_at (loc, "cannot remove %qT while it is being defined",
+		TREE_TYPE (decl));
+      return false;
+    }
+  /* The declaration on TYPE_FIELDS: for a member template its
+     TEMPLATE_DECL.  */
+  tree field = NULL_TREE;
+  for (tree f = TYPE_FIELDS (cls); f && !field; f = DECL_CHAIN (f))
+    if (f == decl
+	|| (TREE_CODE (f) == TEMPLATE_DECL && DECL_TEMPLATE_RESULT (f) == decl)
+	|| (TREE_CODE (decl) == TEMPLATE_DECL
+	    && DECL_TEMPLATE_RESULT (decl) == f))
+      field = f;
+  if (!field)
+    {
+      error_at (loc, "%qD is not a member declared in %qT that can be "
+		"removed", decl, cls);
+      return false;
+    }
+  remove_class_member (cls, field);
+  record_removal (field, cls, loc);
+  if (TREE_CODE (field) == TEMPLATE_DECL)
+    record_removal (DECL_TEMPLATE_RESULT (field), cls, loc);
+  else if (decl != field)
+    record_removal (decl, cls, loc);
+  return true;
+}
+
+/* std::meta::is_open (r): true for a class that is being defined and not
+   complete yet, and for a function that is not defined yet (its body, if
+   it is written in its class, not parsed yet).  */
+
+bool
+cp_meta_is_open (tree handle, reflect_kind kind)
+{
+  if (kind != REFLECT_UNDEF)
+    return false;
+  tree t = handle;
+  if (BASELINK_P (t))
+    t = BASELINK_FUNCTIONS (t);
+  t = maybe_get_first_fn (t);
+  if (TYPE_P (t))
+    {
+      t = TYPE_MAIN_VARIANT (strip_typedefs (t));
+      return (CLASS_TYPE_P (t)
+	      && (TYPE_BEING_DEFINED (t) || CLASSTYPE_PENDING_COMPLETION (t))
+	      && !COMPLETE_TYPE_P (t));
+    }
+  t = STRIP_TEMPLATE (t);
+  if (TREE_CODE (t) != FUNCTION_DECL || cp_removed_member_p (t)
+      || !DECL_LANG_SPECIFIC (t) || fndecl_built_in_p (t)
+      || DECL_ARTIFICIAL (t))
+    return false;
+  if (DECL_PENDING_INLINE_P (t))
+    return true;
+  return (!DECL_INITIAL (t) && !DECL_DELETED_FN (t)
+	  && !DECL_DEFAULTED_FN (t));
 }
 
 /* Process std::meta::annotations_of and annotations_of_with_type.
@@ -4441,6 +4995,13 @@ eval_annotations_of (location_t loc, const constexpr_ctx *ctx, tree r,
 
   r = maybe_get_first_fn (r);
   bool var_of = false;
+  /* The entity whose attribute chain holds the annotations, for
+     std::meta::remove of one of them.  */
+  tree owner = NULL_TREE;
+  if (TYPE_P (r))
+    owner = typedef_variant_p (r) ? TYPE_NAME (r) : TYPE_MAIN_VARIANT (r);
+  else if (DECL_P (r))
+    owner = r;
   if (kind == REFLECT_BASE)
     {
       gcc_assert (TREE_CODE (r) == TREE_BINFO);
@@ -4494,6 +5055,18 @@ eval_annotations_of (location_t loc, const constexpr_ctx *ctx, tree r,
 	  tree at = TREE_TYPE (val);
 	  if (at != type && !same_type_p (remove_const (at), type))
 	    continue;
+	}
+      if (owner && flag_token_injection)
+	{
+	  if (!annotation_owners)
+	    annotation_owners = hash_map<tree, tree>::create_ggc (16);
+	  bool existed;
+	  tree &owners = annotation_owners->get_or_insert (TREE_VALUE (a),
+							   &existed);
+	  if (!existed)
+	    owners = NULL_TREE;
+	  if (!value_member (owner, owners))
+	    owners = tree_cons (NULL_TREE, owner, owners);
 	}
       CONSTRUCTOR_APPEND_ELT (elts, NULL_TREE,
 			      get_reflection_raw (loc, a, REFLECT_ANNOTATION));
@@ -7849,7 +8422,10 @@ eval_bases_of (location_t loc, const constexpr_ctx *ctx, tree r,
   r = maybe_strip_typedefs (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   if (CLASS_TYPE_P (r)
-      && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+      /* add_base: bases_of on a class that is being defined sees the
+	 bases added so far.  */
+      && ((flag_token_injection && TYPE_BEING_DEFINED (r) && TYPE_BINFO (r))
+	  || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_bases_of (loc, ctx, r, actx, call, non_constant_p,
 			     jump_target, METAFN_BASES_OF, fun);
@@ -7936,7 +8512,10 @@ eval_subobjects_of (location_t loc, const constexpr_ctx *ctx, tree r,
   r = maybe_strip_typedefs (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   if (CLASS_TYPE_P (r)
-      && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+      /* P4380R1 2.4: the bases of a class that is being defined are
+	 known (decorators run on the open class).  */
+      && ((flag_token_injection && TYPE_BEING_DEFINED (r))
+	  || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_bases_of (loc, ctx, r, actx, call, non_constant_p,
 			     jump_target, METAFN_BASES_OF, fun);
@@ -8015,7 +8594,10 @@ eval_has_inaccessible_bases (location_t loc, const constexpr_ctx *ctx,
   r = maybe_strip_typedefs (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   if (CLASS_TYPE_P (r)
-      && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+      /* P4380R1 2.4: the bases of a class that is being defined are
+	 known (decorators run on the open class).  */
+      && ((flag_token_injection && TYPE_BEING_DEFINED (r))
+	  || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_bases_of (loc, ctx, r, actx, call, non_constant_p,
 			     jump_target, METAFN_HAS_INACCESSIBLE_BASES, fun);
@@ -8739,6 +9321,357 @@ native_reflect_query (location_t loc, const constexpr_ctx *ctx, int op,
     }
 }
 
+/* Call by reflection: the native invoke and invoke_info
+   (token_injection_native.h) and std::meta::invoke / invoke_reflect share
+   invoke_callee, invoke_build_call and invoke_result_reflection.  Their
+   messages are malloc'ed and go to *ERR.  */
+
+/* The name of what R reflects for messages of call by reflection,
+   malloc'ed: the qualified name of a function or function template
+   (without its signature), the display string of anything else.  */
+
+char *
+invoke_name (tree r)
+{
+  tree h = MAYBE_BASELINK_FUNCTIONS (REFLECT_EXPR_HANDLE (r));
+  tree f = TREE_CODE (h) == OVERLOAD ? OVL_FIRST (h) : h;
+  if (REFLECT_EXPR_KIND (r) == REFLECT_UNDEF
+      && (TREE_CODE (f) == FUNCTION_DECL || DECL_FUNCTION_TEMPLATE_P (f)))
+    return xstrdup (lang_decl_name (f, 1, false));
+  return display_string_text (REFLECT_EXPR_HANDLE (r), REFLECT_EXPR_KIND (r));
+}
+
+/* The callee that the reflection R designates: a FUNCTION_DECL (a
+   function, a static member function or a function template
+   specialization) or an OVERLOAD (of function templates, or what lookup
+   found); NULL_TREE and *ERR if R is something else, a constructor,
+   destructor or non-static member function.  */
+
+tree
+invoke_callee (tree r, char **err)
+{
+  tree h = REFLECT_EXPR_HANDLE (r);
+  if (REFLECT_EXPR_KIND (r) == REFLECT_UNDEF)
+    {
+      h = MAYBE_BASELINK_FUNCTIONS (h);
+      if (TREE_CODE (h) == TEMPLATE_DECL && DECL_FUNCTION_TEMPLATE_P (h))
+	h = ovl_make (h, NULL_TREE);
+      if (TREE_CODE (h) == FUNCTION_DECL || TREE_CODE (h) == OVERLOAD)
+	{
+	  for (tree f : lkp_range (h))
+	    {
+	      tree d = STRIP_TEMPLATE (f);
+	      const char *why = NULL;
+	      if (DECL_CONSTRUCTOR_P (d) || DECL_DESTRUCTOR_P (d))
+		why = "is a constructor or destructor";
+	      else if (DECL_OBJECT_MEMBER_FUNCTION_P (d))
+		why = "is a non-static member function";
+	      if (why)
+		{
+		  char *text = invoke_name (r);
+		  *err = xasprintf ("'%s' %s", text, why);
+		  free (text);
+		  return NULL_TREE;
+		}
+	    }
+	  return h;
+	}
+    }
+  char *text = invoke_name (r);
+  *err = xasprintf ("'%s' is not a function or function template", text);
+  free (text);
+  return NULL_TREE;
+}
+
+/* How a reflection given as argument I of a call of FNS is passed: 0 as
+   the reflection (every candidate has a parameter of type
+   std::meta::info there), 1 as what it reflects (every candidate has a
+   parameter of another non-dependent type there), 2 decided by the
+   reflection: a value or an object as the value, anything else as the
+   reflection (a dependent parameter type, a pack, an ellipsis, or
+   candidates that disagree).  */
+
+static int
+invoke_param_class (tree fns, unsigned i)
+{
+  int cls = -1;
+  for (tree f : lkp_range (fns))
+    {
+      tree d = STRIP_TEMPLATE (f);
+      int c = -1;
+      unsigned j = 0;
+      tree p;
+      for (p = FUNCTION_FIRST_USER_PARMTYPE (d);
+	   p && p != void_list_node; p = TREE_CHAIN (p), ++j)
+	{
+	  tree t = TREE_VALUE (p);
+	  if (PACK_EXPANSION_P (t))
+	    {
+	      c = 2;
+	      break;
+	    }
+	  if (j == i)
+	    {
+	      if (uses_template_parms (t))
+		c = 2;
+	      else
+		c = REFLECTION_TYPE_P (non_reference (t)) ? 0 : 1;
+	      break;
+	    }
+	}
+      if (c < 0 && !p)
+	c = 2;  /* The ellipsis.  */
+      if (c < 0)
+	continue;  /* No parameter I: not viable.  */
+      cls = (cls < 0 || cls == c) ? c : 2;
+    }
+  return cls < 0 ? 2 : cls;
+}
+
+/* The parameter type at position I (without reference and cv) that every
+   candidate in FNS has, if it is not dependent; NULL_TREE otherwise.  */
+
+tree
+invoke_param_type (tree fns, unsigned i)
+{
+  tree type = NULL_TREE;
+  for (tree f : lkp_range (fns))
+    {
+      tree d = STRIP_TEMPLATE (f);
+      unsigned j = 0;
+      tree p;
+      for (p = FUNCTION_FIRST_USER_PARMTYPE (d);
+	   p && p != void_list_node && j < i; p = TREE_CHAIN (p), ++j)
+	if (PACK_EXPANSION_P (TREE_VALUE (p)))
+	  return NULL_TREE;
+      if (!p || p == void_list_node)
+	continue;
+      tree t = TREE_VALUE (p);
+      if (PACK_EXPANSION_P (t) || uses_template_parms (t))
+	return NULL_TREE;
+      t = TYPE_MAIN_VARIANT (non_reference (t));
+      if (type && !same_type_p (type, t))
+	return NULL_TREE;
+      type = t;
+    }
+  return type;
+}
+
+/* The value that the reflection R represents as an expression (as
+   [: R :] gives it): R reflects a value or an object, or, if ENTITIES, a
+   variable or an enumerator.  NULL_TREE otherwise.  */
+
+static tree
+invoke_reflected_value (tree r, bool entities)
+{
+  tree h = REFLECT_EXPR_HANDLE (r);
+  switch (REFLECT_EXPR_KIND (r))
+    {
+    case REFLECT_VALUE:
+    case REFLECT_OBJECT:
+      break;
+    case REFLECT_UNDEF:
+    case REFLECT_VAR:
+      if (entities && (VAR_P (h) || TREE_CODE (h) == CONST_DECL))
+	break;
+      return NULL_TREE;
+    default:
+      return NULL_TREE;
+    }
+  if (DECL_P (h) && !mark_used (h, tf_none))
+    return NULL_TREE;
+  return convert_from_reference (unshare_expr (h));
+}
+
+/* The call of FNS (from invoke_callee or lookup) with ARGS, built for
+   evaluation (an immediate invocation is not folded here); NULL_TREE and
+   *ERR if no candidate matches.  A REFLECT_EXPR among ARGS is replaced by
+   the value it reflects where invoke_param_class says so (a reflection
+   that must be passed as a value and is not one of a value, object,
+   variable or enumerator is an error).  */
+
+tree
+invoke_build_call (tree fns, vec<tree, va_gc> *args, char **err)
+{
+  for (unsigned i = 0; i < vec_safe_length (args); ++i)
+    {
+      tree a = (*args)[i];
+      if (!REFLECT_EXPR_P (a))
+	continue;
+      int c = invoke_param_class (fns, i);
+      if (c == 0)
+	continue;
+      if (tree v = invoke_reflected_value (a, c == 1))
+	(*args)[i] = v;
+      else if (c == 1)
+	{
+	  char *text = display_string_text (REFLECT_EXPR_HANDLE (a),
+					    REFLECT_EXPR_KIND (a));
+	  *err = xasprintf ("argument %u: '%s' is not a reflection of a "
+			    "value, object, variable or enumerator", i + 1,
+			    text);
+	  free (text);
+	  return NULL_TREE;
+	}
+    }
+  processing_template_decl_sentinel ptds;
+  in_consteval_if_p_temp_override icip;
+  in_consteval_if_p = true;
+  /* Pushed into a vector from the cache of make_tree_vector, whose users
+     expect room for a few elements (not vec_safe_copy).  */
+  releasing_vec a;
+  for (unsigned i = 0; i < vec_safe_length (args); ++i)
+    vec_safe_push (a, (*args)[i]);
+  tree call = finish_call_expr (fns, &a, /*disallow_virtual=*/false,
+				/*koenig_p=*/false, tf_none);
+  if (call == error_mark_node)
+    {
+      *err = xstrdup ("no overload matches these arguments (deduction or "
+		      "conversion failed)");
+      return NULL_TREE;
+    }
+  return call;
+}
+
+/* For the forms of call by reflection that return a reflection: an
+   expression giving the reflection of the result of CALL.  A void result
+   gives the null reflection (after CALL), a glvalue reflect_object of the
+   object it designates (which must have static storage duration), a
+   prvalue of structural type reflect_constant of the value; a prvalue of
+   another type is an error.  NULL_TREE and *ERR on failure.  */
+
+tree
+invoke_result_reflection (tree call, char **err)
+{
+  tree type = TREE_TYPE (call);
+  if (VOID_TYPE_P (type))
+    return build2 (COMPOUND_EXPR, meta_info_type_node, call,
+		   get_null_reflection ());
+  bool obj = glvalue_p (call);
+  if (!obj && !structural_type_p (type))
+    {
+      *err = xasprintf ("the result type '%s' is not a structural type: "
+			"its value cannot be reflected (use invoke<R> to get "
+			"it by value)", type_as_string (type, 0));
+      return NULL_TREE;
+    }
+  tree fns = lookup_qualified_name (std_meta_node,
+				    get_identifier (obj ? "reflect_object"
+						    : "reflect_constant"),
+				    LOOK_want::NORMAL, false);
+  tree r = NULL_TREE;
+  if (fns != error_mark_node && is_overloaded_fn (fns))
+    {
+      processing_template_decl_sentinel ptds;
+      in_consteval_if_p_temp_override icip;
+      in_consteval_if_p = true;
+      releasing_vec a;
+      vec_safe_push (a, call);
+      r = finish_call_expr (fns, &a, false, false, tf_none);
+    }
+  if (!r || r == error_mark_node)
+    {
+      *err = xasprintf ("the result (of type '%s') cannot be reflected",
+			type_as_string (type, 0));
+      return NULL_TREE;
+    }
+  return r;
+}
+
+/* std::meta::invoke<R> (fn, args...) and std::meta::invoke_reflect (fn,
+   args...) (REFLECT_FORM): the call of what FN designates with ARGS,
+   which are references to the arguments of the user's call; a
+   std::meta::info argument is passed as the value it reflects where the
+   parameter is not std::meta::info (invoke_build_call).  Returns the
+   expression to evaluate: the call itself (invoke<R>: its type must be R
+   after removing cv-qualifiers), or the reflection of its result
+   (invoke_result_reflection).  The callee is evaluated as part of the
+   user's evaluation: an exception it throws propagates, a callee that is
+   not constant is the usual error.  Wrong arguments, a FN that is not a
+   function and a wrong R throw std::meta::exception.  */
+
+static tree
+eval_invoke (location_t loc, const constexpr_ctx *ctx, tree fun, tree call,
+	     bool reflect_form, bool *non_constant_p, bool *overflow_p,
+	     tree *jump_target)
+{
+  tree info = get_info (loc, ctx, call, 0, non_constant_p, overflow_p,
+			jump_target);
+  if (*jump_target || *non_constant_p)
+    return NULL_TREE;
+  auto fail = [&] (char *msg) -> tree
+    {
+      char *m = xasprintf ("%s: %s", reflect_form ? "invoke_reflect"
+			   : "invoke", msg);
+      free (msg);
+      tree r = throw_exception (loc, ctx, m, fun, non_constant_p,
+				jump_target);
+      free (m);
+      return r;
+    };
+  char *err = NULL;
+  tree fns = invoke_callee (info, &err);
+  if (!fns)
+    return fail (err);
+  int nargs = (TREE_CODE (call) == AGGR_INIT_EXPR
+	       ? aggr_init_expr_nargs (call) : call_expr_nargs (call));
+  releasing_vec args;
+  for (int i = 1; i < nargs; ++i)
+    {
+      tree a = get_nth_callarg (call, i);
+      tree v = cxx_eval_constant_expression (ctx, a, vc_prvalue,
+					     non_constant_p, overflow_p,
+					     jump_target);
+      if (*jump_target || *non_constant_p)
+	return NULL_TREE;
+      tree reft = TREE_TYPE (a);
+      if (TYPE_REF_P (reft))
+	{
+	  /* The object the forwarding reference refers to, alive in the
+	     user's evaluation.  */
+	  v = cp_build_fold_indirect_ref (v);
+	  if (REFLECTION_TYPE_P (TREE_TYPE (v)))
+	    {
+	      v = cxx_eval_constant_expression (ctx, v, vc_prvalue,
+						non_constant_p, overflow_p,
+						jump_target);
+	      if (*jump_target || *non_constant_p)
+		return NULL_TREE;
+	    }
+	  else if (TYPE_REF_IS_RVALUE (reft))
+	    v = move (v);
+	}
+      vec_safe_push (args, v);
+    }
+  tree c = invoke_build_call (fns, args, &err);
+  if (!c)
+    return fail (err);
+  if (reflect_form)
+    {
+      tree r = invoke_result_reflection (c, &err);
+      return r ? r : fail (err);
+    }
+  tree rtype = TREE_VEC_ELT (get_template_innermost_arguments (fun), 0);
+  if (VOID_TYPE_P (rtype))
+    return (VOID_TYPE_P (TREE_TYPE (c)) ? c
+	    : build1 (CONVERT_EXPR, void_type_node, c));
+  if (!same_type_ignoring_top_level_qualifiers_p (TREE_TYPE (c), rtype))
+    {
+      /* type_as_string prints into one buffer: copy the first.  */
+      char *got = xstrdup (type_as_string (TREE_TYPE (c), 0));
+      char *m = xasprintf ("the result type is '%s', not '%s'", got,
+			   type_as_string (rtype, 0));
+      free (got);
+      return fail (m);
+    }
+  /* A class prvalue: constructed in the object that the user call of
+     invoke initializes, not in a temporary that is then copied (a
+     std::string would point into the temporary).  */
+  if (TREE_CODE (c) == TARGET_EXPR)
+    c = TARGET_EXPR_INITIAL (c);
+  return c;
+}
+
 /* Expand a call to a metafunction FUN.  CALL is the CALL_EXPR.
    JUMP_TARGET is set if we are throwing std::meta::exception.  */
 
@@ -8750,6 +9683,10 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
   tree name = DECL_NAME (fun);
   const char *ident = IDENTIFIER_POINTER (name);
   const location_t loc = cp_expr_loc_or_input_loc (call);
+  /* Call by reflection (token injection): variadic, outside the table.  */
+  if (id_equal (name, "invoke") || id_equal (name, "invoke_reflect"))
+    return eval_invoke (loc, ctx, fun, call, id_equal (name, "invoke_reflect"),
+			non_constant_p, overflow_p, jump_target);
   const metafn_info *minfo
     = metafn_lookup::find (ident, IDENTIFIER_LENGTH (name));
   if (minfo == NULL)
@@ -9600,6 +10537,14 @@ splice (tree refl)
   reflect_kind kind = REFLECT_EXPR_KIND (refl);
   refl = REFLECT_EXPR_HANDLE (refl);
 
+  /* A member removed by std::meta::remove after the reflection was
+     formed.  */
+  if (kind == REFLECT_UNDEF
+      && !cp_check_removed_use (refl, loc, tf_warning_or_error)
+      /* A type is still a type: no follow-on errors.  */
+      && !TYPE_P (refl))
+    return error_mark_node;
+
   /* We are bringing some entity from the unevaluated expressions world
      to possibly outside of that, mark it used.  */
   if (!mark_used (refl))
@@ -9926,6 +10871,10 @@ compare_reflections (tree lhs, tree rhs)
     return token_seqs_equal_p (lhs, rhs);
   if (lkind == REFLECT_DECL_SPEC)
     return decl_specs_equal_p (lhs, rhs);
+  if (lkind == REFLECT_BASE_SPEC)
+    return (same_type_p (BASE_SPEC_TYPE (lhs), BASE_SPEC_TYPE (rhs))
+	    && BASE_SPEC_ACCESS (lhs) == BASE_SPEC_ACCESS (rhs)
+	    && BASE_SPEC_VIRTUAL (lhs) == BASE_SPEC_VIRTUAL (rhs));
 
   lhs = resolve_nondeduced_context (lhs, tf_warning_or_error);
   rhs = resolve_nondeduced_context (rhs, tf_warning_or_error);
@@ -10479,6 +11428,11 @@ reflection_mangle_prefix (tree refl, char prefix[3])
   if (kind == REFLECT_DECL_SPEC)
     {
       sorry ("mangling a token sequence");
+      h = unknown_type_node;
+    }
+  if (kind == REFLECT_BASE_SPEC)
+    {
+      sorry ("mangling a base description");
       h = unknown_type_node;
     }
   if (kind == REFLECT_CLASS_DEFINITION)

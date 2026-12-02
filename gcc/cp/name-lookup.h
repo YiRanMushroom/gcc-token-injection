@@ -496,6 +496,7 @@ extern tree lookup_arg_dependent (tree, tree, vec<tree, va_gc> *,
 				  bool tentative = false);
 extern tree search_anon_aggr (tree, tree, bool = false);
 extern tree get_class_binding_direct (tree, tree, bool want_type = false);
+extern void forget_class_binding (tree, tree);
 extern tree get_class_binding (tree, tree, bool want_type = false);
 extern tree *find_member_slot (tree klass, tree name);
 extern tree *add_member_slot (tree klass, tree name);

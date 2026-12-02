@@ -2283,14 +2283,6 @@ dump_function_name (cxx_pretty_printer *pp, tree t, int flags)
   if (TREE_CODE (t) == TEMPLATE_DECL)
     t = DECL_TEMPLATE_RESULT (t);
 
-  /* X2: a transformed member of a decorated member function template is
-     shown as the specialization it is the transformation of.  */
-  if (tree spec = cp_decorated_spec_of_name (name))
-    {
-      dump_function_name (pp, spec, flags);
-      return;
-    }
-
   /* Don't let the user see __comp_ctor et al.  */
   if (DECL_CONSTRUCTOR_P (t)
       || DECL_DESTRUCTOR_P (t))
@@ -3450,6 +3442,11 @@ dump_expr (cxx_pretty_printer *pp, tree t, int flags)
 	  case REFLECT_DECL_SPEC:
 	    pp_string (pp, "<declaration description of ");
 	    dump_decl (pp, DECL_SPEC_DECL (h), flags);
+	    pp_string (pp, ">");
+	    break;
+	  case REFLECT_BASE_SPEC:
+	    pp_string (pp, "<base description of ");
+	    dump_type (pp, BASE_SPEC_TYPE (h), flags);
 	    pp_string (pp, ">");
 	    break;
 	  case REFLECT_FUNCTION_BODY:
@@ -5480,6 +5477,8 @@ qualified_name_lookup_error (tree scope, tree name,
 	    }
 	  else
 	    error_at (location, "%qD is not a member of %qT", name, scope);
+	  /* A member removed by std::meta::remove.  */
+	  cp_note_removed_name (scope, name);
 	}
     }
   else if (scope != global_namespace)

@@ -1,12 +1,15 @@
-// Decorated member function templates and static data member templates:
-// the result is parsed as template code with the parameters of the member
-// template in scope (the levels of an enclosing class template bound by
-// name) and specialized with the arguments.
+// Decorated member function templates and static data member templates
+// (decorators after the template-head, also in a class template): the
+// decorators run on each used specialization; the member template itself
+// is unchanged (if constexpr, packs, the levels of an enclosing class
+// template behave as in any template).
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 #include <meta>
-using seq = std::meta::token_sequence;
-consteval seq same(std::meta::info p) { return declaration_tokens_of(p); }
+consteval std::meta::decorator_result same(std::meta::info p) {
+  if (not has_template_arguments(p)) throw "not a specialization";
+  return std::meta::keep();
+}
 struct A { int v = 4; };
 struct B { int v = 1; int w = 7; };
 struct C {

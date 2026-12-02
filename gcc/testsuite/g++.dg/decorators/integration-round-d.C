@@ -1,4 +1,4 @@
-// Integration (decorators-2 with the mainline round 2026-12-02 d): has_definition asked by replacing and void decorators on prototypes and real functions; decltype of a macro call in a decorated declaration; X1 tokens of code parsed from injected tokens (marked expansion locations) through source_text_of
+// Integration (decorators-2 with the mainline round 2026-12-02 d): has_definition asked by decorators (before the body is parsed) and by on_finalize metafunctions on real functions; decltype of a macro call in a decorated declaration; X1 tokens of code parsed from injected tokens (marked expansion locations) through source_text_of
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass -fproc-macro -ftoken-reflections" }
 
@@ -9,20 +9,29 @@
 using seq = std::meta::token_sequence;
 using namespace std::literals;
 
-// has_definition from a replacing decorator: the prototype is parsed in
-// place, so a written body counts.
-consteval seq def_flag(std::meta::info proto)
+// has_definition from a decorator: it runs on the real function after its
+// declarator, before its body is parsed; a function definition counts
+// (also a member function defined in its class, whose body waits for the
+// end of the class).
+consteval std::meta::decorator_result def_flag(std::meta::info f)
 {
-  return ^^{ constexpr int \(std::meta::id(identifier_of(proto)))()
-	     { return \(std::meta::has_definition(proto) ? 1 : 0); } };
+  return std::meta::define_outside(^^{
+    constexpr int \(std::meta::id(identifier_of(f), "_flag"))
+      = \(std::meta::has_definition(f) ? 1 : 0);
+  });
 }
 @def_flag constexpr int defined() { return 5; }
 @def_flag int declared();
-static_assert(defined() == 1 && declared() == 0);
+struct T {
+  @def_flag int tm() { return 1; }
+  @def_flag int tn();
+};
+static_assert(defined_flag == 1 && declared_flag == 0);
+static_assert(tm_flag == 1 && tn_flag == 0);
 
-// has_definition from a void decorator: runs on the real function right
-// after its declaration; a member function defined in its class counts
-// while its body waits for the end of the class.
+// has_definition from an on_finalize metafunction: runs on the real
+// function after its declaration; a member function defined in its class
+// counts.
 consteval void note_def_fin(std::meta::info f)
 {
   std::meta::queue_injection(^^{
@@ -41,11 +50,11 @@ static_assert(sizeof(S) == 1);  // completes S (deferred class completion): its 
 static_assert(g1_has_def && !g2_has_def && m_has_def && !n_has_def);
 
 // decltype of a macro call (tentative parse, then the declared type of the
-// expansion) in a decorated declaration that is re-emitted as written.
+// expansion) in a decorated declaration.
 struct A { int v; };
 A a_obj;
 consteval auto name_a(seq, seq) -> seq { return ^^{ a_obj }; }
-consteval seq same(std::meta::info proto) { return declaration_tokens_of(proto); }
+consteval std::meta::decorator_result same(std::meta::info) { return std::meta::keep(); }
 @same decltype(name_a!()) h1();
 @same decltype((name_a!())) h2();
 static_assert(std::is_same_v<decltype(h1()), A>);

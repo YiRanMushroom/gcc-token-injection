@@ -1,16 +1,21 @@
-// The result of the decorators of a function template specialization is
-// parsed as template code (the template parameters in scope) and then
-// specialized with the arguments: if constexpr discards, requires
+// Decorators after the template-head of a function template run on each
+// specialization that is used (substituted with its arguments); the
+// template itself is unchanged: if constexpr discards, requires
 // expressions, packs, dependent names, non-type and template template
-// parameters behave as in the template; helpers the result declares are
-// specialized with the same arguments.
+// parameters behave as in any template.  (The version whose decorator
+// replaced the function, its result parsed as template code, is
+// fn-template-template-code-needs-set_body.C.)
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 
-using seq = std::meta::token_sequence;
-consteval seq same(std::meta::info p) { return declaration_tokens_of(p); }
+using dr = std::meta::decorator_result;
+// Each use sees a specialization, not the template.
+consteval dr same(std::meta::info p) {
+  if (not has_template_arguments(p) or not is_function(p)) throw "not a specialization";
+  return std::meta::keep();
+}
 
 struct A { int v = 4; using type = long; };
 struct B { int v = 1; int w = 7; };
@@ -39,20 +44,20 @@ template <class T> struct Box { T x; };
 template <template <class> class TT, class T> @same constexpr T tt(TT<T> b) { return b.x; }
 static_assert(tt(Box<int>{5}) == 5);
 
-// A helper declared by the result, which names no template parameter in
-// its signature, called from the transformed function.
-consteval seq with_helper(std::meta::info f) {
-  auto p = parameters_of(f);
-  return ^^{
-    static constexpr int helper(\(type_of(p[0])) x) { return x.v * 10; }
-    constexpr int \(std::meta::id(identifier_of(template_of(f))))(\(type_of(p[0])) x) { return helper(x) + sizeof(T); }
-  };
+// The decorator expression may depend on the template parameters: a
+// helper defined next to the template for each specialization used.
+template <class T>
+consteval dr with_helper(std::meta::info f) {
+  return std::meta::define_outside(^^{
+    constexpr int \(std::meta::id("helper_", sizeof(T)))() { return \(sizeof(T)) * 10; }
+  });
 }
-template <class T> @with_helper constexpr int hp(T t) { return 0; }
-static_assert(hp(A{}) == 40 + sizeof(A));
-static_assert(hp(B{}) == 10 + sizeof(B));
+template <class T> @with_helper<T> constexpr int hp(T t) { return t.v; }
+static_assert(hp(A{}) == 4);
+static_assert(hp(B{}) == 1);
+static_assert(helper_4() == 40 and helper_8() == 80);
 
 int main() {
-  if (f(B{}) != 7 || g(1, 2) != 3 || hp(A{}) != 40 + (int) sizeof(A))
+  if (f(B{}) != 7 || g(1, 2) != 3 || hp(A{}) != 4)
     __builtin_abort ();
 }

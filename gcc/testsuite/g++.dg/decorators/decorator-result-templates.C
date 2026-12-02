@@ -1,4 +1,5 @@
-// Structured decorator results on templates (user decision): before the
+// Structured decorator results on templates (user decision; open-entity
+// design: the redefine case is in decorator-result-templates-needs-remove.C): before the
 // template-head (target: the template) and per specialization (after the
 // head, or attached with on_instantiation); define_outside into the
 // enclosing or a given namespace.
@@ -15,7 +16,8 @@ namespace detail {
 }
 
 // The motivating case: a std::hash specialization for every Box<T>, and a
-// hash friend added to each specialization when it is completed.
+// hash friend added to each specialization while it is open
+// (on_instantiation runs before the specialization is completed).
 consteval decorator_result add_hash_friend(info cls) {
   return add_members(^^{
     friend std::size_t hash(const \(cls)& x) { return std::hash<decltype(x.v)>{}(x.v) + 1; }
@@ -37,19 +39,6 @@ std::size_t b() { return std::hash<Box<long>>{}(Box<long>{1}); }
 template <class T> std::size_t c(T x) { Box<T> bx{x}; return std::hash<Box<T>>{}(bx); }
 std::size_t cc = c<short>(2);
 
-// Redefining the template, then an on_finalize on the final template.
-consteval decorator_result checked(info t) {
-  return define_outside(^^{ constexpr int r_members
-    = \(reflect_constant((int) nonstatic_data_members_of(substitute(t, {^^int}),
-                                                         access_context::unchecked()).size())); });
-}
-consteval decorator_result redef_then(info t) {
-  return redefine(^^{ template <class T> struct \(id(identifier_of(t))) { T a, b; }; })
-	   .with_next(on_finalize(^^checked));
-}
-@redef_then template <class T> struct R { T only; };
-static_assert(r_members == 2);
-
 // add_members to the class template's pattern (names the parameter).
 consteval decorator_result with_size(info) {
   return add_members(^^{ static constexpr std::size_t value_size = sizeof(T); });
@@ -57,9 +46,10 @@ consteval decorator_result with_size(info) {
 @with_size template <class T> struct S { T v; };
 static_assert(S<long>::value_size == sizeof(long));
 
-// After the template-head: add_members to that specialization only.
+// After the template-head: add_members to that specialization only (it is
+// open: sizeof of it would be ill-formed, its template argument is used).
 consteval decorator_result per_spec(info cls) {
-  return add_members(^^{ static constexpr int tag = sizeof(\(cls)); });
+  return add_members(^^{ static constexpr int tag = sizeof(\(template_arguments_of(cls)[0])); });
 }
 template <class T> @per_spec struct P { T v; };
 static_assert(P<char>::tag == 1 && P<double>::tag == sizeof(double));

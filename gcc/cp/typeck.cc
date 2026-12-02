@@ -3422,9 +3422,12 @@ complain_about_unrecognized_member (tree access_path, tree name,
   if (guessed_id == NULL_TREE)
     {
       /* No hint.  */
+      auto_diagnostic_group d;
       error ("%q#T has no member named %qE",
 	     TREE_CODE (access_path) == TREE_BINFO
 	     ? TREE_TYPE (access_path) : object_type, name);
+      /* A member removed by std::meta::remove.  */
+      cp_note_removed_name (object_type, name);
       return;
     }
 

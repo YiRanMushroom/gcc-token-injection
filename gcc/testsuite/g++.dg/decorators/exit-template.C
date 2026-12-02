@@ -1,4 +1,4 @@
-// X2 decorators exit — template <class T> @value struct Box (decorator after the template-head): at each instantiation the written body is parsed as a prototype for the specialization and value's tokens become its members
+// X2 decorators exit — template <class T> @value struct Box (decorator after the template-head): the decorator runs on each specialization while it is open, sees its data members with the arguments substituted, and adds members to it (the version that makes the data members private under new names is exit-template-needs-remove.C)
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -6,30 +6,26 @@
 #include <compare>
 #include <type_traits>
 
-consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
+consteval std::meta::decorator_result value(std::meta::info cls) {
   auto ctx = std::meta::access_context::unchecked();
-  auto name = std::meta::id(identifier_of(proto));
-  std::meta::token_sequence data = ^^{ };
+  auto name = std::meta::id(identifier_of(template_of(cls)));
   std::meta::token_sequence getters = ^^{ };
   auto params = std::meta::list_builder(^^{ , });
   auto inits = std::meta::list_builder(^^{ , });
-  for (auto m : nonstatic_data_members_of(proto, ctx)) {
+  for (auto m : nonstatic_data_members_of(cls, ctx)) {
     auto id = std::meta::id(identifier_of(m));
-    auto member = std::meta::id(identifier_of(m), "_");
-    data += ^^{ \(type_of(m)) \(member); };
-    getters += ^^{ constexpr const \(type_of(m))& \(id)() const { return \(member); } };
+    auto getter = std::meta::id("get_", identifier_of(m));
+    getters += ^^{ constexpr const \(type_of(m))& \(getter)() const { return \(id); } };
     params += ^^{ \(type_of(m)) \(id) };
-    inits += ^^{ \(member)(\(id)) };
+    inits += ^^{ \(id)(\(id)) };
   }
-  return ^^{ struct \(name) {
-  private:
-    \(data)
+  return std::meta::add_members(^^{
   public:
     constexpr \(name)(\(params)) : \(inits) {}
     \(getters)
     constexpr bool operator==(const \(name)&) const = default;
     constexpr auto operator<=>(const \(name)&) const = default;
-  }; };
+  });
 }
 
 template <class T>
@@ -39,13 +35,13 @@ template <class T>
 };
 
 static_assert(std::is_constructible_v<Box<double>, double, int>);
-static_assert(std::is_same_v<decltype(Box<double>(1.5, 2).v()), const double&>);
-static_assert(std::is_same_v<decltype(Box<long>(1, 2).v()), const long&>);
+static_assert(std::is_same_v<decltype(Box<double>(1.5, 2).get_v()), const double&>);
+static_assert(std::is_same_v<decltype(Box<long>(1, 2).get_v()), const long&>);
 static_assert(Box<int>(1, 2) < Box<int>(1, 3));
 static_assert(nonstatic_data_members_of(^^Box<char>, std::meta::access_context::unchecked()).size() == 2);
 static_assert(template_of(^^Box<int>) == ^^Box);
 
-// The prototype depends on the arguments: one data member per type.
+// The specialization depends on the arguments: one data member per type.
 template <class... Ts>
 struct Tuple;
 template <class A, class B>
@@ -57,7 +53,7 @@ static_assert(std::is_constructible_v<Pair<int, const char*>, int, const char*>)
 
 int main() {
   Box<double> b(2.5, 7);
-  if (b.v() != 2.5 or b.tag() != 7 or b != Box<double>(2.5, 7)) __builtin_abort();
+  if (b.get_v() != 2.5 or b.get_tag() != 7 or b != Box<double>(2.5, 7)) __builtin_abort();
   Pair<int, char> p(1, 'x');
-  if (p.first() != 1 or p.second() != 'x') __builtin_abort();
+  if (p.get_first() != 1 or p.get_second() != 'x') __builtin_abort();
 }
