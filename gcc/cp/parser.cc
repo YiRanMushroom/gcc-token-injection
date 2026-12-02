@@ -38922,6 +38922,37 @@ cp_decorated_parse_class (tree cls, tree parms, tree args, tree seq,
   for (unsigned i = 0; i < vec_safe_length (v); ++i)
     if ((*v)[i].type == CPP_NAME && (*v)[i].u.value == name)
       (*v)[i].u.value = reserved;
+    else if ((*v)[i].keyword == RID_OPERATOR && IDENTIFIER_OVL_OP_P (name))
+      {
+	/* An operator-function-id: `operator' and the tokens of the
+	   operator become the reserved name.  */
+	char buf[64] = "operator";
+	for (unsigned k = 1; k <= 3 && i + k < v->length (); ++k)
+	  {
+	    cp_token &t = (*v)[i + k];
+	    const char *s;
+	    if (t.type == CPP_KEYWORD)
+	      {
+		strcat (buf, " ");
+		s = IDENTIFIER_POINTER (t.u.value);
+	      }
+	    else if (t.type == CPP_NAME || t.type == CPP_EOF)
+	      break;
+	    else
+	      s = (const char *) cpp_type2name (t.type, t.flags);
+	    if (strlen (buf) + strlen (s) + 1 >= sizeof buf)
+	      break;
+	    strcat (buf, s);
+	    if (!strcmp (buf, IDENTIFIER_POINTER (name)))
+	      {
+		(*v)[i].type = CPP_NAME;
+		(*v)[i].keyword = RID_MAX;
+		(*v)[i].u.value = reserved;
+		v->block_remove (i + 1, k);
+		break;
+	      }
+	  }
+      }
   tree renamed = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, v));
   cp_token_cache *cache = cp_materialize_injection (renamed, loc, false);
   if (!cache)
