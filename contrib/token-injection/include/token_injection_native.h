@@ -24,6 +24,11 @@
    function returns 0 / NULL and, when the native function returns, the
    compiler reports an error at the call.
 
+   Reflection handles are unique within a call: equal reflections (== on
+   std::meta::info) always get the same tin_info, so comparing two
+   tin_info values compares the reflections.  Token and sequence handles
+   are not shared (every seq_at makes a new one).
+
    Strings returned by the compiler are owned by it and live until the call
    returns.
 

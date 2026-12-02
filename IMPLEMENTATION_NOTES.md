@@ -4529,3 +4529,142 @@ accessors compile and work (`s.set_in (geo::Inner {8}); s.get_in ().a`).
 - Windows: no `_WIN32`-specific code was added; the call goes through the
   real function pointer type as before. Not compiled for Windows in this
   round.
+
+### Version 2 of the table (user decisions of 2026-12-02)
+
+`TIN_API_VERSION` is 2; the members of version 1 stay where they were and
+these are appended (a library checks `api->version >= 2` before using
+them; `tin::run` requires version 1 by default and the version-2
+wrappers check for 2).
+
+- **`invoke (name, args, nargs, out)`**: any function of `std::meta` by
+  name. `tin_value` is `{ uint32_t kind; uint32_t handle; union { int64_t
+  i; uint64_t u; double d; const char *s; } v; }` (16 bytes) with kinds
+  `INFO`, `INT`, `UINT`, `DOUBLE`, `BOOL`, `STRING`, `ARRAY` (a handle of
+  the new array kind) and `ACCESS` (`TIN_ACCESS_UNCHECKED`,
+  `_UNPRIVILEGED`, `_CURRENT`). `native_invoke` in `parser.cc`:
+  - converts the arguments to trees (a `REFLECT_EXPR`; `long long` /
+    `unsigned long long` / `double` constants; a string literal of type
+    `const char[N]`, which converts to `string_view` and is a range of
+    `char`; an array as a compound literal `info[N]`, a range of `info`;
+    an access context as a `TARGET_EXPR` of the `CONSTRUCTOR` that
+    `native_access_context` in `reflect.cc` builds);
+  - looks up `std::meta::NAME` and builds the call with
+    `finish_call_expr (..., tf_none)` (overload resolution, deduction,
+    conversions as in source), with `in_consteval_if_p` set so that the
+    immediate invocation is not folded while it is built and
+    `processing_template_decl` cleared; if no overload matches, once more
+    with `access_context::unchecked ()` appended (so `members_of (r)` is
+    the unchecked one; an explicit access argument is used as given);
+  - evaluates it with `cxx_eval_native_invoke` (`constexpr.cc`): a quiet
+    copy of the evaluation context of `native_call`, under a
+    `CLEANUP_POINT_EXPR` so that temporaries (vectors) are destroyed. A
+    thrown `std::meta::exception` gives its `what ()` as `last_error`
+    ("invoke: std::meta::template_of: reflection does not have template
+    arguments"); the exception object is then destroyed and freed as
+    `__cxa_end_catch` does (its strings are on the constexpr heap: without
+    the destructor the outer evaluation failed with "allocated storage has
+    not been deallocated");
+  - converts the result: `info` -> INFO, `bool` -> BOOL, integers and
+    enumerations -> INT/UINT, floating -> DOUBLE; `basic_string_view` and
+    `vector` results are wrapped in `reflect_constant_string` /
+    `reflect_constant_array` first, so the value is a template parameter
+    object (static: nothing on the constexpr heap outlives the call) whose
+    `DECL_INITIAL` (a `STRING_CST`, or a `CONSTRUCTOR` of reflections) is
+    read; any other result type is a failure naming the type.
+- **`current ()`**: the access context of the function that contains the
+  call of `std::meta::native_call` (`cxx_native_call_caller` walks the
+  constexpr `call_stack` to the call of `native_call` and takes the callee
+  of the entry before it), with the consteval-block lambda replaced by its
+  scope as `reflect_current_scope` does; outside a function the current
+  class or namespace. In `v2.cpp` (a consteval block at namespace scope)
+  `nonstatic_data_members_of` of a class with one private member gives 2
+  (unchecked), 1 (unprivileged), 1 (current).
+- **Unique reflection handles**: every reflection handle is made by
+  `native_add_info`, which looks for an equal reflection among the entries
+  with the same `native_reflection_hash` (kind, and canonical type, decl
+  UID or tree code; chained through `native_entry::next_info`) and
+  compares with `compare_reflections`, the function behind `==` on
+  `std::meta::info`. So within a call `type_of (m) == type_of (m)` and two
+  `members_of` give identical arrays. Token and sequence handles are not
+  shared.
+- **Arrays**: entry kind `'a'` with a `vec<tree>` of reflections;
+  `array_new`, `array_append`, `array_size`, `array_at`.
+- **Diagnostics at a token**: `error_at`, `warning_at`, `note_at` take a
+  token handle and report at the token's location (a token of the
+  argument keeps where it was written; a token without a location, such as
+  an entity token, at the call). After an `error_at` the call fails like a
+  returned `{ false, message of the first error }` (unless the function
+  returned its own failure); several may be reported first.
+- **`depend_on_file (path)`**: `deps_add_dep (cpp_get_deps (parse_in),
+  path)`: the file is listed in the `-M`/`-MD`/`-MMD` output like an
+  included file (nothing without dependency output). The example's
+  `read_text` reads `shader.glsl` with it, which replaces the
+  `OBJECT_DEPENDS` of `main.cpp`; CTest `depfile` compiles `main.cpp` with
+  `-MD -MF` and finds the file (Ninja folds the build's own `.d` files into
+  `.ninja_deps`).
+- C++ layer: `tin::invoke<R>(name, args...)` (R: `info`, `bool`, an
+  integer type, `double`, `std::string_view`, `std::vector<info>`;
+  arguments of those types, strings and `tin::access`), wrappers on it
+  (`is_public`, `is_protected`, `is_private`, `is_static_member`,
+  `is_virtual`, `is_pure_virtual`, `is_const`, `is_enum_type`,
+  `is_union_type`, `is_template`, `is_enumerator`,
+  `has_template_arguments`, `has_default_member_initializer`,
+  `template_of`, `template_arguments_of`, `bases_of`, `members_of (r,
+  access)`, `static_data_members_of`, `enumerators_of`, `parameters_of`,
+  `return_type_of`, `substitute`, `size_of`, `alignment_of`); `info ==`;
+  `tin::error_at/warning_at/note_at (token, msg)`; `tin::token_error`,
+  which `tin::run` reports with `error_at` at its token before failing;
+  `tin::depend_on_file`; typed layer: `handle ==`, ability `accessible`
+  on `data_member` and `member_function`.
+- Tests: CTests `structured_v2` (`v2.cpp`: invoke of is_public,
+  is_private, size_of, template_arguments_of, enumerators_of, bases_of,
+  has_default_member_initializer, template_of + substitute round trip, an
+  exception message, unique handles, the three access contexts),
+  `structured_diagnostics` (warning at 19:65, error at 19:71, note at
+  19:76 of `errors.cpp`), `structured_token_error`, `depfile_compile` +
+  `depfile`; dg: the layout of `tin_value` and the version in
+  `native-call-structured.C`.
+
+### Bug found on the way: `releasing_vec` of a `vec_safe_copy`
+
+The first `invoke` crashed in `build_new_op` (`quick_push`, call.cc) while
+substituting `reflect_constant_array`: `native_meta_call` passed
+`releasing_vec a (vec_safe_copy (args))` to `finish_call_expr`; the
+destructor of a `releasing_vec` gives its vector to the cache of
+`make_tree_vector`, whose users `quick_push` a few elements without
+reserving, and the copy had room for exactly its elements. The arguments
+are now pushed into a vector from the cache.
+
+### Compile-time diagnostics: `std::meta::error_at`, `warning_at`, `note_at`
+
+User decision of 2026-12-02. In `<meta>`:
+
+    consteval void error_at(token_sequence t, string_view msg);
+    consteval void warning_at(token_sequence t, string_view msg);
+    consteval void note_at(token_sequence t, string_view msg);
+    // and the same for std::meta::token
+
+- The diagnostic is at the location of the first token of `t`: tokens of
+  `^^{ }` and of macro arguments keep their source locations, so a macro
+  can point at one of its arguments (`pick_first!(1, bad, worse)` gives
+  "34: second argument rejected" and "39: third argument rejected too" in
+  `meta-error-at.C`). An empty sequence, or a first token without a
+  location, gives the location of the evaluation (the user's call); a
+  token made by `tokenize` carries the location of its `tokenize` call.
+- `__builtin_token_seq (11, seq, kind, msg)` (the variadic token builtin;
+  `__builtin_token_query` has a fixed prototype), returning an empty
+  sequence. It is emitted only when `cxx_constexpr_begin_native_call`
+  allows it (the outermost evaluation is manifestly constant-evaluated; a
+  speculative fold is made non-constant instead, and evaluated again for
+  real): checked with an immediate invocation in an ordinary function,
+  which GCC folds several times, and the error appears once per
+  compilation.
+- `error_at` is an ordinary error: the program is ill-formed, the
+  evaluation continues (the macro's result is still used). `warning_at`
+  is `-Wmeta-diagnostics` (on by default; `-Wno-`, `-Werror=` and
+  `#pragma GCC diagnostic` apply, at the location of the token).
+  `note_at` is `inform`.
+- `token_injection_diagnostic (loc, kind, msg)` in `parser.cc` is shared
+  with the native `error_at`/`warning_at`/`note_at`.
+- Test: `g++.dg/token-injection/meta-error-at.C`.

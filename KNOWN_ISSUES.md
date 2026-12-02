@@ -1558,18 +1558,21 @@ interface only; the structured interface carries bound elements both ways.
      the text interface), and `parser.cc` includes the C header from
      `contrib/` by a relative path: a source tree without `contrib/` does
      not build.
-247. **Handles are never reused within a call.** Every `seq_at`,
-     `token_entity`, `type_of`, member listed, ... makes a new entry; a
-     loop that queries the same thing a million times grows the table by a
-     million entries until the call returns. Two handles of the same
-     reflection are not equal as integers, and there is no function that
-     compares reflections or tokens.
-248. **Small API.** No access context (members are listed unchecked), no
-     bases, enumerators, parameters, template arguments, annotations,
-     source locations, `split_commas` or token equality; no way to make a
-     reflection from a name (`^^name` must be passed in as an entity
-     token). Strings are returned as the compiler spells them (no
-     u8 variants).
+247. **Token and sequence handles are never reused within a call**
+     (reflection handles are, version 2): every `seq_at` makes a new
+     entry, and a loop that asks for the same token a million times grows
+     the table until the call returns. There is no function that compares
+     tokens.
+248. **API gaps.** The fast-path member listings are unchecked (`invoke`
+     takes an access context); no source locations, `split_commas` or
+     token equality through the table. `invoke` cannot call a function
+     that needs explicit template arguments (`extract<T>`), cannot pass an
+     empty array (a range needs a type; no `std::vector<info>{}` is
+     built), a token sequence or a value of class type, and cannot return
+     a class other than `string_view`/`u8string_view` (bytes) and
+     `vector<info>` (`source_location`, `member_offset`, `access_context`,
+     `std::vector` of anything else). The `access_context::unchecked ()`
+     retry happens only when no overload matches without it.
 249. **Failures with std::meta meaning are not errors.** A failed query
      returns 0 / NULL and sets `last_error`; native code that ignores it
      and passes the 0 on gets the invalid-handle error at the call
@@ -1585,9 +1588,20 @@ interface only; the structured interface carries bound elements both ways.
 252. **An exception leaving a native function** that uses the C table
      directly still kills the compiler (163); `tin::run` catches them.
 253. **Typed layer**: the ability set of a kind is not canonicalized (the
-     order of the abilities makes the type), kinds have no `==`, five
-     kinds only; `get_parent` of a type without parent fails with a
+     order of the abilities makes the type), five kinds only; `get_parent` of a type without parent fails with a
      message, not a narrower kind.
 254. **`display_string_of` of a sequence with entity tokens** prints them
      as `^^float`, which is not how they parse when injected (they are the
      entity, not a reflect-expression).
+255. **`invoke` evaluates inside the evaluation of `native_call`**, with
+     the same constexpr call stack and heap. A `std::meta::exception` is
+     destroyed as if caught; a function that leaves other allocations or
+     uncaught state behind is not handled.
+256. **Diagnostics at a token in a template**: a macro argument token of a
+     macro expanded at instantiation has the location written in the
+     template; the instantiation context ("required from") is printed by
+     the usual machinery only if the diagnostic happens inside it. Not
+     tested.
+257. **`depend_on_file` with modules**: the path goes to the ordinary
+     dependency list; P1689 module dependency output (`-fdeps-format`) was
+     not checked.
