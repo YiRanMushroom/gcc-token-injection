@@ -1942,6 +1942,13 @@ duplicate_decls (tree newdecl, tree olddecl, bool hiding, bool was_hidden)
   if (newdecl == olddecl)
     return olddecl;
 
+  /* std::meta::remove: where a function was first declared.  */
+  if (flag_metaclass
+      && (DECL_DECLARES_FUNCTION_P (olddecl) || VAR_P (olddecl)
+	  || variable_template_p (olddecl))
+      && DECL_NAMESPACE_SCOPE_P (olddecl))
+    cp_note_redeclared (olddecl);
+
   types_match = decls_match (newdecl, olddecl);
 
   /* If either the type of the new decl or the type of the old decl is an
