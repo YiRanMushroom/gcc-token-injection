@@ -10957,7 +10957,21 @@ finish_template_variable (tree var, tsubst_flags_t complain)
       return error_mark_node;
     }
 
-  return instantiate_template (templ, arglist, complain);
+  tree r = instantiate_template (templ, arglist, complain);
+  /* X2: a specialization of a decorated variable template is its
+     transformed form, which must be a variable.  */
+  if (flag_metaclass && r != error_mark_node && cp_decorated_spec_p (r))
+    {
+      tree t = cp_decorated_transform (r);
+      if (!t || t == r)
+	return r;
+      if (t != error_mark_node && VAR_P (t))
+	return t;
+      if ((complain & tf_error) && t != error_mark_node)
+	error ("the transformed form of %qD is not a variable", r);
+      return error_mark_node;
+    }
+  return r;
 }
 
 /* Construct a TEMPLATE_ID_EXPR for the given variable template TEMPL having
@@ -13504,6 +13518,11 @@ instantiate_class_template (tree type)
      the keyed_classes.  */
   if (TYPE_CONTAINS_VPTR_P (type) && CLASSTYPE_KEY_METHOD (type))
     vec_safe_push (keyed_classes, type);
+
+  /* X2: void decorators of the class template, once per specialization,
+     now that it is complete.  */
+  if (flag_metaclass)
+    cp_decorated_class_instantiated (pattern, type, args);
 
   return type;
 }
@@ -28606,6 +28625,18 @@ do_decl_instantiation (tree decl, tree storage)
     }
   else
     result = decl;
+
+  /* X2: the explicit instantiation of a specialization of a decorated
+     function template instantiates its transformed form.  */
+  if (flag_metaclass
+      && TREE_CODE (result) == FUNCTION_DECL
+      && cp_decorated_spec_p (result))
+    {
+      tree t = cp_decorated_function_value (result, tf_warning_or_error);
+      if (t != error_mark_node)
+	mark_used (t);
+      return;
+    }
 
   /* Check for various error cases.  Note that if the explicit
      instantiation is valid the RESULT will currently be marked as an

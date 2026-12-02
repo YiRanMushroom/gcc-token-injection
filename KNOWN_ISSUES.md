@@ -1333,3 +1333,27 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     type unless the decorator re-emits it; a friend declared in the
     prototype befriends the prototype; argument-dependent lookup for a
     prototype type looks in its reserved namespace.
+
+## Decorators round 2 (2026-12-02)
+
+208. **Only calls through ordinary overload resolution use transformed
+    specializations**: `build_new_function_call` (non-member calls, ADL
+    included), address-of and explicit instantiation. Member function
+    templates are not supported at all; operator calls (`build_new_op`),
+    function templates named in `decltype`-only or `requires` checks still
+    go through the same call path but the transformation then happens in
+    that unevaluated context, with hard errors.
+209. **Address-of uses the specialization's type as written**: a
+    decorator that changes the signature makes `&f<int>` an error even when
+    a target type would match the transformed function.
+210. **Template template parameters and packs are not bound** in the
+    tokens of a transformed function or variable template specialization
+    (like M6, KNOWN_ISSUES 111).
+211. **A prototype variable's constant initializer is still evaluated by
+    the parser** (it is part of parsing the declaration: a `constexpr`
+    initializer that is not a constant expression is an error); only its
+    dynamic initialization and storage are suppressed.
+212. **Void decorators**: must be `consteval`; `immediate_injection` is not
+    available in them; a void-only decorator on a redeclaration that adds
+    nothing to its scope is not found; void decorators on a class nested in
+    another class run before the member function bodies are parsed.

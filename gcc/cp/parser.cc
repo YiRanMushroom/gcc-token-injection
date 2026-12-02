@@ -895,6 +895,11 @@ static GTY(()) hash_map<tree, tree> *metaclass_templates;
 static GTY(()) hash_map<tree, tree> *metaclass_decl_tokens;
 
 static void cp_parser_decorated_declaration (cp_parser *, int);
+static void cp_metaclass_neuter_variable (tree);
+static void cp_decorated_register (tree, tree, tree, location_t);
+static tree cp_metaclass_written (cp_token *, cp_token *, location_t);
+static tree cp_metaclass_split_void (tree, tree *, location_t);
+static void cp_metaclass_run_void (tree, tree, tree, location_t);
 
 /* The key of the entity H (the handle of a reflection) in
    METACLASS_DECL_TOKENS.  */
@@ -37303,6 +37308,25 @@ cp_parser_next_is_class_key (cp_parser *parser)
 	      || t->keyword == RID_UNION));
 }
 
+/* The prototype variable VAR exists only to be reflected: it gets no
+   storage and no dynamic initialization (its initializer is not
+   evaluated at run time).  It is made an external declaration and its
+   varpool node, if any, is removed; the dynamic initializations of
+   external variables are dropped at the end of the translation unit.  */
+
+static void
+cp_metaclass_neuter_variable (tree var)
+{
+  if (!VAR_P (var) || DECL_EXTERNAL (var))
+    return;
+  if (!TREE_STATIC (var) && !DECL_THREAD_LOCAL_P (var))
+    return;
+  if (varpool_node *n = varpool_node::get (var))
+    n->remove ();
+  DECL_EXTERNAL (var) = 1;
+  TREE_STATIC (var) = 0;
+}
+
 /* The entity that the declaration parsed into the reserved scope SCOPE
    declares: a class, a function or an alias (in this order of
    preference); if NAME is not null, the one with that name.  Null after
@@ -37311,7 +37335,7 @@ cp_parser_next_is_class_key (cp_parser *parser)
 static tree
 cp_metaclass_find_prototype (tree scope, tree name, location_t loc)
 {
-  tree cls = NULL_TREE, fn = NULL_TREE, alias = NULL_TREE;
+  tree cls = NULL_TREE, fn = NULL_TREE, alias = NULL_TREE, var = NULL_TREE;
   const char *other = NULL;
   auto consider = [&] (tree d)
     {
@@ -37342,7 +37366,8 @@ cp_metaclass_find_prototype (tree scope, tree name, location_t loc)
 	  break;
 	case VAR_DECL:
 	case FIELD_DECL:
-	  other = "variables";
+	  if (!DECL_ARTIFICIAL (d) && !var)
+	    var = d;
 	  break;
 	case TEMPLATE_DECL:
 	  other = (DECL_FUNCTION_TEMPLATE_P (d) ? "function templates"
@@ -37364,11 +37389,18 @@ cp_metaclass_find_prototype (tree scope, tree name, location_t loc)
       for (tree d = NAMESPACE_LEVEL (scope)->names; d; d = DECL_CHAIN (d))
 	consider (d);
     }
+  else if (TREE_CODE (scope) == BLOCK)
+    {
+      for (tree d = BLOCK_VARS (scope); d; d = DECL_CHAIN (d))
+	consider (d);
+    }
   else
     for (tree d = TYPE_FIELDS (scope); d; d = DECL_CHAIN (d))
       consider (d);
 
-  tree r = cls ? cls : fn ? fn : alias;
+  tree r = cls ? cls : fn ? fn : alias ? alias : var;
+  if (r == var && var)
+    cp_metaclass_neuter_variable (var);
   if (!r)
     {
       if (other)
@@ -37502,6 +37534,543 @@ cp_parser_metaclass_final (cp_parser *parser, int where, tree seq,
   cp_parser_pop_lexer (parser);
 }
 
+/* X2: void decorators.  A decorator whose call E(^^entity) returns void
+   replaces nothing: it runs on the real entity, after the replacing
+   decorators, and acts through queue_injection, whose default target is
+   the global namespace.  */
+
+/* Whether the call of the decorator FN with a reflection returns void.
+   Nothing is evaluated.  */
+
+static bool
+cp_metaclass_void_decorator_p (tree fn, location_t loc)
+{
+  if (error_operand_p (fn) || type_dependent_expression_p (fn))
+    return false;
+  /* Built in an immediate function context, so that the call is not
+     evaluated as an immediate invocation.  */
+  tree call;
+  {
+    processing_template_decl_sentinel ptds (processing_template_decl == 0);
+    bool saved = in_consteval_if_p;
+    in_consteval_if_p = true;
+    releasing_vec args (make_tree_vector_single (get_reflection
+						 (loc, integer_type_node)));
+    call = finish_call_expr (fn, &args, false, false, tf_none);
+    in_consteval_if_p = saved;
+  }
+  return (!error_operand_p (call) && TREE_TYPE (call)
+	  && VOID_TYPE_P (TREE_TYPE (call)));
+}
+
+/* Split the decorators EXPRS (in the order of application) into the
+   replacing ones, returned, and the void ones, stored in *VOIDS (null if
+   none).  Warn about a void decorator written below a replacing one.  */
+
+static tree
+cp_metaclass_split_void (tree exprs, tree *voids, location_t loc)
+{
+  releasing_vec repl, vd;
+  unsigned warned = 0;
+  for (int i = 0; i < TREE_VEC_LENGTH (exprs); ++i)
+    {
+      tree e = TREE_VEC_ELT (exprs, i);
+      if (cp_metaclass_void_decorator_p (e, loc))
+	{
+	  vec_safe_push (vd, e);
+	  continue;
+	}
+      for (; warned < vd->length (); ++warned)
+	{
+	  tree w = (*vd)[warned];
+	  location_t wl = EXPR_LOCATION (w);
+	  warning_at (wl != UNKNOWN_LOCATION ? wl : loc, 0,
+		      "decorator %qE returns %<void%>: it runs after the "
+		      "decorators that replace the declaration and should be "
+		      "written above them", w);
+	}
+      vec_safe_push (repl, e);
+    }
+  tree r = make_tree_vec (repl->length ());
+  for (unsigned i = 0; i < repl->length (); ++i)
+    TREE_VEC_ELT (r, i) = (*repl)[i];
+  *voids = NULL_TREE;
+  if (!vd->is_empty ())
+    {
+      *voids = make_tree_vec (vd->length ());
+      for (unsigned i = 0; i < vd->length (); ++i)
+	TREE_VEC_ELT (*voids, i) = (*vd)[i];
+    }
+  return r;
+}
+
+/* Run the void decorators VOIDS (in the order of application) on the real
+   ENTITY, after substituting ARGS into them if ARGS is not null.  Each is
+   evaluated once; what it queues is injected into the namespace it names,
+   or into the global namespace.  */
+
+static void
+cp_metaclass_run_void (tree voids, tree entity, tree args, location_t loc)
+{
+  if (!voids || !entity)
+    return;
+  if (TREE_CODE (entity) == TYPE_DECL)
+    entity = TREE_TYPE (entity);
+  ++function_depth;
+  for (int i = 0; i < TREE_VEC_LENGTH (voids); ++i)
+    {
+      tree fn = TREE_VEC_ELT (voids, i);
+      if (args)
+	fn = tsubst_expr (fn, args, tf_warning_or_error, NULL_TREE);
+      if (error_operand_p (fn))
+	continue;
+      {
+	processing_template_decl_sentinel ptds;
+	cp_evaluated ev;
+	iloc_sentinel ils (loc);
+	STRIP_ANY_LOCATION_WRAPPER (fn);
+	releasing_vec a (make_tree_vector_single (get_reflection (loc,
+								  entity)));
+	tree call;
+	{
+	  /* Not evaluated as an immediate invocation here: once, below.  */
+	  bool saved = in_consteval_if_p;
+	  in_consteval_if_p = true;
+	  call = finish_call_expr (fn, &a, false, false, tf_warning_or_error);
+	  in_consteval_if_p = saved;
+	}
+	if (error_operand_p (call))
+	  continue;
+	temp_override<int> ov (cxx_decorator_evaluation, 1);
+	cxx_constant_value (call);
+      }
+      if (tree queue = cxx_take_pending_injections ())
+	for (tree q = queue; q; q = TREE_CHAIN (q))
+	  {
+	    tree e = TREE_VALUE (q);
+	    tree ns = TREE_OPERAND (e, 0);
+	    tree seq = TREE_OPERAND (e, 1);
+	    if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
+	      continue;
+	    cp_token_cache *cache
+	      = cp_materialize_injection (seq, EXPR_LOCATION (e), false);
+	    cp_inject_into_namespace (ns ? ns : global_namespace, cache);
+	  }
+    }
+  --function_depth;
+}
+
+/* The head of the chain of declarations of the scope of a decorated
+   declaration (WHERE as for cp_parser_decorated_declaration); new
+   declarations are put in front.  */
+
+static tree
+cp_decorated_mark (int where)
+{
+  if (where == 0)
+    return NAMESPACE_LEVEL (current_namespace)->names;
+  if (where == 1)
+    return TYPE_FIELDS (current_class_type);
+  return current_binding_level->names;
+}
+
+/* The entity that the declarations made in the scope (WHERE) since MARK
+   declare: a class, a function, an alias or a variable, in this order of
+   preference.  */
+
+static tree
+cp_decorated_new_entity (int where, tree mark)
+{
+  tree cls = NULL_TREE, fn = NULL_TREE, alias = NULL_TREE, var = NULL_TREE;
+  for (tree d = cp_decorated_mark (where); d && d != mark; d = DECL_CHAIN (d))
+    switch (TREE_CODE (d))
+      {
+      case TYPE_DECL:
+	if (DECL_SELF_REFERENCE_P (d))
+	  break;
+	if (DECL_IMPLICIT_TYPEDEF_P (d))
+	  {
+	    if (CLASS_TYPE_P (TREE_TYPE (d)) && !cls)
+	      cls = TREE_TYPE (d);
+	  }
+	else if (!alias)
+	  alias = d;
+	break;
+      case FUNCTION_DECL:
+	if (!DECL_ARTIFICIAL (d) && !fn)
+	  fn = d;
+	break;
+      case VAR_DECL:
+      case FIELD_DECL:
+	if (!DECL_ARTIFICIAL (d) && !var)
+	  var = d;
+	break;
+      default:
+	break;
+      }
+  return cls ? cls : fn ? fn : alias ? alias : var;
+}
+
+/* Void decorators of class templates: pattern -> TREE_LIST (decorators,
+   location).  */
+static GTY(()) hash_map<tree, tree> *decorated_class_voids;
+
+/* instantiate_class_template has completed TYPE, a specialization of the
+   class template whose pattern is PATTERN, with ARGS: run its void
+   decorators, once per specialization.  */
+
+void
+cp_decorated_class_instantiated (tree pattern, tree type, tree args)
+{
+  tree *p = (decorated_class_voids
+	     ? decorated_class_voids->get (TYPE_MAIN_VARIANT (pattern))
+	     : NULL);
+  if (!p || !COMPLETE_TYPE_P (type))
+    return;
+  location_t saved_loc = input_location;
+  cp_metaclass_run_void (TREE_PURPOSE (*p), type, args,
+			 tree_to_uhwi (TREE_VALUE (*p)));
+  input_location = saved_loc;
+}
+
+/* Apply the decorators EXPRS to the block-scope prototype variable PROTO:
+   every result but the last is parsed in a discarded block and the
+   variable of the same name there is the next prototype.  */
+
+static tree
+cp_metaclass_chain_block (cp_parser *parser, tree proto, tree exprs,
+			  location_t loc)
+{
+  tree name = DECL_NAME (proto);
+  tree seq = NULL_TREE;
+  ++function_depth;
+  for (int i = 0; i < TREE_VEC_LENGTH (exprs); ++i)
+    {
+      tree fn = TREE_VEC_ELT (exprs, i);
+      seq = (error_operand_p (fn) ? NULL_TREE
+	     : cp_metaclass_apply (fn, proto, loc));
+      if (!seq || i + 1 == TREE_VEC_LENGTH (exprs))
+	break;
+      int errs = errorcount;
+      cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+      tree stmts = do_pushlevel (sk_block);
+      if (cache)
+	{
+	  cp_parser_push_lexer_for_tokens (parser, cache);
+	  cp_parser_statement_seq_opt (parser, NULL_TREE);
+	  cp_parser_require_end_of_injection (parser);
+	  cp_parser_pop_lexer (parser);
+	}
+      tree block = make_node (BLOCK);
+      BLOCK_VARS (block) = current_binding_level->names;
+      proto = cp_metaclass_find_prototype (block, name, loc);
+      do_poplevel (stmts);
+      if (!proto || errorcount != errs || !VAR_P (proto))
+	{
+	  seq = NULL_TREE;
+	  break;
+	}
+      cp_metaclass_neuter_variable (proto);
+      cp_metaclass_note_decl (proto, seq);
+    }
+  --function_depth;
+  return seq;
+}
+
+/* X2 round 2: function templates and variable templates whose decorators
+   follow the template-head transform each specialization.  Overload
+   resolution and deduction use the template as written; the selected
+   specialization is the prototype (cp_decorated_transform).  */
+
+/* Decorated template -> TREE_VEC (decorators in the order of application,
+   the declaration as written after the decorators, location).  */
+static GTY(()) hash_map<tree, tree> *decorated_templates;
+
+/* Specialization -> its transformed entity (a function, an overload set,
+   a variable), error_mark_node if the transformation failed, or
+   NULL_TREE while it is being transformed.  */
+static GTY(()) hash_map<tree, tree> *decorated_specializations;
+
+/* The declaration DECL of a function or variable template has been parsed
+   with the decorators EXPRS before it; WRITTEN is its tokens after them.  */
+
+static void
+cp_decorated_register (tree decl, tree exprs, tree written, location_t loc)
+{
+  if (!decl || decl == error_mark_node)
+    return;
+  tree tmpl = ((TREE_CODE (decl) == FUNCTION_DECL || VAR_P (decl))
+	       && DECL_LANG_SPECIFIC (decl) && DECL_TEMPLATE_INFO (decl)
+	       ? DECL_TI_TEMPLATE (decl) : NULL_TREE);
+  if (!tmpl || TREE_CODE (tmpl) != TEMPLATE_DECL
+      || DECL_TEMPLATE_SPECIALIZATION (decl)
+      || !DECL_NAMESPACE_SCOPE_P (decl)
+      || DECL_TEMPLATE_RESULT (tmpl) != decl)
+    {
+      error_at (loc, "decorators on this kind of template are not "
+		"implemented yet");
+      return;
+    }
+  if (!decorated_templates)
+    decorated_templates = hash_map<tree, tree>::create_ggc (16);
+  tree info = make_tree_vec (3);
+  TREE_VEC_ELT (info, 0) = exprs;
+  TREE_VEC_ELT (info, 1) = written;
+  TREE_VEC_ELT (info, 2) = size_int (loc);
+  decorated_templates->put (tmpl, info);
+}
+
+/* The registration of the decorated template that SPEC is an implicit
+   instantiation of, or null.  */
+
+static tree
+cp_decorated_info (tree spec)
+{
+  if (!decorated_templates
+      || (TREE_CODE (spec) != FUNCTION_DECL && !VAR_P (spec))
+      || !DECL_LANG_SPECIFIC (spec)
+      || !DECL_TEMPLATE_INFO (spec)
+      || !DECL_TEMPLATE_INSTANTIATION (spec)
+      || uses_template_parms (DECL_TI_ARGS (spec)))
+    return NULL_TREE;
+  tree tmpl = most_general_template (DECL_TI_TEMPLATE (spec));
+  tree *p = tmpl ? decorated_templates->get (tmpl) : NULL;
+  return p ? *p : NULL_TREE;
+}
+
+bool
+cp_decorated_spec_p (tree spec)
+{
+  return cp_decorated_info (spec) != NULL_TREE;
+}
+
+/* One token of kind TYPE (a keyword if KEYWORD is not RID_MAX) at LOC.  */
+
+static cp_token
+cp_decorated_token (cpp_ttype type, enum rid keyword, tree value,
+		    location_t loc)
+{
+  cp_token t;
+  memset (&t, 0, sizeof t);
+  t.type = type;
+  t.keyword = keyword;
+  t.u.value = keyword != RID_MAX ? ridpointers[keyword] : value;
+  t.location = loc;
+  return t;
+}
+
+/* Tokens that bind the names of the template parameters PARMS to the
+   arguments ARGS at namespace scope: `using T = int;' for a type,
+   `constexpr auto N = 3;' for a value.  Template template parameters and
+   packs are not bound.  */
+
+static vec<cp_token, va_gc> *
+cp_decorated_bindings (tree parms, tree args, location_t loc)
+{
+  vec<cp_token, va_gc> *v = NULL;
+  int adepth = TMPL_ARGS_DEPTH (args);
+  for (tree p = parms; p; p = TREE_CHAIN (p))
+    {
+      int level = TMPL_PARMS_DEPTH (p);
+      if (level > adepth)
+	continue;
+      tree vec = TREE_VALUE (p);
+      tree largs = TMPL_ARGS_LEVEL (args, level);
+      for (int i = 0; i < TREE_VEC_LENGTH (vec) && i < TREE_VEC_LENGTH (largs);
+	   i++)
+	{
+	  tree parm = TREE_VALUE (TREE_VEC_ELT (vec, i));
+	  tree name = DECL_NAME (parm);
+	  tree arg = TREE_VEC_ELT (largs, i);
+	  if (!name || !arg || arg == error_mark_node || ARGUMENT_PACK_P (arg)
+	      || TREE_CODE (arg) == TEMPLATE_DECL)
+	    continue;
+	  if (TYPE_P (arg))
+	    {
+	      vec_safe_push (v, cp_decorated_token (CPP_KEYWORD, RID_USING,
+						    NULL_TREE, loc));
+	      vec_safe_push (v, cp_decorated_token (CPP_NAME, RID_MAX, name,
+						    loc));
+	      vec_safe_push (v, cp_decorated_token (CPP_EQ, RID_MAX, NULL_TREE,
+						    loc));
+	      vec_safe_push (v, cp_decorated_token (CPP_PREPARSED_EXPR, RID_MAX,
+						    get_reflection (loc, arg),
+						    loc));
+	    }
+	  else
+	    {
+	      vec_safe_push (v, cp_decorated_token (CPP_KEYWORD, RID_CONSTEXPR,
+						    NULL_TREE, loc));
+	      vec_safe_push (v, cp_decorated_token (CPP_KEYWORD, RID_AUTO,
+						    NULL_TREE, loc));
+	      vec_safe_push (v, cp_decorated_token (CPP_NAME, RID_MAX, name,
+						    loc));
+	      vec_safe_push (v, cp_decorated_token (CPP_EQ, RID_MAX, NULL_TREE,
+						    loc));
+	      vec_safe_push (v, cp_decorated_token (CPP_PREPARSED_EXPR, RID_MAX,
+						    arg, loc));
+	    }
+	  vec_safe_push (v, cp_decorated_token (CPP_SEMICOLON, RID_MAX,
+						NULL_TREE, loc));
+	}
+    }
+  return v;
+}
+
+/* Parse the token sequence SEQ, preceded by the tokens PREFIX, as
+   declarations in a new reserved namespace inside NS, with a parser of
+   its own.  Returns the reserved namespace.  */
+
+static tree
+cp_decorated_parse_ns (tree ns, vec<cp_token, va_gc> *prefix, tree seq,
+		       location_t loc)
+{
+  vec<cp_token, va_gc> *v = vec_safe_copy (prefix);
+  vec<cp_token, va_gc> *b = TOKEN_SEQ_TOKENS (seq);
+  for (unsigned i = 0; i < vec_safe_length (b); ++i)
+    vec_safe_push (v, (*b)[i]);
+  tree all = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, v));
+  cp_token_cache *cache = cp_materialize_injection (all, loc, false);
+
+  location_t saved_loc = input_location;
+  ++function_depth;
+  push_nested_namespace (ns);
+  tree scope = cp_metaclass_push_reserved_namespace ();
+  if (cache)
+    {
+      cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
+      cp_lexer_note_injection (lexer);
+      cp_parser *p = cp_parser_new (lexer);
+      injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+      f->parser = p;
+      f->prev = injection_parser_frames;
+      injection_parser_frames = f;
+      cp_lexer_set_source_position_from_token (lexer->next_token);
+      cp_parser_declaration_seq_opt (p);
+      cp_parser_require_end_of_injection (p);
+      pop_unparsed_function_queues (p);
+      cp_lexer_forget_injection (lexer);
+      p->lexer = NULL;
+      cp_lexer_destroy (lexer);
+      injection_parser_frames = f->prev;
+    }
+  pop_namespace ();
+  pop_namespace ();
+  pop_nested_namespace (ns);
+  --function_depth;
+  input_location = saved_loc;
+  return scope;
+}
+
+/* The transformed entity of the specialization SPEC of a decorated
+   function or variable template: the decorators run on SPEC (the
+   instantiated prototype) with the template parameters bound to its
+   arguments; each result is parsed in a new reserved namespace inside the
+   template's namespace, and what the last one declares with SPEC's name
+   (an overload set, a function template or a variable) is the
+   transformed entity.  Computed once per specialization.  Returns
+   error_mark_node if the transformation failed, NULL_TREE while SPEC is
+   being transformed (a use of SPEC from its own transformation uses it as
+   written).  */
+
+tree
+cp_decorated_transform (tree spec)
+{
+  tree info = cp_decorated_info (spec);
+  if (!info)
+    return NULL_TREE;
+  if (!decorated_specializations)
+    decorated_specializations = hash_map<tree, tree>::create_ggc (16);
+  if (tree *p = decorated_specializations->get (spec))
+    return *p;
+  decorated_specializations->put (spec, NULL_TREE);
+
+  tree tmpl = most_general_template (DECL_TI_TEMPLATE (spec));
+  tree args = DECL_TI_ARGS (spec);
+  tree exprs = TREE_VEC_ELT (info, 0);
+  location_t loc = tree_to_uhwi (TREE_VEC_ELT (info, 2));
+  tree ns = CP_DECL_CONTEXT (tmpl);
+  tree name = DECL_NAME (spec);
+  cp_metaclass_note_decl (spec, TREE_VEC_ELT (info, 1));
+  vec<cp_token, va_gc> *prefix
+    = cp_decorated_bindings (DECL_TEMPLATE_PARMS (tmpl), args, loc);
+
+  tree result = error_mark_node;
+  tree proto = spec;
+  {
+    processing_template_decl_sentinel ptds;
+    push_deferring_access_checks (dk_no_deferred);
+    ++function_depth;
+    /* The decorators with the arguments substituted; the void ones run
+       last, on the final entity.  */
+    tree subst = make_tree_vec (TREE_VEC_LENGTH (exprs));
+    for (int i = 0; i < TREE_VEC_LENGTH (exprs); ++i)
+      TREE_VEC_ELT (subst, i) = tsubst_expr (TREE_VEC_ELT (exprs, i), args,
+					     tf_warning_or_error, NULL_TREE);
+    tree voids;
+    exprs = cp_metaclass_split_void (subst, &voids, loc);
+    if (TREE_VEC_LENGTH (exprs) == 0)
+      result = spec;
+    for (int i = 0; i < TREE_VEC_LENGTH (exprs); ++i)
+      {
+	tree fn = TREE_VEC_ELT (exprs, i);
+	tree seq = (error_operand_p (fn) ? NULL_TREE
+		    : cp_metaclass_apply (fn, proto, loc));
+	if (!seq)
+	  break;
+	int errs = errorcount;
+	tree scope = cp_decorated_parse_ns (ns, prefix, seq, loc);
+	tree e = lookup_qualified_name (scope, name, LOOK_want::NORMAL,
+					/*complain=*/false);
+	if (errorcount != errs || !e || e == error_mark_node)
+	  {
+	    if (errorcount == errs)
+	      error_at (loc, "the result of the decorator does not declare %qE",
+			name);
+	    break;
+	  }
+	if (i + 1 == TREE_VEC_LENGTH (exprs))
+	  {
+	    result = e;
+	    break;
+	  }
+	proto = OVL_P (e) ? OVL_FIRST (e) : e;
+	cp_metaclass_note_decl (proto, seq);
+      }
+    if (voids && result != error_mark_node)
+      {
+	decorated_specializations->put (spec, result);
+	cp_metaclass_run_void (voids, OVL_P (result) ? OVL_FIRST (result)
+			       : result, NULL_TREE, loc);
+      }
+    --function_depth;
+    pop_deferring_access_checks ();
+  }
+  decorated_specializations->put (spec, result);
+  return result;
+}
+
+/* SPEC, a specialization of a decorated function template, is named as a
+   function value (address-of, explicit instantiation): the function of
+   the same type in its transformed entity.  */
+
+tree
+cp_decorated_function_value (tree spec, tsubst_flags_t complain)
+{
+  tree t = cp_decorated_transform (spec);
+  if (!t || t == spec)
+    return spec;
+  if (t != error_mark_node && OVL_P (t))
+    for (tree f : lkp_range (t))
+      if (TREE_CODE (f) == FUNCTION_DECL
+	  && same_type_p (TREE_TYPE (f), TREE_TYPE (spec)))
+	return f;
+  if (complain & tf_error)
+    error ("the transformed form of %qD has no function of type %qT",
+	   spec, TREE_TYPE (spec));
+  return error_mark_node;
+}
+
 /* Parse @E ... declaration.  WHERE is 0 at namespace scope, 1 at class
    scope, 2 at block scope.  */
 
@@ -37515,7 +38084,8 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
 
   if (cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE)
       || processing_template_decl
-      || (where == 2 && !cp_parser_next_is_class_key (parser)))
+      || (where == 2 && !cp_parser_next_is_class_key (parser)
+	  && cp_lexer_next_token_is_keyword (parser->lexer, RID_USING)))
     {
       if (cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE))
 	{
@@ -37542,9 +38112,54 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
       return;
     }
 
+  tree voids = NULL_TREE;
+  exprs = cp_metaclass_split_void (exprs, &voids, loc);
+  vec_safe_push (decorator_roots, exprs);
+  if (voids)
+    vec_safe_push (decorator_roots, voids);
+  if (TREE_VEC_LENGTH (exprs) == 0)
+    {
+      /* Only void decorators: no prototype, the declaration is the real
+	 entity.  */
+      tree mark = cp_decorated_mark (where);
+      if (where == 0)
+	cp_parser_declaration (parser, NULL_TREE);
+      else if (where == 1)
+	cp_parser_member_declaration (parser);
+      else
+	cp_parser_declaration_statement (parser);
+      tree entity = cp_decorated_new_entity (where, mark);
+      if (entity)
+	cp_metaclass_run_void (voids, entity, NULL_TREE, loc);
+      else
+	error_at (loc, "a decorator must be followed by a declaration");
+      decorator_roots->truncate (roots);
+      return;
+    }
+
   cp_token *first = parser->lexer->next_token;
   tree proto = NULL_TREE, head = NULL_TREE;
-  if (where == 2)
+  if (where == 2 && !cp_parser_next_is_class_key (parser))
+    {
+      /* A variable at block scope: parsed in a block whose statements are
+	 dropped, so its initialization never runs and its name is not
+	 visible afterwards.  */
+      tree stmts = do_pushlevel (sk_block);
+      cp_parser_declaration_statement (parser);
+      tree block = make_node (BLOCK);
+      BLOCK_VARS (block) = current_binding_level->names;
+      proto = cp_metaclass_find_prototype (block, NULL_TREE, loc);
+      do_poplevel (stmts);
+      if (proto && !VAR_P (proto))
+	{
+	  error_at (loc, "decorators on this declaration at block scope are "
+		    "not implemented yet");
+	  proto = NULL_TREE;
+	}
+      if (proto)
+	cp_metaclass_neuter_variable (proto);
+    }
+  else if (where == 2)
     {
       /* A local class: a hidden class made by the class-head.  */
       metaclass_pending = exprs;
@@ -37585,14 +38200,23 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
   vec_safe_push (decorator_roots, written);
   cp_metaclass_note_decl (proto, written);
 
-  tree seq = (where == 2
+  tree seq = (where == 2 && head
 	      ? cp_metaclass_run (parser, proto, exprs, head, NULL_TREE, loc)
+	      : where == 2
+	      ? cp_metaclass_chain_block (parser, proto, exprs, loc)
 	      : cp_metaclass_chain (parser, where == 1, proto, exprs, loc));
   /* After an error the declaration stays as written.  */
   if (!seq)
     seq = written;
   vec_safe_push (decorator_roots, seq);
+  tree mark = cp_decorated_mark (where);
   cp_parser_metaclass_final (parser, where, seq, loc);
+  if (voids)
+    {
+      tree entity = cp_decorated_new_entity (where, mark);
+      if (entity)
+	cp_metaclass_run_void (voids, entity, NULL_TREE, loc);
+    }
   decorator_roots->truncate (roots);
 }
 
@@ -44608,6 +45232,11 @@ cp_parser_single_declaration (cp_parser* parser,
   cp_decl_specifier_seq decl_specifiers;
   bool function_definition_p = false;
   cp_token *decl_spec_token_start;
+  /* X2: decorators of a function or variable template; void decorators
+     of a class template.  */
+  tree tmpl_decorators = NULL_TREE, tmpl_class_voids = NULL_TREE;
+  cp_token *tmpl_first = NULL;
+  location_t tmpl_loc = UNKNOWN_LOCATION;
 
   /* This function is only used when processing a template
      declaration.  */
@@ -44624,10 +45253,27 @@ cp_parser_single_declaration (cp_parser* parser,
       location_t loc = cp_lexer_peek_token (parser->lexer)->location;
       tree exprs = cp_parser_decorators (parser);
       if (cp_parser_next_is_class_key (parser))
-	metaclass_pending = exprs;
+	{
+	  tree voids;
+	  exprs = cp_metaclass_split_void (exprs, &voids, loc);
+	  if (TREE_VEC_LENGTH (exprs))
+	    metaclass_pending = exprs;
+	  if (voids)
+	    {
+	      tmpl_class_voids = voids;
+	      tmpl_loc = loc;
+	      vec_safe_push (decorator_roots, voids);
+	    }
+	}
       else
-	error_at (loc, "decorators on templates other than class templates "
-		  "are not implemented yet");
+	{
+	  /* A function or variable template: registered when its
+	     declaration has been parsed (cp_decorated_register).  */
+	  tmpl_decorators = exprs;
+	  tmpl_first = parser->lexer->next_token;
+	  tmpl_loc = loc;
+	  vec_safe_push (decorator_roots, exprs);
+	}
     }
 
   /* Try the `decl-specifier-seq [opt] init-declarator [opt]'
@@ -44639,6 +45285,19 @@ cp_parser_single_declaration (cp_parser* parser,
 				&decl_specifiers,
 				&declares_class_or_enum);
   metaclass_pending = NULL_TREE;
+  if (tmpl_class_voids)
+    {
+      tree type = decl_specifiers.type;
+      if (type && CLASS_TYPE_P (type))
+	{
+	  if (!decorated_class_voids)
+	    decorated_class_voids = hash_map<tree, tree>::create_ggc (16);
+	  decorated_class_voids->put (TYPE_MAIN_VARIANT (type),
+				      build_tree_list (tmpl_class_voids,
+						       size_int (tmpl_loc)));
+	}
+      decorator_roots->pop ();
+    }
 
   cp_omp_declare_simd_data odsd;
   if (decl_specifiers.attributes && (flag_openmp || flag_openmp_simd))
@@ -44781,6 +45440,16 @@ cp_parser_single_declaration (cp_parser* parser,
   parser->object_scope = NULL_TREE;
 
   cp_finalize_omp_declare_simd (parser, &odsd);
+
+  if (tmpl_decorators)
+    {
+      cp_decorated_register (decl, tmpl_decorators,
+			     cp_metaclass_written (tmpl_first,
+						   parser->lexer->next_token,
+						   tmpl_loc),
+			     tmpl_loc);
+      decorator_roots->pop ();
+    }
 
   return decl;
 }

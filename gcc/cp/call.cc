@@ -5355,6 +5355,45 @@ build_new_function_call (tree fn, vec<tree, va_gc> **args,
   cand = perform_overload_resolution (fn, *args, &candidates, &any_viable_p,
 				      complain);
 
+  /* X2: the selected specialization of a decorated function template is
+     used in its transformed form; a candidate whose transformed form does
+     not accept the arguments is discarded and the resolution is redone
+     among the others.  */
+  auto_vec<tree> decorated_discarded;
+  while (cand && flag_metaclass && !(complain & tf_any_viable)
+	 && cp_decorated_spec_p (cand->fn))
+    {
+      tree t = cp_decorated_transform (cand->fn);
+      if (!t || t == cand->fn)
+	break;
+      if (TREE_CODE (t) == TEMPLATE_DECL && DECL_FUNCTION_TEMPLATE_P (t))
+	t = ovl_make (t);
+      if (t != error_mark_node && OVL_P (t))
+	{
+	  releasing_vec trial (make_tree_vector_copy (*args));
+	  if (build_new_function_call (t, &trial, tf_none) != error_mark_node)
+	    return build_new_function_call (t, args, complain);
+	}
+      decorated_discarded.safe_push (cand->fn);
+      cand->viable = 0;
+      candidates = splice_viable (candidates, false, &any_viable_p);
+      cand = any_viable_p ? tourney (candidates, complain) : NULL;
+    }
+  if (!cand && !decorated_discarded.is_empty ())
+    {
+      if (complain & tf_error)
+	{
+	  auto_diagnostic_group d;
+	  error ("no matching function for call to %qE: the remaining "
+		 "candidates were discarded after their decorators "
+		 "transformed them", fn);
+	  for (tree dc : decorated_discarded)
+	    inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: its "
+		    "transformed form does not accept the arguments", dc);
+	}
+      return error_mark_node;
+    }
+
   if (!cand)
     {
       if (complain & tf_error)

@@ -48,14 +48,17 @@ template <>
 template <class T>
 @one_int struct Primary<T*> { };                // { dg-error "unqualified identifier" }
 
-// Not in round 1.
-@same int variable = 1;                         // { dg-error "decorators on variables are not implemented yet" }
+// Supported since round 2: variables, function and variable templates
+// with the decorator after the template-head (exit-variable.C,
+// exit-fn-template.C, exit-var-template.C).
+@same int variable = 1;
+// Not implemented.
 @same enum En { a };                            // { dg-error "decorators on enumerations are not implemented yet" }
 @same namespace NS { }                          // { dg-error "decorators on namespaces are not implemented yet" }
 template <class T>
-@same void fn_template(T);                      // { dg-error "decorators on templates other than class templates" }
+@same void fn_template(T);
 template <class T>
-@same constexpr T var_template = T();           // { dg-error "decorators on templates other than class templates" }
+@same constexpr T var_template = T();
 @same template <class T> concept C = true;      // { dg-error "decorators that transform a template" }
 @same static_assert(true);                      // { dg-error "must be followed by a declaration" }
 
@@ -70,9 +73,9 @@ T in_template(T t) {
   return t;
 }
 
-// At block scope only classes.
+// At block scope classes and variables, not aliases.
 void block() {
-  @same int x = 1;                              // { dg-error "at block scope are not implemented yet" }
+  @same int x = 1;
   @same using I = int;                          // { dg-error "at block scope are not implemented yet" }
 }
 

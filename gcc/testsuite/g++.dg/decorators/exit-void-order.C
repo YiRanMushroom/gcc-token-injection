@@ -1,0 +1,73 @@
+// X2 decorators round 2 exit — void and replacing decorators together: replacing ones run first (bottom-up), void ones after them on the final real entity; a void decorator written below a replacing one is warned about; a void decorator on a class template runs once per specialization; on a function it registers the function in a table
+// { dg-do run }
+// { dg-options "-std=c++26 -fmetaclass" }
+
+#include <meta>
+#include <string>
+#include <cstdio>
+#include <cstring>
+
+using seq = std::meta::token_sequence;
+
+// Replacing: data members become private `name_` with getters.
+consteval seq value(std::meta::info proto) {
+  auto name = std::meta::id(identifier_of(proto));
+  seq body = ^^{ };
+  for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked())) {
+    auto id = std::meta::id(identifier_of(m));
+    auto member = std::meta::id(identifier_of(m), "_");
+    body += ^^{ private: \(type_of(m)) \(member) = 0; public: constexpr \(type_of(m)) \(id)() const { return \(member); } };
+  }
+  return ^^{ struct \(name) { \(body) }; };
+}
+
+// Void: records the data member names of the class it is given.
+template <class T> constexpr const char* members = "";
+consteval void describe(std::meta::info cls) {
+  std::string names;
+  for (auto m : nonstatic_data_members_of(cls, std::meta::access_context::unchecked()))
+    names += std::string(names.empty() ? "" : " ") + std::string(identifier_of(m));
+  std::meta::queue_injection(^^{
+    template <> constexpr const char* members<\(cls)> = \(std::meta::str_lit(names));
+  });
+}
+
+@describe @value struct P { int x; int y; };          // describe sees value's output
+@value @describe struct Q { int a; };                 // { dg-warning "returns 'void': it runs after the decorators that replace the declaration" }
+
+// A class template: once per specialization, after it is complete.
+template <class T>
+@describe struct Box { T v; T w; };
+
+// A function: a registration entry at global scope.
+struct fn_entry {
+  const char* name;
+  int (*fn)();
+  fn_entry* next;
+  static inline fn_entry* head = nullptr;
+  fn_entry(const char* n, int (*f)()) : name(n), fn(f), next(head) { head = this; }
+};
+consteval void reg(std::meta::info f) {
+  std::meta::queue_injection(^^{
+    inline fn_entry \(std::meta::id("entry_", identifier_of(f))){
+      \(std::meta::str_lit(identifier_of(f))), &\(f)};
+  });
+}
+@reg int hello() { return 1; }
+namespace tools { @reg int world() { return 2; } }
+
+int main() {
+  std::printf("P: %s; Q: %s\n", members<P>, members<Q>);
+  if (std::strcmp(members<P>, "x_ y_") or std::strcmp(members<Q>, "a_")) __builtin_abort();
+  Box<int> bi{1, 2};
+  Box<double> bd{1.5, 2.5};
+  if (std::strcmp(members<Box<int>>, "v w") or std::strcmp(members<Box<double>>, "v w")) __builtin_abort();
+  if (std::strcmp(members<Box<char>>, "")) __builtin_abort();   // Box<char> is never instantiated
+  int sum = 0;
+  for (fn_entry* e = fn_entry::head; e; e = e->next) {
+    std::printf("%s -> %d\n", e->name, e->fn());
+    sum += e->fn();
+  }
+  if (sum != 3 or bi.v + bd.w != 3.5) __builtin_abort();
+}
+// { dg-output "P: x_ y_; Q: a_" }

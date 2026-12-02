@@ -3552,3 +3552,155 @@ class whose decorator copies the body).
 - Test: `decorators/nested-copy.C` (t06 ported to `@`; two outer stages
   with all class queries; function body and default argument of a class
   parsed from a copy; a queued injection).
+
+## X2 round 2: variables, function and variable templates, void decorators
+
+Branch `decorators-2` (after "X2 round 1 b"), user decisions of
+2026-12-02. Tests: `decorators/exit-variable.C`, `exit-fn-template.C`,
+`exit-fn-template-signature.C`, `exit-fn-template-fallback.C`,
+`exit-var-template.C`, `exit-formattable.C`, `exit-void-order.C`,
+`neg-templates.C`.
+
+### 1. Variables
+
+- `@m int x = init;` at namespace scope, at class scope (static data
+  members; a non-static data member works too, as a member of the reserved
+  nested class) and at block scope.
+- The prototype is parsed in place as before (reserved namespace, reserved
+  nested class); at block scope inside a block whose statements are
+  dropped (`do_pushlevel` / `do_poplevel`, result discarded), so the name is
+  not visible afterwards and no code runs.
+- **No storage, initializer not evaluated** (`cp_metaclass_neuter_variable`):
+  the prototype variable is made an external declaration (`DECL_EXTERNAL`,
+  not `TREE_STATIC`) and its varpool node is removed; the dynamic
+  initializations of external variables are dropped at the end of the
+  translation unit (`prune_vars_needing_no_initialization`). A constant
+  initializer is still checked and folded by the parser (it is part of
+  parsing the declaration); it is never run. Using the prototype in a way
+  that odr-uses it gives an undefined reference.
+- Reflection: `type_of`, `identifier_of`, `is_static_member`,
+  `declaration_tokens_of` (the whole declaration with its initializer).
+  `default_initializer_of` stays what X1 defines (non-static data members
+  only).
+- Chains: at namespace and class scope as for every kind; at block scope
+  each intermediate result is parsed in another dropped block and the
+  variable of the same name is the next prototype.
+
+### 2. Function templates and variable templates (decorator after the template-head)
+
+`template <class T> @m T f(T);`, `template <class T> @m constexpr T v = ...;`
+(namespace scope). `@m template <...>` stays "decorators that transform a
+template are not implemented yet". Member function templates and static
+data member templates: "decorators on this kind of template are not
+implemented yet".
+
+- **Registration**: `cp_parser_single_declaration` takes the decorators
+  after the template-head; when the declaration has been parsed it records
+  the template (`decorated_templates`: decorators, the declaration as
+  written after them, location). The template itself is declared as
+  written.
+- **Rule (user)**: overload resolution and deduction use the template as
+  written. `build_new_function_call` (`call.cc`): when the selected
+  candidate is a specialization of a decorated function template,
+  `cp_decorated_transform` gives its transformed entity; the call is tried
+  against it (`build_new_function_call` on that overload set with
+  `tf_none`); if it works the call is built against the transformed entity,
+  otherwise the candidate is marked not viable and `tourney` runs again
+  among the remaining candidates, and so on.
+- **The transformation** (`cp_decorated_transform`): the prototype is the
+  specialization as GCC makes it for the selected candidate (its
+  declaration is instantiated; its body is not needed: X1 gives the
+  pattern's tokens). The decorators are substituted with the
+  specialization's arguments and run on it; each result is parsed with a
+  parser of its own in a new reserved namespace inside the template's
+  namespace, preceded by tokens that bind the template parameter names to
+  the arguments (`using T = int;`, `constexpr auto N = 3;`;
+  `cp_decorated_bindings`), so the template's own tokens re-parse as the
+  specialization. What the last result declares with the template's name
+  (an overload set, a function template, a variable) is the transformed
+  entity; earlier results give the next prototype the same way.
+  `declaration_tokens_of(specialization)` is the template's declaration as
+  written after the decorators (without the template-head).
+- **Naming**: P2996 gives a specialization no identifier (it has template
+  arguments), so decorators for templates use
+  `identifier_of(template_of(f))` (the tests have a `name_of` helper).
+- **(a) Caching**: one transformation per specialization and translation
+  unit (`decorated_specializations`), reused by every later call, address
+  and explicit instantiation; a failed transformation is cached as an
+  error. A call that cannot use the transformed entity re-resolves without
+  that candidate, for that call only. While a specialization is being
+  transformed, a use of it (recursion through a qualified name) uses it as
+  written.
+- **(b) "Cannot be used"**: the call is ill-formed against the transformed
+  entity: no viable function in it for the argument list (or no function
+  at all, e.g. a variable or a type), or deduction / conversion fails
+  there. Ambiguities and access errors count the same (the trial runs with
+  `tf_none`). Nothing checks that the transformed entity preserves the
+  outcome of overload resolution.
+- **(c) Diagnostics** when every remaining candidate was discarded:
+  "no matching function for call to 'f': the remaining candidates were
+  discarded after their decorators transformed them", with a note per
+  discarded specialization ("candidate 'T f(T) [with T = int]' discarded:
+  its transformed form does not accept the arguments"). An error inside a
+  transformation is reported where the decorator is written, also when the
+  call that caused it is in an unevaluated or SFINAE context (it is not a
+  substitution failure).
+- **(d) Address-of and explicit instantiation**:
+  `resolve_address_of_overloaded_function` (`class.cc`) and
+  `do_decl_instantiation` (`pt.cc`) replace the specialization by the
+  function of the **same type** in its transformed entity, and give "the
+  transformed form of 'f<int>' has no function of type 'int(int)'"
+  otherwise. Address-of resolution itself (which specialization matches the
+  target type) uses the template as written. An explicit instantiation
+  marks the transformed function used; it has internal linkage, so it is
+  not an instantiation other translation units can use.
+- **Variable templates**: `finish_template_variable` (`pt.cc`) returns the
+  transformed variable for a decorated template's specialization; error
+  "the transformed form of 'v<int>' is not a variable" otherwise.
+- The transformed entities live in reserved namespaces with internal
+  linkage: every translation unit makes its own.
+
+### 3. Void decorators
+
+- A decorator whose call `E(^^entity)` returns `void` (decided from the
+  type of the call, built as in a template so nothing runs:
+  `cp_metaclass_void_decorator_p`) replaces nothing. It runs on the real
+  entity and acts through `queue_injection`.
+- **Evaluation**: once, as an immediate invocation evaluated with
+  `cxx_decorator_evaluation` set, which makes `cxx_eval_outermost_constant_expr`
+  treat it like a consteval block (so `queue_injection` is allowed). The
+  queue is then drained: `queue_injection(ts)` goes to the **global
+  namespace** (user decision), `queue_injection(ns, ts)` to `ns`
+  (`cp_inject_into_namespace`, from wherever the declaration is).
+  `immediate_injection` is not supported in a void decorator.
+  A void decorator must be `consteval` (a constexpr function's call is not
+  evaluated as an immediate invocation).
+- **When**: classes after the class is complete (at the end of the
+  class-specifier; for a nested class its member function bodies are still
+  waiting for the outermost class); functions, variables, aliases right
+  after the declaration; class templates (`template <class T> @d struct
+  Box`) after each instantiation is complete, once per specialization
+  (`cp_decorated_class_instantiated`, at the end of
+  `instantiate_class_template`); function and variable templates when a
+  specialization is first used (selected by a call, named, its address
+  taken), once per specialization, on the transformed entity or on the
+  specialization itself.
+- **Stacking**: the replacing decorators run first (bottom-up), then the
+  void ones on the final real entity, bottom-up among themselves. A void
+  decorator written below a replacing one gets a warning (always on):
+  "decorator 'd' returns 'void': it runs after the decorators that replace
+  the declaration and should be written above them".
+- With only void decorators the declaration is parsed where it is, as
+  written (no prototype, no re-parse); the entity is what the declaration
+  added to its scope (`cp_decorated_mark` / `cp_decorated_new_entity`: the
+  scope's declaration chain before and after). A redeclaration that adds
+  nothing to the scope is not found ("a decorator must be followed by a
+  declaration").
+- `std::formatter` / `std::hash` specializations are written in the
+  injected tokens at global scope with qualified names
+  (`template <> struct std::formatter<\(cls)> ...`), which is valid there
+  (`exit-formattable.C`).
+
+### Known limits
+
+KNOWN_ISSUES 208-212.

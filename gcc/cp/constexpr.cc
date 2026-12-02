@@ -2976,6 +2976,10 @@ cxx_eval_report_tokens (const constexpr_ctx *ctx, tree t,
 
 static GTY(()) tree pending_injections;
 
+/* Nonzero while a void decorator is evaluated (X2): its evaluation may
+   queue injections.  */
+int cxx_decorator_evaluation;
+
 /* Return the token sequences queued by the consteval block evaluated
    last and forget them.  */
 
@@ -11956,6 +11960,11 @@ cxx_eval_outermost_constant_expr (tree t, bool allow_non_constant,
 	      && LAMBDA_FUNCTION_P (fndecl)
 	      && (lam = CLASSTYPE_LAMBDA_EXPR (CP_DECL_CONTEXT (fndecl)))
 	      && LAMBDA_EXPR_CONSTEVAL_BLOCK_P (lam))
+	    global_ctx.consteval_block = fndecl;
+	  /* X2: a void decorator may queue injections, like a consteval
+	     block.  */
+	  else if (manifestly_const_eval == mce_true
+		   && cxx_decorator_evaluation)
 	    global_ctx.consteval_block = fndecl;
 	}
     }
