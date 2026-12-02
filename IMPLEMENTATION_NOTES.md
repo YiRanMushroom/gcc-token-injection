@@ -5932,3 +5932,25 @@ initializers).
 ### Known limits
 
 KNOWN_ISSUES 308-311.
+
+### annotate-extras with decorator-grammar (integration-6)
+
+Commit "Merge fix: annotate-extras with decorator-grammar":
+
+- `cxx_at_runtime_namespace` is set for every decorator evaluation, not
+  only void decorators: `cp_metaclass_apply_ops` (decorators that return
+  a token_sequence or decorator_result, then and on_instantiation
+  metafunctions) and `cp_decorator_macro_apply` (decorator macros, which
+  are now decorator evaluations too: annotate and at_runtime work there,
+  queue_injection is an error). The namespace is
+  `cp_decorated_runtime_namespace`: the namespace enclosing the entity,
+  outside the reserved namespaces of prototypes
+  (`__details_metafunction_generated::__N`).
+- Annotations survive replacement with deannotate: before each decorator
+  of the chain the carried annotations are put on its prototype, and
+  afterwards the carried set is what the prototype has; annotations a
+  decorator removed are kept in `decorator_removed` and removed from the
+  final entity (`cp_deannotate_entity`) unless a later redefine replaced
+  the tokens (KNOWN_ISSUES 312).
+- Tests: `decorators/merge6-at-runtime-results.C` (output `9 0 4`),
+  `merge6-deannotate-replace.C`.

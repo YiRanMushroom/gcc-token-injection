@@ -1909,3 +1909,13 @@ interface only; the structured interface carries bound elements both ways.
      variables are made where the translation unit is parsed.
 311. **at_runtime (seq, false) compares with every sequence queued in the
      translation unit**, linearly.
+
+## Merge of annotate-extras and decorator-grammar (integration-6)
+
+312. **A deannotated annotation of a prototype stays removed** from the
+     final entity also when a `keep` or `add_members` parses the
+     declaration as written (`decorator_removed`, parser.cc), but a
+     `redefine` after the removal makes its tokens decide: a result that
+     re-emits `declaration_tokens_of(p)` brings a written annotation back.
+     A removal is matched by value (type and value), not by the
+     annotation's position.

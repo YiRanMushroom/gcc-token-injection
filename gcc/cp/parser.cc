@@ -39795,6 +39795,22 @@ cp_decorator_result_ops (tree v, vec<decorator_op> *ops, location_t loc)
   return true;
 }
 
+/* The namespace where std::meta::at_runtime statements of a decorator of
+   ENTITY are parsed: the namespace enclosing it (for a member, the
+   outermost class), outside the reserved namespaces of prototypes
+   (cp_metaclass_push_reserved_namespace).  */
+
+static tree
+cp_decorated_runtime_namespace (tree entity)
+{
+  tree ns = decl_namespace_context (entity);
+  for (tree n = ns; n && n != global_namespace; n = CP_DECL_CONTEXT (n))
+    if (DECL_NAME (n)
+	&& id_equal (DECL_NAME (n), "__details_metafunction_generated"))
+      ns = CP_DECL_CONTEXT (n);
+  return ns;
+}
+
 /* Call FN, a metafunction decorator or a metafunction run by then, on
    PROTO (an entity).  Its result into OPS: a std::meta::token_sequence is
    one redefine (now); a std::meta::decorator_result its operations; with
@@ -39829,6 +39845,8 @@ cp_metaclass_apply_ops (tree fn, tree proto, location_t loc,
     cp_evaluated ev;
     iloc_sentinel ils (loc);
     temp_override<int> ovd (cxx_decorator_evaluation, 1);
+    temp_override<tree> ovn (cxx_at_runtime_namespace,
+			     cp_decorated_runtime_namespace (proto));
     STRIP_ANY_LOCATION_WRAPPER (fn);
     if (TREE_CODE (proto) == TYPE_DECL)
       proto = TREE_TYPE (proto);
@@ -40830,6 +40848,13 @@ static GTY(()) tree decorator_thens;
    attributes), moved to the final entity.  */
 static GTY(()) tree decorator_annotations;
 
+/* The annotations (attributes) that a decorator of the declaration being
+   parsed removed with std::meta::deannotate from its prototype, as a
+   TREE_LIST: removed from the final entity too, although a keep or an
+   add_members re-parses the declaration as written (a redefine after the
+   removal forgets them: its tokens say what is written).  */
+static GTY(()) tree decorator_removed;
+
 /* The attribute list that holds the annotations of the entity X.  */
 
 static tree *
@@ -40873,6 +40898,59 @@ cp_collect_annotations (tree proto)
 	decorator_annotations = chainon (decorator_annotations,
 					 build_tree_list (NULL_TREE, a));
     }
+}
+
+/* Whether the list of attributes ATTRS has an annotation equal to the
+   annotation attribute A.  */
+
+static bool
+cp_annotation_in_p (tree a, tree attrs)
+{
+  for (tree b = attrs; (b = lookup_annotation (b)); b = TREE_CHAIN (b))
+    if (cp_annotations_equal_p (a, b))
+      return true;
+  return false;
+}
+
+/* A decorator ran on PROTO, whose annotations were BEFORE (a TREE_LIST of
+   annotation attributes): note in DECORATOR_REMOVED those it removed, and
+   forget those it added again.  */
+
+static void
+cp_note_removed_annotations (tree proto, tree before)
+{
+  tree *h = proto ? cp_annotation_holder (proto) : NULL;
+  if (!h)
+    return;
+  for (tree t = before; t; t = TREE_CHAIN (t))
+    if (!cp_annotation_in_p (TREE_VALUE (t), *h))
+      {
+	bool dup = false;
+	for (tree r = decorator_removed; r && !dup; r = TREE_CHAIN (r))
+	  dup = cp_annotations_equal_p (TREE_VALUE (t), TREE_VALUE (r));
+	if (!dup)
+	  decorator_removed = tree_cons (NULL_TREE, TREE_VALUE (t),
+					 decorator_removed);
+      }
+  tree *p = &decorator_removed;
+  while (*p)
+    if (cp_annotation_in_p (TREE_VALUE (*p), *h))
+      *p = TREE_CHAIN (*p);
+    else
+      p = &TREE_CHAIN (*p);
+}
+
+/* The annotation attributes of PROTO, as a TREE_LIST.  */
+
+static tree
+cp_annotations_list (tree proto)
+{
+  tree *h = proto ? cp_annotation_holder (proto) : NULL;
+  tree l = NULL_TREE;
+  if (h)
+    for (tree a = *h; (a = lookup_annotation (a)); a = TREE_CHAIN (a))
+      l = tree_cons (NULL_TREE, a, l);
+  return l;
 }
 
 /* Move ANNOTS (cp_collect_annotations) to ENTITY, the final entity of a
@@ -40994,7 +41072,6 @@ cp_metaclass_chain (cp_parser *parser, bool member_p, tree proto,
     {
       if (!stale)
 	return true;
-      cp_collect_annotations (proto);
       int errs = errorcount;
       proto = cp_parser_metaclass_stage (parser, member_p, tokens, name, loc);
       stale = false;
@@ -41008,14 +41085,28 @@ cp_metaclass_chain (cp_parser *parser, bool member_p, tree proto,
     {
       tree fn = TREE_VEC_ELT (exprs, i);
       auto_vec<decorator_op> ops;
-      if (error_operand_p (fn) || !reparse ()
-	  || !cp_metaclass_apply_ops (fn, proto, loc, &ops))
+      if (error_operand_p (fn) || !reparse ())
 	{
 	  ok = false;
 	  break;
 	}
-      /* What the decorator added with std::meta::annotate.  */
+      /* The decorator sees (and may deannotate) the annotations carried
+	 so far on its prototype; afterwards they are what the prototype
+	 has, with what it added with std::meta::annotate.  */
+      cp_transfer_annotations (decorator_annotations, proto, proto, loc);
+      tree before = cp_annotations_list (proto);
+      if (!cp_metaclass_apply_ops (fn, proto, loc, &ops))
+	{
+	  ok = false;
+	  break;
+	}
+      cp_note_removed_annotations (proto, before);
+      decorator_annotations = NULL_TREE;
       cp_collect_annotations (proto);
+      for (decorator_op &op : ops)
+	if (op.kind == 1)
+	  /* New tokens: what they write stays.  */
+	  decorator_removed = NULL_TREE;
       location_t fl = EXPR_LOCATION (fn) != UNKNOWN_LOCATION
 		      ? EXPR_LOCATION (fn) : loc;
       for (decorator_op &op : ops)
@@ -42569,6 +42660,8 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
   decorator_thens = NULL_TREE;
   tree saved_annots = decorator_annotations;
   decorator_annotations = NULL_TREE;
+  tree saved_removed = decorator_removed;
+  decorator_removed = NULL_TREE;
   tree seq = (where == 2 && head
 	      ? cp_metaclass_run (parser, proto, exprs, head, NULL_TREE, loc)
 	      : where == 2
@@ -42580,6 +42673,9 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
   tree annots = decorator_annotations;
   decorator_annotations = saved_annots;
   vec_safe_push (decorator_roots, annots);
+  tree removed = decorator_removed;
+  decorator_removed = saved_removed;
+  vec_safe_push (decorator_roots, removed);
   /* After an error the declaration stays as written.  */
   if (!seq)
     {
@@ -42589,10 +42685,19 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
   vec_safe_push (decorator_roots, seq);
   tree mark = cp_decorated_mark (where);
   cp_parser_metaclass_final (parser, where, seq, loc);
-  if (voids || thens || annots)
+  if (voids || thens || annots || removed)
     {
       tree entity = cp_decorated_new_entity (where, mark);
       cp_transfer_annotations (annots, proto, entity, loc);
+      /* What a decorator deannotated does not come back from the written
+	 tokens (keep, add_members).  */
+      tree de = entity;
+      if (de && TREE_CODE (de) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (de))
+	de = TREE_TYPE (de);
+      if (de && TREE_CODE (de) != TEMPLATE_DECL)
+	for (tree r = removed; r; r = TREE_CHAIN (r))
+	  cp_deannotate_entity (loc, de,
+				TREE_VALUE (TREE_VALUE (TREE_VALUE (r))));
       if (entity && thens)
 	cp_metaclass_run_thens (parser, where, thens, entity, loc);
       if (entity && voids)
@@ -42703,6 +42808,11 @@ cp_decorator_macro_apply (tree m, tree proto, location_t loc)
     processing_template_decl_sentinel ptds;
     cp_evaluated ev;
     iloc_sentinel ils (loc);
+    /* A decorator evaluation (annotate, at_runtime: the namespace
+       enclosing the decorated declaration).  */
+    temp_override<int> ovd (cxx_decorator_evaluation, 1);
+    temp_override<tree> ovn (cxx_at_runtime_namespace,
+			     cp_decorated_runtime_namespace (proto));
     if (TREE_CODE (proto) == TYPE_DECL)
       proto = TREE_TYPE (proto);
     releasing_vec a (make_tree_vector_single
@@ -42727,6 +42837,9 @@ cp_decorator_macro_apply (tree m, tree proto, location_t loc)
 	  result = cxx_constant_value (call);
       }
   }
+  if (cxx_take_pending_injections ())
+    error_at (loc, "%<queue_injection%> in a decorator macro; use a "
+	      "decorator that returns %<void%>");
   if (error_operand_p (result))
     return NULL_TREE;
   return token_seq_of_value (result);
