@@ -9731,6 +9731,8 @@ extern void print_token_seq (cxx_pretty_printer *, tree);
 extern tree cxx_take_pending_injections (void);
 extern int cxx_decorator_evaluation;
 extern void cp_decorated_class_instantiated (tree, tree, tree);
+extern void cp_decorated_complete_args (tree);
+extern void cp_decorated_complete_type (tree);
 extern bool next_token_injection_site (int *, location_t *, tree *);
 extern bool cp_immediate_injection (tree, tree, location_t);
 /* M6: injection during template instantiation.  */

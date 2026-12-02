@@ -1584,3 +1584,27 @@ arguments of an expression macro call that waits: resolved, 223).
      when they are finally substituted gives the "operator form is not
      implemented" error.  Not tried.  A subscript with several indices
      whose expression names a pack keeps its index tokens as written.
+
+## Instantiation order for void decorators (2026-12-02)
+
+251. **Injections that do not mention the decorated specialization are
+     ill-formed NDR and not diagnosed**: a decorator of `Box<T>` that
+     injects `std::hash<Pair<T>>` changes `std::hash<Pair<long>>` only in
+     translation units that mention `Box<long>`; no warning.
+252. **Non-type and template template arguments are not walked**: a
+     reflection `^^Box<long>`, an address of a `Box<long>` object, a
+     template template argument do not complete anything. An alias
+     template specialization is not hooked itself; its expansion is.
+253. **More instantiations than before in a translation unit with a
+     decorated class template**: `std::vector<Box<S>*>` with `S` incomplete
+     is now an error (completing `Box<S>`); errors in the completion are
+     hard errors also during deduction. A user-written explicit
+     specialization that the decorator also injects
+     (`template <> struct std::hash<Box<long>>`) is now a redefinition at
+     the user's declaration (its template-id completes `Box<long>` first).
+254. **Non-dependent mentions inside a template definition** complete the
+     specialization at the definition (as any non-dependent use that needs
+     a complete type), not at the template's instantiation.
+255. **Cost**: every `lookup_template_class` / `instantiate_template` in
+     such a translation unit walks its arguments (nested template
+     arguments included) without caching.

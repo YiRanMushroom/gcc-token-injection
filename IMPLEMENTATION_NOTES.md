@@ -3951,6 +3951,8 @@ implemented yet".
   specialization is first used (selected by a call, named, its address
   taken), once per specialization, on the transformed entity or on the
   specialization itself.
+  For class templates, when a specialization is completed is decided by
+  "Instantiation order for void decorators" (below).
 - **Stacking**: the replacing decorators run first (bottom-up), then the
   void ones on the final real entity, bottom-up among themselves. A void
   decorator written below a replacing one gets a warning (always on):
@@ -4480,3 +4482,90 @@ annotation whose value is a `TARGET_EXPR` as it is.
 - `macro-expr-operator-forms.C` re-blessed: the friend `operator()(const
   C&, int)` macro is valid and `c(1)` is 11 (were "must be a member
   function" and "no match for call").
+
+## Instantiation order for void decorators
+
+Branch `void-decorator-order` on `eb3eedac585`, user decision of
+2026-12-02 (a concrete form of the "partial order over the instantiations
+of a program" that P2996R13 §4.4.8 mentions and does not adopt). Tests:
+`decorators/void-order.C`, `void-order-pointer.C`, `void-order-self.C`,
+`void-order-lazy.C`, `void-order-error.C`, `void-order-tu.C` (+
+`void-order-tu2.cc`, `void-order-tu.h`); `exit-void-order.C` changed.
+
+Problem: `std::hash<Box<long>>{}(Box<long>{1})` named `std::hash<Box<long>>`
+first (naming `Box<long>` as a template argument does not instantiate it,
+[temp.inst]/2), the primary was used, then `Box<long>{1}` instantiated
+`Box<long>` and its void decorator injected `template <> struct
+std::hash<Box<long>>`: "specialization after instantiation" in one
+translation unit, a silent ODR violation across two (one that never
+completes `Box<long>` uses the primary).
+
+### The rule
+
+X is a specialization of a class template with a void decorator after the
+template-head (per-instantiation; registered in
+`decorated_class_templates`, the most general template, also when the
+decorator is on a partial specialization). The type is judged after
+substitution and alias expansion.
+
+1. **X named as a type itself** is completed there: the type of a
+   declaration or of a type-id after the declarator, cv-qualifiers and
+   array bounds removed, and the return type of a declared function
+   (`Box<long> x;`, `extern Box<long> e;`, `using B = Box<long>;`,
+   `void f(Box<long>);`, `Box<long> g();`, `static_cast<Box<long>>`).
+   Hook: `grokdeclarator` right after the declarator loop (every
+   declaration and, through `groktypename`, every type-id).
+   `Box<long>* p;`, `void f(Box<long>&);`, `static_cast<Box<long>*>(q)` do
+   **not** complete it.
+2. **Any specialization formed whose template arguments mention X in any
+   form** completes X first: X, cv X, X*, X&, X&&, arrays, pointers to
+   member, function types (return and parameters), nested in the template
+   arguments of class specializations (`pair<Box<long>*, int>`), packs.
+   For class templates, variable templates and function templates,
+   including deduced function template specializations
+   (`take(b)` with `b` a `Box<char>*` forms `take<Box<char>*>`).
+   Hooks: `lookup_template_class` right after `coerce_template_parms` and
+   before the specialization table is searched (so the explicit
+   specialization the decorator injected is the one found), and
+   `instantiate_template` before `retrieve_specialization` (an injected
+   `template <> int tag<Box<long>>()` or `template <> constexpr int
+   seen<Box<long>>` is found). Inner mentions are completed first. This
+   covers substituted arguments too (`std::hash<Box<T>>` in a function
+   template, the default argument `hash<_Value>` of
+   `std::unordered_set<Box<long>>`, which is formed during the set's
+   coercion).
+3. **Self-reference**: X that is being instantiated or defined
+   (`TYPE_BEING_DEFINED`: `std::vector<Node<T>>`,
+   `std::unique_ptr<Node<T>>`, `std::vector<Node<T>*>` members of
+   `Node<T>`) is skipped; its decorators run once at the end of its own
+   instantiation.
+4. **Errors**: completing X is an ordinary implicit instantiation; if it is
+   ill-formed there (`std::hash<Box<S>>` with `S` incomplete), that is a
+   hard error, also during deduction (SFINAE does not apply to it).
+5. **Language rule, not checked (ill-formed, no diagnostic required)**: if
+   instantiating X changes the meaning of entities whose uses do not
+   mention X (a decorator of `Box<T>` that injects
+   `std::hash<Pair<T>>`) and the program depends on that change, it is
+   ill-formed NDR: a translation unit that uses `std::hash<Pair<long>>`
+   without mentioning `Box<long>` sees the primary. GCC's same-TU
+   "specialization of ... after instantiation" error stays as it is.
+
+Only translation units with a decorated class template pay anything
+(`decorated_class_templates` is null otherwise); class templates without
+void decorators keep lazy instantiation (`Z<char>* p;`, `W<Z<char>>` with
+an ill-formed `Z<char>` body still compile).
+
+`cp_decorated_complete_type` (rule 1), `cp_decorated_complete_args` /
+`cp_decorated_complete_mentioned` (rule 2), `cp_decorated_complete_class`
+(the check and `complete_type`), all in parser.cc next to
+`cp_decorated_class_instantiated`.
+
+Observing it in tests: `std::meta::is_complete_type` instantiates in this
+GCC (also for templates without decorators), and an unqualified call with
+an `X*` argument completes X through argument-dependent lookup (ordinary
+GCC behaviour); `void-order-pointer.C` uses `(marked)(...)` against an
+injected `marked(X*)` overload instead.
+
+### Known limits
+
+KNOWN_ISSUES 251-255.

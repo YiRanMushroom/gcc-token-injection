@@ -1,0 +1,25 @@
+// Instantiation order for void decorators: a specialization that is being instantiated (members std::vector<Node<T>>, std::unique_ptr<Node<T>>, std::vector<Node<T>*> of Node<T>) is not completed again, the decorator runs once at the end
+// { dg-do compile }
+// { dg-options "-std=c++26 -fmetaclass" }
+
+#include <meta>
+#include <functional>
+#include <memory>
+#include <vector>
+
+consteval void hashable(std::meta::info cls) {
+  std::meta::queue_injection(^^{
+    template <> struct std::hash<\(cls)> {
+      std::size_t operator()(const \(cls)& n) const { return n.kids.size(); }
+    };
+  });
+}
+template <class T> @hashable struct Node {
+  T v;
+  std::vector<Node<T>> kids;
+  std::unique_ptr<Node<T>> next;
+  std::vector<Node<T>*> refs;
+};
+
+std::size_t f() { return std::hash<Node<int>>{}(Node<int>{1, {}, nullptr, {}}); }
+std::size_t g(const std::vector<Node<long>>& v) { return std::hash<Node<long>>{}(v[0]); }

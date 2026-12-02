@@ -10768,6 +10768,13 @@ lookup_template_class (tree d1, tree arglist, tree in_decl, tree context,
 	/* We were unable to bind the arguments.  */
 	return error_mark_node;
 
+      /* X2: arguments that are specializations of class templates with
+	 void decorators are completed first, so that what their
+	 decorators inject (std::hash<Box<long>>) is visible to this
+	 lookup.  */
+      if (flag_metaclass)
+	cp_decorated_complete_args (arglist);
+
       /* In the scope of a template class, explicit references to the
 	 template class refer to the type of the template, not any
 	 instantiation of it.  For example, in:
@@ -24598,6 +24605,11 @@ instantiate_template (tree tmpl, tree orig_args, tsubst_flags_t complain)
     targ_ptr = (add_outermost_template_args
 		(DECL_TI_ARGS (DECL_TEMPLATE_RESULT (tmpl)),
 		 targ_ptr));
+
+  /* X2: as in lookup_template_class, an injected explicit
+     specialization of a function or variable template is visible.  */
+  if (flag_metaclass)
+    cp_decorated_complete_args (targ_ptr);
 
   hashval_t hash = spec_hasher::hash (gen_tmpl, targ_ptr);
   tree spec = retrieve_specialization (gen_tmpl, targ_ptr, hash);
