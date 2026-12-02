@@ -5972,3 +5972,96 @@ now leaves a TEMPLATE_DECL handle alone when it is a member of a class
 that does not use template parameters; a member template of a dependent
 class is substituted as before. Test:
 `token-injection/entity-token-member-template-nttp.C`.
+
+## Macro call performance
+
+Pure implementation work; no semantics change. Measured release cost
+before: a receiver macro `consteval seq inc(seq r, seq) { return ^^{
+((\(r)) + 1) }; }` called as `(x + k).inc!()` cost ~30 µs per call against
+~6 µs for the hand-written expression, almost all in `cp_macro_evaluate`
+(the constant evaluation of the macro body: `__tokens_literal`, `__interp`,
+the `token_sequence` constructor, each a constexpr call, plus overload
+resolution for the two `__tokens_literal` arguments).
+
+1. **Probes.** `cp_macro_name_bang` looked up every unqualified name
+   followed by `<` (to rule out `a < b > (c)` for variables) before
+   scanning the template argument list; the lookup is now done last, once
+   the `!` and bracket of a call follow. `cp_parser_splice_macro` returns
+   at once for a name not followed by `!`, `<` or `::`. The probes went
+   from ~2.4% to ~0.3% of the instructions of a TU that includes `<meta>`
+   (callgrind; not visible in wall time of the checking build).
+2. **Arguments.** The receiver and arguments are still calls
+   `std::meta::__tokens_literal (r)` (diagnostics print them that way), but
+   after the first one, which `build_std_meta_call` makes, they are copies
+   of its CALL_EXPR with the new argument in a new TARGET_EXPR
+   (`build_token_seq_object`): no lookup or overload resolution.
+3. **`__interp` and `__tokens_literal` in the compiler.**
+   `cxx_eval_call_expression` hands calls of `std::meta::__tokens_literal`
+   and of the specializations of `std::meta::__interp` for a
+   `token_sequence`, `info`, `token`, `operators` or `punctuator` operand to
+   `cxx_eval_token_meta_call` (parser.cc), which does what `<meta>`
+   defines them to do without binding parameters and evaluating the bodies
+   and the constructor. The parse is unchanged (the library calls are still
+   built, so overload resolution, instantiation and their diagnostics are
+   as before); other operand types (values, strings, classes converting to
+   `info` or `token_sequence`) still go through the library. Details that
+   keep it identical:
+   - the operand is evaluated where binding `_Tp&& __v` evaluates it (a
+     prvalue is materialized there, so its errors have the same context),
+     then read with the frame of the `__interp` call pushed on the
+     constexpr call stack;
+   - the result of `\(s)` is the operand's value unshared, of the return
+     type, with CONSTRUCTOR_NO_CLEARING cleared, as any non-constructor
+     call's result;
+   - tokens made for `info`, `operators`, `punctuator` are at
+     `cx_user_call_location`'s answer, the `__interp` call; when that call is
+     itself in `<meta>`, the library is used;
+   - a call whose argument is a constant (a reference to an object of
+     static storage duration) is left to the evaluator, which caches its
+     result and returns the first call's tokens (at the first location) to
+     later calls; so is a call that would exceed `-fconstexpr-depth`;
+   - with `-fchecking`, the first 16 calls of a TU (with an argument
+     without side effects) are evaluated both ways and compared
+     (`cxx_token_meta_call_same_p`).
+   Fewer constexpr operations are counted, so `-fconstexpr-ops-limit` is
+   reached later.
+4. **Template macros.** A raw-token or receiver macro (non-member,
+   non-template, `consteval`, not deprecated, two by-value
+   `token_sequence` parameters, returns `token_sequence`) whose constexpr
+   body is only `return __tokens_literal (literal);` with interpolators
+   that are only `__interp (p)` of its parameters is expanded by
+   `token_seq_expr_substitute` with the receiver's and arguments' sequences
+   for the placeholders, the code `cxx_eval_token_seq_expr` now shares; so
+   the tokens (bound elements, parse cache and the append-to-store case
+   included) are those the evaluation makes. The first call of each macro
+   is evaluated and decides (`template_macro_literals`); with `-fchecking`
+   the first 16 direct expansions of a TU are compared token for token
+   with the evaluation (`gcc_assert`). Expression macros benefit when
+   their implementation is such a macro (`sqe!` with `sq_impl`).
+5. `cp_expansion_location` makes one marked location, not two, for a
+   one-token range.
+
+Timings (checking `-O0` build-b, `-fsyntax-only`, user+sys, median of
+3, seconds; `micro-hand` is the cost of `<meta>` alone):
+
+| workload | before | after |
+|---|---:|---:|
+| micro c8 (`(x+k).m!()` ×8, 25 lines) | 2.25 | 2.06 |
+| micro interp2 | 2.47 | 2.34 |
+| micro hand | 2.05 | 2.02 |
+| w3c chain T_10000 (8000 `inc!`) | 3.48 | 2.44 |
+| w3c chain H_10000 | 0.27 | 0.25 |
+| w3 sq raw T_10000 | 4.20 | 3.10 |
+| w3 sq expr T_10000 | 4.50 | 3.30 |
+| w3 sq H_10000 | 0.89 | 0.91 |
+| println T_1000 | 59.19 | 56.42 |
+| println H_1000 | 9.80 | 9.48 |
+| accessors T-dec 1000 | 8.53 | 7.68 |
+
+Over the `<meta>` floor the chain went from ~1.43 s to ~0.42 s (8000
+calls). What remains per call is mostly `cp_materialize_injection`,
+whose `cp_expansion_location` makes the marked locations of every
+expanded token (a chain re-expands the receiver each time), and the
+parse of the expansion. `println!` and decorators evaluate loops over
+tokens in their bodies, which these changes speed up only in their
+interpolations.
