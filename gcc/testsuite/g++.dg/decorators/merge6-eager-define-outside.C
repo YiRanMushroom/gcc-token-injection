@@ -1,5 +1,5 @@
 // With -fdecorator-eager-instantiation, define_outside from a decorator of a
-// specialization (written after the template-head, a then on it, or
+// specialization (written after the template-head, an on_finalize on it, or
 // attached by on_instantiation) injects into the namespace of the class or
 // into the given one, once per specialization (decorator-grammar with
 // annotate's flag); add_members and annotate from on_instantiation change
@@ -25,7 +25,7 @@ template <class T> @out struct Q { T v[2]; };
 consteval decorator_result out3(info cls) {
   return define_outside(^^{ template <> constexpr int sz<\(cls)> = 100 + sizeof(\(cls)); });
 }
-consteval decorator_result run_out3(info) { return then(^^out3); }
+consteval decorator_result run_out3(info) { return on_finalize(^^out3); }
 template <class T> @run_out3 struct R { T v; };
 
 // Attached by on_instantiation, with add_members and annotate.

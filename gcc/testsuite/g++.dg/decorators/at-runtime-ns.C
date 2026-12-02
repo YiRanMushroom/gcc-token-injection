@@ -8,9 +8,10 @@
 namespace lib {
   int hits = 0;
   void reg() { hits += 100; }	// Not this one.
-  consteval void registered(std::meta::info) {
+  consteval void registered_fin(std::meta::info) {
     std::meta::at_runtime(^^{ reg(); });
   }
+consteval std::meta::decorator_result registered(std::meta::info) { return std::meta::on_finalize(^^registered_fin); }
 }
 
 namespace app {

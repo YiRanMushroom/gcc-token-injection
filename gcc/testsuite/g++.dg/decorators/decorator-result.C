@@ -1,5 +1,5 @@
 // Structured decorator results (user decision): std::meta::decorator_result
-// with keep / redefine / add_members / define_outside / then, chained with
+// with keep / redefine / add_members / define_outside / on_finalize, chained with
 // with_next; now operations are seen by the next decorator, deferred ones
 // are applied after all decorators, in order.
 // { dg-do run }
@@ -49,15 +49,15 @@ consteval decorator_result keeper(info) { return keep(); }
 consteval seq same(info p) { return declaration_tokens_of(p); }
 @keeper @same @keeper int k() { return 5; }
 
-// then runs on the final entity; a then may follow with another then.
+// on_finalize runs on the final entity; an on_finalize metafunction may return another on_finalize.
 consteval decorator_result t2(info e) {
   return define_outside(^^{ static_assert(t1_ran == 1); constexpr int t2_ran = 2; });
 }
 consteval decorator_result t1(info e) {
   return define_outside(^^{ constexpr int t1_ran = 1; constexpr bool t1_saw = \(reflect_constant(is_complete_type(e))); })
-	   .with_next(then(^^t2));
+	   .with_next(on_finalize(^^t2));
 }
-consteval decorator_result later(info) { return then(^^t1); }
+consteval decorator_result later(info) { return on_finalize(^^t1); }
 @later struct L { int v; };
 static_assert(t1_saw && t2_ran == 2);
 

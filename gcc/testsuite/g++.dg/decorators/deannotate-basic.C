@@ -92,7 +92,8 @@ static_assert(annotations_of(^^M::k).size() == 1);
 static_assert(annotations_of(^^e).empty());
 
 // From a decorator.
-consteval void untag(info r) { deannotate(r, reflect_constant(tag{9})); }
+consteval void untag_fin(info r) { deannotate(r, reflect_constant(tag{9})); }
+consteval std::meta::decorator_result untag(std::meta::info) { return std::meta::on_finalize(^^untag_fin); }
 @untag struct [[=tag{9}, =tag{8}]] V { };
 static_assert(count(^^V, 9) == 0 && count(^^V, 8) == 1);
 

@@ -23,7 +23,7 @@ consteval seq value(std::meta::info proto) {
 
 // Void: records the data member names of the class it is given.
 template <class T> constexpr const char* members = "";
-consteval void describe(std::meta::info cls) {
+consteval void describe_fin(std::meta::info cls) {
   std::string names;
   for (auto m : nonstatic_data_members_of(cls, std::meta::access_context::unchecked()))
     names += std::string(names.empty() ? "" : " ") + std::string(identifier_of(m));
@@ -31,9 +31,10 @@ consteval void describe(std::meta::info cls) {
     template <> constexpr const char* members<\(cls)> = \(std::meta::str_lit(names));
   });
 }
+consteval std::meta::decorator_result describe(std::meta::info) { return std::meta::on_finalize(^^describe_fin); }
 
 @describe @value struct P { int x; int y; };          // describe sees value's output
-@value @describe struct Q { int a; };                 // { dg-warning "returns 'void': it runs after the decorators that replace the declaration" }
+@value @describe struct Q { int a; };                 // on_finalize: describe also sees value's output
 
 // A class template: once per specialization, after it is complete.
 template <class T>
@@ -47,12 +48,13 @@ struct fn_entry {
   static inline fn_entry* head = nullptr;
   fn_entry(const char* n, int (*f)()) : name(n), fn(f), next(head) { head = this; }
 };
-consteval void reg(std::meta::info f) {
+consteval void reg_fin(std::meta::info f) {
   std::meta::queue_injection(^^{
     inline fn_entry \(std::meta::id("entry_", identifier_of(f))){
       \(std::meta::str_lit(identifier_of(f))), &\(f)};
   });
 }
+consteval std::meta::decorator_result reg(std::meta::info) { return std::meta::on_finalize(^^reg_fin); }
 @reg int hello() { return 1; }
 namespace tools { @reg int world() { return 2; } }
 

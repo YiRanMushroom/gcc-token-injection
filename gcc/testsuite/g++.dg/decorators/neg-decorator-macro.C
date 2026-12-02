@@ -29,6 +29,6 @@ consteval seq junk(seq, info) { return ^^{ int }; }
 @junk int x4;
 // { dg-error "may contain only decorators and attributes" "" { target *-*-* } 28 }
 
-// A hand-written void decorator below a replacing one is warned about.
+// A void decorator is an error (there are no void decorators).
 consteval void v(info) { }
-@same @v int x5; // { dg-warning "returns 'void'" }
+@same @v int x5; // { dg-error "a decorator must return 'std::meta::decorator_result'" }

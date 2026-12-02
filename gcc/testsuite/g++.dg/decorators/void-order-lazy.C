@@ -6,7 +6,8 @@
 #include <type_traits>
 #include <vector>
 
-consteval void nothing(std::meta::info) { }
+consteval void nothing_fin(std::meta::info) { }
+consteval std::meta::decorator_result nothing(std::meta::info) { return std::meta::on_finalize(^^nothing_fin); }
 template <class T> @nothing struct Box { T v; };
 
 template <class T> struct Z { static_assert(sizeof(T) != 1); T v; };

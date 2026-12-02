@@ -37,7 +37,7 @@ std::size_t b() { return std::hash<Box<long>>{}(Box<long>{1}); }
 template <class T> std::size_t c(T x) { Box<T> bx{x}; return std::hash<Box<T>>{}(bx); }
 std::size_t cc = c<short>(2);
 
-// Redefining the template, then a then on the final template.
+// Redefining the template, then an on_finalize on the final template.
 consteval decorator_result checked(info t) {
   return define_outside(^^{ constexpr int r_members
     = \(reflect_constant((int) nonstatic_data_members_of(substitute(t, {^^int}),
@@ -45,7 +45,7 @@ consteval decorator_result checked(info t) {
 }
 consteval decorator_result redef_then(info t) {
   return redefine(^^{ template <class T> struct \(id(identifier_of(t))) { T a, b; }; })
-	   .with_next(then(^^checked));
+	   .with_next(on_finalize(^^checked));
 }
 @redef_then template <class T> struct R { T only; };
 static_assert(r_members == 2);

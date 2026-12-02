@@ -23,9 +23,10 @@ template <class T> constexpr const char* members = "";
 template <class T> requires (described(^^T))
 constexpr const char* members<T> = names_of(^^T);
 
-consteval void describe(std::meta::info cls) {
+consteval void describe_fin(std::meta::info cls) {
   std::meta::annotate(cls, std::meta::reflect_constant(describe_tag{}));
 }
+consteval std::meta::decorator_result describe(std::meta::info) { return std::meta::on_finalize(^^describe_fin); }
 
 template <class T>
 @describe struct Box { T v; T w; };

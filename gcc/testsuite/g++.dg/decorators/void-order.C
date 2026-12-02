@@ -11,7 +11,7 @@
 template <class T> constexpr int seen = 0;
 template <class T> int tag() { return 0; }
 
-consteval void hashable(std::meta::info cls) {
+consteval void hashable_fin(std::meta::info cls) {
   std::meta::queue_injection(^^{
     template <> struct std::hash<\(cls)> {
       std::size_t operator()(const \(cls)& b) const { return std::hash<int>{}(b.v) + 1; }
@@ -20,6 +20,7 @@ consteval void hashable(std::meta::info cls) {
     template <> int tag<\(cls)>() { return 7; }
   });
 }
+consteval std::meta::decorator_result hashable(std::meta::info) { return std::meta::on_finalize(^^hashable_fin); }
 template <class T> @hashable struct Box {
   T v;
   bool operator==(const Box&) const = default;
@@ -34,13 +35,14 @@ std::size_t cc = c<short>(2);
 
 // Pointer-keyed: std::hash<Ref<long>*> is injected; the set (whose Hash is
 // std::hash<Ref<long>*>) is the first use and gets it.
-consteval void ptr_hashable(std::meta::info cls) {
+consteval void ptr_hashable_fin(std::meta::info cls) {
   std::meta::queue_injection(^^{
     template <> struct std::hash<\(cls)*> {
       std::size_t operator()(const \(cls)* p) const { return std::size_t(p->v) + 100; }
     };
   });
 }
+consteval std::meta::decorator_result ptr_hashable(std::meta::info) { return std::meta::on_finalize(^^ptr_hashable_fin); }
 template <class T> @ptr_hashable struct Ref { T v; };
 std::unordered_set<Ref<long>*> rs;
 

@@ -12,8 +12,9 @@ using namespace std::meta;
 
 struct mark {
   int n;
-  consteval void operator()(info m) const {
+  consteval decorator_result operator()(info m) const {
     annotate(m, reflect_constant(*this));
+    return keep();
   }
 };
 
@@ -37,7 +38,7 @@ consteval decorator_result with_body(info p) {
 struct seen { int v; };
 consteval void note_seen(info e) { annotate(e, reflect_constant(seen{8})); }
 consteval decorator_result out_and_then(info) {
-  return define_outside(^^{ constexpr int c_out = 9; }).with_next(then(^^note_seen));
+  return define_outside(^^{ constexpr int c_out = 9; }).with_next(on_finalize(^^note_seen));
 }
 consteval decorator_result more(info) {
   return add_members(^^{ int extra() const { return 6; } });

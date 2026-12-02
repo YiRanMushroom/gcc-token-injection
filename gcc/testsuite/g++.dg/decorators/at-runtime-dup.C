@@ -17,13 +17,15 @@ consteval { at_runtime(^^{ ++n1; }, false); }
 consteval { at_runtime(^^{ ++n2; }); at_runtime(^^{ ++n2; }); }
 
 // Every instantiation queues identical tokens, checked: once.
-consteval void once(info) { at_runtime(^^{ ++n3; }, false); }
+consteval void once_fin(info) { at_runtime(^^{ ++n3; }, false); }
+consteval std::meta::decorator_result once(std::meta::info) { return std::meta::on_finalize(^^once_fin); }
 template <class T> @once struct B { };
 B<int> b1;
 B<char> b2;
 
 // Different bound elements are different sequences: both.
-consteval void each(info c) { at_runtime(^^{ n4 += sizeof(\(c)); }, false); }
+consteval void each_fin(info c) { at_runtime(^^{ n4 += sizeof(\(c)); }, false); }
+consteval std::meta::decorator_result each(std::meta::info) { return std::meta::on_finalize(^^each_fin); }
 template <class T> @each struct C { T v[4]; };
 C<int> c1;
 C<char> c2;

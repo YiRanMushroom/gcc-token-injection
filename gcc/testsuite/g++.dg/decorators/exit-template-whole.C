@@ -73,11 +73,12 @@ struct entry {
   static inline entry* head = nullptr;
   entry(const char* n) : name(n), next(head) { head = this; }
 };
-consteval void registered(std::meta::info tmpl) {
+consteval void registered_fin(std::meta::info tmpl) {
   std::meta::queue_injection(^^{
     inline entry \(std::meta::id("reg_", identifier_of(tmpl))){\(std::meta::str_lit(identifier_of(tmpl)))};
   });
 }
+consteval std::meta::decorator_result registered(std::meta::info) { return std::meta::on_finalize(^^registered_fin); }
 @registered template <class T> struct Vec { T* data; };
 @registered template <class T> T identity(T x) { return x; }
 

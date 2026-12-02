@@ -71,11 +71,14 @@ consteval seq r2(info p) {
   return ^^{ constexpr int \(std::meta::id(identifier_of(p)))() {
     return 10 * []() \(body_tokens_of(function_body_of(p))) () + 2; } };
 }
-consteval void v2(info) { std::meta::queue_injection(^^{ constexpr int v2_ran = 2; }); }
-consteval void v1(info) {
+consteval void v2_fin(info) { std::meta::queue_injection(^^{ constexpr int v2_ran = 2; }); }
+consteval std::meta::decorator_result v2(std::meta::info) { return std::meta::on_finalize(^^v2_fin); }
+consteval void v1_fin(info) {
   std::meta::queue_injection(^^{ static_assert(v2_ran == 2); constexpr int v1_ran = 1; });
 }
-consteval void v3(info) { }
+consteval std::meta::decorator_result v1(std::meta::info) { return std::meta::on_finalize(^^v1_fin); }
+consteval void v3_fin(info) { }
+consteval std::meta::decorator_result v3(std::meta::info) { return std::meta::on_finalize(^^v3_fin); }
 consteval seq order_m(seq, info) { return ^^{ @v2 @r2 }; }
 consteval seq late_void(seq, info) { return ^^{ @v3 }; }
 @v1 @order_m{} @r1 constexpr int ordered() { return 0; }

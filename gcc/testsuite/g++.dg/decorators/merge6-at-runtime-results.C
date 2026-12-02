@@ -1,6 +1,6 @@
 // std::meta::at_runtime from the decorator application paths of
 // decorator-grammar (annotate-extras with decorator-grammar): a decorator
-// that returns a decorator_result or a token_sequence, a then metafunction,
+// that returns a decorator_result or a token_sequence, an on_finalize metafunction,
 // an on_instantiation metafunction, a decorator macro, a decorator on a
 // member; the statements
 // are parsed in the namespace enclosing the decorated declaration, not in
@@ -25,7 +25,7 @@ namespace lib {
     return declaration_tokens_of(p);
   }
   consteval void reg_void(info) { at_runtime(^^{ reg(); }); }
-  consteval decorator_result reg_then(info) { return then(^^reg_void); }
+  consteval decorator_result reg_then(info) { return on_finalize(^^reg_void); }
   consteval decorator_result reg_inst(info) { return on_instantiation(^^reg_void); }
   consteval token_sequence same(info p) { return declaration_tokens_of(p); }
   consteval token_sequence reg_macro(token_sequence, info) {

@@ -23,13 +23,14 @@ static_assert(defined() == 1 && declared() == 0);
 // has_definition from a void decorator: runs on the real function right
 // after its declaration; a member function defined in its class counts
 // while its body waits for the end of the class.
-consteval void note_def(std::meta::info f)
+consteval void note_def_fin(std::meta::info f)
 {
   std::meta::queue_injection(^^{
     constexpr bool \(std::meta::id(identifier_of(f), "_has_def"))
       = \(std::meta::has_definition(f));
   });
 }
+consteval std::meta::decorator_result note_def(std::meta::info) { return std::meta::on_finalize(^^note_def_fin); }
 @note_def constexpr int g1() { return 1; }
 @note_def int g2(int);
 struct S {

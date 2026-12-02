@@ -12,10 +12,15 @@ struct entry {
   int id;
 };
 
+// On the final member template (a decorator of a member of a plain class
+// runs on a prototype in a reserved class).
+template <int Id> consteval void record_fin(info tmpl) {
+  annotate(parent_of(tmpl), reflect_constant(entry{ .handler = tmpl, .id = Id }));
+}
 struct record {
   int id;
-  consteval void operator()(info tmpl) const {
-    annotate(parent_of(tmpl), reflect_constant(entry{ .handler = tmpl, .id = id }));
+  consteval decorator_result operator()(info) const {
+    return on_finalize(substitute(^^record_fin, { reflect_constant(id) }));
   }
 };
 

@@ -8,7 +8,7 @@
 #include <unordered_set>
 #include <cstdio>
 
-consteval void formattable(std::meta::info cls) {
+consteval void formattable_fin(std::meta::info cls) {
   std::string fmt = std::string(identifier_of(cls)) + "{{";
   auto args = std::meta::list_builder(^^{ , });
   bool first = true;
@@ -18,7 +18,7 @@ consteval void formattable(std::meta::info cls) {
     args += ^^{ v.\(std::meta::id(identifier_of(m))) };
   }
   fmt += "}}";
-  std::meta::queue_injection(^^{
+  std::meta::queue_injection(^^::, ^^{
     template <>
     struct std::formatter<\(cls)> : std::formatter<std::string_view> {
       auto format(const \(cls)& v, std::format_context& ctx) const {
@@ -27,20 +27,22 @@ consteval void formattable(std::meta::info cls) {
     };
   });
 }
+consteval std::meta::decorator_result formattable(std::meta::info) { return std::meta::on_finalize(^^formattable_fin); }
 
-consteval void hashable(std::meta::info cls) {
+consteval void hashable_fin(std::meta::info cls) {
   std::meta::token_sequence mix = ^^{ std::size_t h = 17; };
   for (auto m : nonstatic_data_members_of(cls, std::meta::access_context::unchecked())) {
     auto mn = std::meta::id(identifier_of(m));
     mix += ^^{ h = h * 31 + std::hash<\(type_of(m))>{}(k.\(mn)); };
   }
-  std::meta::queue_injection(^^{
+  std::meta::queue_injection(^^::, ^^{
     template <>
     struct std::hash<\(cls)> {
       std::size_t operator()(const \(cls)& k) const noexcept { \(mix) return h; }
     };
   });
 }
+consteval std::meta::decorator_result hashable(std::meta::info) { return std::meta::on_finalize(^^hashable_fin); }
 
 @formattable struct Point { int x; int y; };
 

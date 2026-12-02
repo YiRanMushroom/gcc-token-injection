@@ -31,7 +31,8 @@ static_assert(pick<U> == 1);
 
 // From a decorator of another class.
 struct V { };
-consteval void mark_v(info) { annotate(^^V, reflect_constant(tag{3})); }
+consteval void mark_v_fin(info) { annotate(^^V, reflect_constant(tag{3})); }
+consteval std::meta::decorator_result mark_v(std::meta::info) { return std::meta::on_finalize(^^mark_v_fin); }
 @mark_v struct W { };
 static_assert(count(^^V, 3) == 1);
 
@@ -65,10 +66,11 @@ static_assert(annotations_of_with_type(^^fn, ^^int).size() == 1);
 
 // Per-instantiation decorator: every specialization annotates itself and
 // the same value onto N; N keeps one.
-consteval void per(info cls) {
+consteval void per_fin(info cls) {
   annotate(cls, reflect_constant(tag{9}));
   annotate(^^N, reflect_constant(tag{6}));
 }
+consteval std::meta::decorator_result per(std::meta::info) { return std::meta::on_finalize(^^per_fin); }
 template <class T> @per struct Box { T v; };
 Box<int> bi;
 Box<long> bl;

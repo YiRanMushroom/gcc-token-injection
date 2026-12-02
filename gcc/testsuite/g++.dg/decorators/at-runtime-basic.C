@@ -17,12 +17,13 @@ std::vector<std::string> &registry() {
 
 consteval { at_runtime(^^{ registry().push_back("block"); }); }
 
-consteval void registered(info cls) {
+consteval void registered_fin(info cls) {
   at_runtime(^^{
     registry().push_back(std::string("registered ")
 			 + \(str_lit(display_string_of(cls))));
   });
 }
+consteval std::meta::decorator_result registered(std::meta::info) { return std::meta::on_finalize(^^registered_fin); }
 
 @registered struct Alpha { };
 @registered struct Beta { };

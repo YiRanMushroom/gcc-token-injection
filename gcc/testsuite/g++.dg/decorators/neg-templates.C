@@ -56,6 +56,7 @@ struct S {
 };
 
 // A void decorator that throws: reported at the decorator.
-consteval void refuse(std::meta::info) { throw "refused"; }
+consteval void refuse_fin(std::meta::info) { throw "refused"; }
+consteval std::meta::decorator_result refuse(std::meta::info) { return std::meta::on_finalize(^^refuse_fin); }
 @refuse int refused_variable = 1;               // { dg-error "uncaught exception" }
 // { dg-prune-output "in token sequence injected here" }

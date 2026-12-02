@@ -2,13 +2,14 @@
 #include <meta>
 #include <functional>
 
-consteval void hashable(std::meta::info cls) {
+consteval void hashable_fin(std::meta::info cls) {
   std::meta::queue_injection(^^{
     template <> struct std::hash<\(cls)> {
       std::size_t operator()(const \(cls)& b) const { return std::size_t(b.v) * 10 + 1; }
     };
   });
 }
+consteval std::meta::decorator_result hashable(std::meta::info) { return std::meta::on_finalize(^^hashable_fin); }
 template <class T> @hashable struct Box { T v; };
 
 // Not completed by its parameter (a reference): only by std::hash<Box<T>>.

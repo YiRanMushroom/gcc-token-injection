@@ -1,4 +1,4 @@
-// X2 decorators — what may follow @E in round 1: class definitions, functions, alias-declarations; class templates only with the decorator after the template-head; everything else is an error
+// X2 decorators — what may follow @E in round 1: class definitions and declarations, functions, alias-declarations; class templates only with the decorator after the template-head; everything else is an error
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -12,8 +12,9 @@ consteval auto one_int(std::meta::info p) -> seq {
   return ^^{ struct \(std::meta::id(identifier_of(p))) { int v; }; };
 }
 
-// A class must be defined.
-@same struct Fwd;                               // { dg-error "a decorated class must be defined" }
+// A class may be only declared (on_definition waits for its definition).
+@same struct Fwd;
+struct Fwd { int f; };
 
 // An ordinary forward declaration before and after is fine.
 struct Later;

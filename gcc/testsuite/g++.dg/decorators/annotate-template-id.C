@@ -7,7 +7,7 @@
 #include <unordered_set>
 #include <cstdio>
 
-consteval void hashable(std::meta::info tmpl) {
+consteval void hashable_fin(std::meta::info tmpl) {
   std::meta::queue_injection(^^{
     template <class T> struct std::hash<\(tmpl)<T>> {
       std::size_t operator()(const \(tmpl)<T>& x) const {
@@ -21,6 +21,7 @@ consteval void hashable(std::meta::info tmpl) {
     };
   });
 }
+consteval std::meta::decorator_result hashable(std::meta::info) { return std::meta::on_finalize(^^hashable_fin); }
 
 @hashable template <class T> struct Box { T v; int w; };
 

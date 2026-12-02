@@ -9,7 +9,7 @@ using namespace std::meta;
 
 struct mark {
   int n;
-  consteval void operator()(info f) const { annotate(f, reflect_constant(n)); }
+  consteval decorator_result operator()(info f) const { annotate(f, reflect_constant(n)); return keep(); }
 };
 // The result is template code with the parameters of the member template
 // in scope (decorator-grammar): no template-head of its own.

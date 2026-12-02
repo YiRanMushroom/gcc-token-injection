@@ -7,13 +7,14 @@
 #include <memory>
 #include <vector>
 
-consteval void hashable(std::meta::info cls) {
+consteval void hashable_fin(std::meta::info cls) {
   std::meta::queue_injection(^^{
     template <> struct std::hash<\(cls)> {
       std::size_t operator()(const \(cls)& n) const { return n.kids.size(); }
     };
   });
 }
+consteval std::meta::decorator_result hashable(std::meta::info) { return std::meta::on_finalize(^^hashable_fin); }
 template <class T> @hashable struct Node {
   T v;
   std::vector<Node<T>> kids;

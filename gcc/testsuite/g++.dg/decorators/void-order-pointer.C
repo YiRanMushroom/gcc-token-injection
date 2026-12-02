@@ -8,9 +8,10 @@
 
 constexpr int marked(...) { return 0; }
 
-consteval void mark(std::meta::info cls) {
+consteval void mark_fin(std::meta::info cls) {
   std::meta::queue_injection(^^{ constexpr int marked(\(cls)*) { return 1; } });
 }
+consteval std::meta::decorator_result mark(std::meta::info) { return std::meta::on_finalize(^^mark_fin); }
 
 // Ill-formed for long: completing Bad<long> would be an error.
 template <class T> @mark struct Bad { static_assert(sizeof(T) == 1); T v; };

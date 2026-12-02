@@ -9,8 +9,9 @@ using namespace std::meta;
 
 struct mark {
   int n;
-  consteval void operator()(info member) const {
+  consteval decorator_result operator()(info member) const {
     annotate(member, reflect_constant(*this));
+    return keep();
   }
 };
 
@@ -21,13 +22,14 @@ consteval int mark_of(info r) {
 
 // The class decorator runs after the member decorators: it sees their
 // annotations.
-consteval void sum_marks(info cls) {
+consteval void sum_marks_fin(info cls) {
   int s = 0;
   for (info m : members_of(cls, access_context::unchecked()))
     if (!annotations_of_with_type(m, ^^mark).empty())
       s += mark_of(m);
   annotate(cls, reflect_constant(s));
 }
+consteval std::meta::decorator_result sum_marks(std::meta::info) { return std::meta::on_finalize(^^sum_marks_fin); }
 
 template <class T>
 @sum_marks
