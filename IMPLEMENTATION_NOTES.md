@@ -4650,3 +4650,54 @@ impossible). `next` is `reflect_constant` of the next result.
 - Tests: `decorators/decorator-result.C`, `neg-decorator-result.C`.
 
 KNOWN_ISSUES 257-262.
+
+### 6. Decorator results on templates; define_outside into a namespace
+
+User decision: the same `decorator_result` for decorators before the
+template-head (target: the template) and per specialization (written
+after the head, or attached with `on_instantiation`).
+
+- New field `ns` and `define_outside(ts, info ns = {})`: every
+  define_outside is a namespace injection right after the final
+  declaration (`cp_decorator_define_outside`: `push_to_top_level`, the
+  namespace, a parser of its own), into `ns` or, if null, into the
+  namespace that encloses the declaration (the outermost class). Before,
+  the tokens were appended to the final declaration's tokens, which put
+  them in the class for a member.
+- New operation `on_instantiation(info metafn)` (kind 5): for a class
+  template, recorded on the final template after it is parsed
+  (`decorated_on_instantiation`, `cp_decorated_add_on_instantiation`); the
+  metafunction runs on each specialization when it is completed
+  (`cp_decorated_class_instantiated`, after `finish_struct_1`), with the
+  per-specialization rules.
+- Before the head: `add_members` applies to a class template (the tokens
+  are inserted into the template's tokens, so they may name the
+  parameters); `redefine` replaces the whole template declaration;
+  `define_outside` is injected once after the final template; `then`
+  runs once on the final template and its results may also be
+  `on_instantiation`.
+- Per specialization (`cp_decorated_specialization_ops`): `add_members`
+  adds to the completed specialization (`cp_decorated_add_members_now`,
+  the reopening of `cp_decorated_parse_class` without renaming: member
+  functions, static data members, friends); `then` runs on it; `redefine`
+  is only for decorators written after the head (it replaces the
+  per-instantiation prototype, as before); `define_outside` is an error
+  ("needs -fdecorator-eager-instantiation", an option that does not exist
+  on this branch). Written after-head decorators give their add_members
+  and then operations to `cp_metaclass_instantiate`, which passes them to
+  the completion hook (`instantiate_class_template` keeps them in a
+  local).
+- Function templates: `add_members` is an error.
+- The motivating case works: `@hashable template <class T> struct Box`,
+  hashable returning `define_outside(<std::hash partial specialization>)
+  .with_next(on_instantiation(^^add_hash_friend))`, the friend added to
+  each completed specialization; hashing Box<int>, Box<long> (hash named
+  before the specialization is complete) and Box<short> (inside a
+  function template's instantiation), the orders of t16.
+- `find_member_slot` asserted when a static data member was entered by
+  hand into a reopened class that already had its binding; the binding is
+  checked first.
+- Tests: `decorators/decorator-result-templates.C`,
+  `neg-decorator-result.C`.
+
+KNOWN_ISSUES 263-265.

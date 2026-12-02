@@ -1628,3 +1628,11 @@ the arguments of an expression macro call that waits (223).
 262. **Token sequence mangling hashes the canonical spelling**: two token
      sequences with the same spelling and entities have the same mangling
      (they are equal for `reflect_constant` too).
+263. **Members added to a completed specialization** (add_members per
+     specialization) may only be member functions, static data members and
+     friends, like transformed members (240); `redefine` from a
+     metafunction attached by `on_instantiation` is an error.
+264. **`-fdecorator-eager-instantiation` does not exist on this branch**:
+     define_outside per specialization is always an error.
+265. **define_outside of a member is parsed while the class is
+     incomplete** (right after the member, in the enclosing namespace).
