@@ -5865,6 +5865,10 @@ Tests: `decorators/deannotate-basic.C`, `deannotate-neg.C`,
 
 ### 1. `std::meta::deannotate (info entity, info value)`
 
+> **Dropped** (branch `remove-2`, see "remove-2" at the end): `remove` of
+> each matching annotation from `annotations_of` replaces it; the builtin
+> is gone, `cp_deannotate_entity` stays.
+
 `<meta>` wrapper of `__builtin_deannotate` (`CP_BUILT_IN_DEANNOTATE`,
 evaluated by `cxx_eval_annotate` with the builtin code; the removal is
 `cp_deannotate_entity` in reflect.cc, a function of its own next to
@@ -6815,7 +6819,7 @@ speculative evaluation; `is_open` anywhere.
 | a member removed before | error "'C::m' was already removed from 'C'", note "removed here" |
 | a direct base relationship, a namespace, an enumerator, a value, the null reflection, a class that is not a member (also the class being defined itself), a member of an anonymous union | error |
 | a nested class that is being defined | error "cannot remove 'C::N' while it is being defined" |
-| a namespace-scope function (also a friend) | error "removing a namespace-scope function (...) is not supported yet" |
+| a namespace-scope function, function template, variable, variable template or alias | removed only by its own decorators at its first declaration (branch `remove-2`, see "remove-2" at the end); otherwise an error |
 
 "Being defined" is `TYPE_BEING_DEFINED && !COMPLETE_TYPE_P`: inside the
 class body (consteval blocks; also from a nested class for the enclosing
@@ -6907,13 +6911,13 @@ identity (the same TREE_VALUE or the same value expression), then by value
 (same type and value, as deannotate): among equal annotations of one
 entity the first in `annotations_of` order goes; equal annotations on
 several entities are an error ("cannot tell which entity this annotation
-belongs to; use 'std::meta::deannotate'"). Annotations of base
+belongs to (equal annotations on several entities)"). Annotations of base
 relationships are not recorded (not supported).
 
-**deannotate can be dropped from `<meta>`**: `for (info a :
-annotations_of(e)) if (/* value matches */) remove(a);` does the same.
-The C++ function `cp_deannotate_entity` stays (the decorator pipeline in
-parser.cc re-applies removals to the final entity with it).
+**deannotate was dropped from `<meta>`** (branch `remove-2`): `for (info a
+: annotations_of(e)) if (/* value matches */) remove(a);` does the same.
+The C++ function `cp_deannotate_entity` stays, with no caller left (the
+open-entity pipeline no longer re-applies removals).
 
 ### is_open
 
@@ -6935,15 +6939,178 @@ builtins, implicitly declared members and removed members.
   being defined itself is "not a member of a class".
 - Queries on reflections of removed members keep working; only uses
   (splice, entity token, odr-use) are errors.
-- Namespace-scope functions: "not supported yet". The namespace binding
-  table (`named_decl_hash`) cannot delete an entry, so a function that is
-  the only binding of its name would need a placeholder; copies of the
-  overload made by using-declarations and hidden friends would go stale;
-  a later declaration with the same signature would be merged into the
-  removed one by duplicate_decls.
+- Namespace-scope functions: done in `remove-2` (the binding table can
+  now delete an entry; only at the first declaration, so no copy of the
+  overload can exist yet).
 - Annotations whose reflections were copied: matched by value, the first
   equal one in `annotations_of` order goes (above).
 - A removed `static inline` member with a dynamic initializer is not
   initialized.
 
 KNOWN_ISSUES 323-333.
+
+## remove-2: namespace-scope remove, deannotate dropped, ported tests, decorator macro attributes
+
+Branch `remove-2` on `6347b267d49`. Tests: `decorators/remove-function.C`,
+`remove-function-neg.C`, `remove-annotation-value.C`,
+`remove-annotation-neg.C`, `merge6-remove-annotation.C`, the 13 ported
+`*-remove.C` tests (below), `decorator-macro-attr-{linkage,opt,layout,ctor}.C`.
+
+### 1. remove of namespace-scope entities
+
+Rule (owner, symmetric with class members): a namespace-scope function or
+function template can be removed only while it is open in the sense of
+first declaration, i.e. from its own decorators (decorator macros
+included) at its first declaration, before anything else can have seen
+it. Variables, variable templates and aliases follow the same rule (they
+came almost for free; decision below).
+
+| Case | Result |
+|---|---|
+| from the decorators of its own first declaration (function: before the body; declaration, variable, alias: right after it; template: decorator before the template-head) | removed |
+| the same decorators, but an earlier declaration exists (`int f(int); @d int f(int x) { ... }`, `extern int v; @d int v = 1;`) | "cannot remove 'f': it was declared before this declaration", note "earlier declaration of 'f'" at the first declaration |
+| anywhere else (a consteval block, another entity's decorator, on_finalize of f, a macro) | "cannot remove 'f' here: a namespace-scope function (variable, alias) can only be removed by its own decorators, at its first declaration" |
+| a specialization (decorators after the template-head run on specializations) | "cannot remove 'f<int>': a template specialization cannot be removed" |
+| a block-scope variable | "is not a member of a class and cannot be removed" (block-scope function declarations cannot be reflected at all) |
+| an imported/exported binding (`BINDING_VECTOR`), a hidden type of the same name | "its binding cannot be undone" |
+
+How "own decorators at its first declaration" is decided:
+`cp_parser_decorated_declaration_1` takes a DECL_UID watermark
+(`decorator_pending::uid_mark = allocate_decl_uid ()`) before the
+declaration is parsed; `cp_decorators_run` points `decorators_running` at
+its `decorator_pending` (saved and restored, nested declarations nest).
+`cp_decorated_removable_p (ent)` (parser.cc): 0 unless the running
+decorators are for `ent` (not class scope); 1 if `DECL_UID (ent) >
+uid_mark` (the entity was created by this declaration); 2 otherwise
+(duplicate_decls merged this declaration into an older entity, which
+keeps its UID). The note's location comes from `first_decl_locs`
+(reflect.cc), filled by `cp_note_redeclared` at the top of
+`duplicate_decls` for namespace-scope functions, templates and variables
+(the first call for an entity records its location before any merge
+changes it).
+
+What removal does (`remove_namespace_function`, reflect.cc;
+`cp_unbind_namespace_function`, name-lookup.cc; `cp_forget_removed_decl`,
+decl2.cc):
+- The namespace binding: `named_decl_hash` now has a deleted marker
+  (`HTAB_DELETED_ENTRY`): the entry is cleared when the entity was the
+  only binding; otherwise it is unlinked from the overload set
+  (`ovl_iterator::remove_node`, a singleton wrapper is unwrapped) or, when
+  a type shares the name (stat hack), the slot keeps the type. All
+  iterations over binding tables go through `hash_table` iterators, which
+  skip deleted entries; GC marking skips them too.
+- Also unlinked from the namespace level's `names` (debug info,
+  -Wunused), `static_decls` and the `extern "C"` table (when it is the
+  only entry).
+- Function definitions: `cp_parser_function_definition_from_specifiers_and_declarator`
+  sees the function removed after `cp_decorated_function_open` and sets
+  `parser_drop_function_body`; `cp_parser_function_definition_after_declarator`
+  then skips the body tokens (`cp_parser_skip_function_definition`), gives
+  the function an empty body (no -Wreturn-type, parameters marked used),
+  calls `finish_function` (template or not, abbreviated templates
+  included) but not `expand_or_defer_fn`, and removes any cgraph node, so
+  nothing is emitted and no "defined but not used" warning appears.
+- Variables (decorated after their initializer): the dynamic
+  initialization (`static_aggregates`, `tls_aggregates`), the entry in
+  `pending_statics` and the varpool node are dropped: the removed
+  variable is neither initialized nor emitted.
+- Recorded in `removed_entities` with the namespace as owner: odr-uses
+  (`mark_used`), splices and entity tokens of a reflection formed before
+  give "'f' was removed" with "removed here"; failed unqualified and
+  qualified lookups note "'f' was removed here" (`cp_note_removed_name`,
+  also called from `qualified_name_lookup_error` for namespaces).
+- A later declaration with the same name finds no binding and is a new
+  entity (also with the same signature: no redeclaration of the removed
+  one; same mangled name is fine, the old one has no symbol).
+
+`function_body_of` in the decorators: before running a function's
+decorators, `cp_decorated_note_body` skips the body in a tentative parse
+and notes its tokens (X1, `-ftoken-reflections`), so
+`body_tokens_of(function_body_of(f))` works there and the tokens can be
+reused after `remove(f)`. The idiom "change a function's signature":
+
+```cpp
+consteval decorator_result widen(info f) {
+  token_sequence body = body_tokens_of(function_body_of(f));
+  remove(f);
+  return define_outside(^^{ long \id(identifier_of(f))(long x) \tokens(body) });
+}
+@widen int twice(int x) { return 2 * x; }   // only long twice(long) exists
+```
+
+### 2. deannotate dropped
+
+`std::meta::deannotate`, `__builtin_deannotate` and
+`CP_BUILT_IN_DEANNOTATE` are removed; `cxx_eval_annotate` handles only
+annotate. `cp_deannotate_entity` stays (no caller). Tests ported:
+`deannotate-basic.C` -> `remove-annotation-value.C` (a local
+`drop_value(e, v)` = remove each annotation with the same type and value;
+new: equal annotations on several entities, only the entity's own go),
+`deannotate-neg.C` -> `remove-annotation-neg.C`,
+`merge6-deannotate-replace.C` -> `merge6-remove-annotation.C`.
+
+### 3. Ported decorator tests
+
+`basic`, `chain`, `decorator-result`, `decorator-result-templates`,
+`exit-alias`, `exit-template`, `exit-value`, `exit-variable`,
+`exit-void-order`, `neg-templates`, `nested-copy` (renamed
+`<test>-needs-remove.C` -> `<test>-remove.C`), `exit-chain.C`,
+`exit-interface.C`. Forms used: replacing a class body = remove the
+members not wanted + add_members; a member's decorator replaces a static
+member through its class's work queue (mark + on_class_completing);
+aliases, variables and function/variable templates (decorator before the
+head) = remove + define_outside; a class template's written members
+(decorator before the head) = add_members of a consteval block that
+removes them per specialization (members_of does not apply to a
+template); X1 copies of a member-specification = remove everything +
+add_members of the copied tokens (nested decorated classes run again).
+Not ported: `basic`'s `@erase struct Gone { };` (a namespace-scope class
+cannot be removed), `exit-variable`'s block-scope variable;
+`class-head-extras-needs-remove.C` stays skipped (it drops the
+declarators after a class, `struct W { } w_obj;`: the class decorators run
+before `w_obj` exists). Still skipped, for set_body / set_initializer:
+the 13 tests listed in KNOWN_ISSUES 323.
+
+`note_failed_type_completion`: a decorator evaluation that asks for the
+deduced return type of a member function of the open class (e.g. a
+defaulted `operator<=>` added by add_members) is not noted, as for the
+class itself (no -Wsfinae-incomplete at completion).
+
+### 4. Attributes from decorator macros
+
+Applied with `cplus_decl_attributes` on the open entity when its
+decorators run (unchanged), except that for an open class `TYPE_FIELDS` is
+hidden during the call, as if the attributes were in the class-head
+(`handle_visibility_attribute` refuses a class with members: "'visibility'
+attribute ignored because 'HC' is already defined").
+
+| Attribute | Function | Variable | Class | Result |
+|---|---|---|---|---|
+| `[[gnu::visibility("hidden")]]`, `__attribute__((visibility("protected"/"default")))` | yes | yes | yes (members defined later follow) | works; class: fixed (TYPE_FIELDS) |
+| `[[gnu::section]]` | yes | yes | - | works |
+| `[[gnu::used]]` | yes | yes (applied after the varpool node exists; still emitted at -O2) | - | works |
+| `[[gnu::weak]]` | yes | yes | - | works |
+| `[[gnu::always_inline]]` (-O0), `[[gnu::noinline]]` (-O2) | yes | - | - | works |
+| `[[gnu::abi_tag("x")]]` | yes (`_Z4t_fnB1xv`) | yes (`_Z5t_varB1x`) | - | works (the name is mangled later) |
+| `[[gnu::packed]]`, `alignas(N)`, `[[gnu::aligned(N)]]` | - | alignas: yes | yes, before layout (`sizeof`/`alignof` checked, also a nested class) | works |
+| `[[deprecated("...")]]` | yes | yes | yes | works (uses after the declaration warn) |
+| `[[maybe_unused]]` | static function | namespace and block scope | - | works (no -Wunused) |
+| `[[gnu::constructor]]`, `[[gnu::destructor]]` | yes | - | - | works |
+
+`dllexport`/`dllimport`: nothing in the path is target-specific (the
+attributes go through the ordinary attribute table and handlers); untested.
+
+### Decisions (the brief was silent)
+
+| Point | Choice |
+|---|---|
+| Variables, variable templates, aliases at namespace scope | removable by the same rule (needed by the ported exit-alias and exit-variable; the unbinding is the same, variables also drop their initialization and varpool node) |
+| Block-scope variables and function declarations | not removable |
+| Template specializations | never removable (they are not bound in the namespace and may have been used) |
+| A removed function's definition | finished with an empty body, not emitted; its decorators' define_outside / on_finalize still run (on_finalize sees the removed entity) |
+| Lookup of a removed name | the ordinary error plus a note "'f' was removed here" |
+| `function_body_of` in a function's decorators | made to work (the body is noted before the decorators run), so the old body can be reused |
+| `cp_deannotate_entity` | kept although nothing calls it any more |
+| Ported tests | renamed `-needs-remove` -> `-remove`; parts that need an unsupported removal dropped, with a comment |
+
+KNOWN_ISSUES 354-361.
