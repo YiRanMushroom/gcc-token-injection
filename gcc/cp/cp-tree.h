@@ -9741,6 +9741,11 @@ extern tree cp_operator_macro_instantiate (tree, tree, tree, tree,
 					   tree = NULL_TREE);
 extern int late_parse_depth;
 extern bool cp_defer_hit_p;
+extern tree cp_operator_abandon_fn;
+extern bool cp_operator_mark_p (tree);
+extern void cp_operator_mark_begin (tree);
+extern bool cp_operator_mark_hit_p (void);
+extern bool cp_operator_mark_end (tree);
 /* In error.cc.  */
 extern void dump_token_value (cxx_pretty_printer *, tree);
 extern const char *token_seq_to_string (tree);

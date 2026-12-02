@@ -948,23 +948,58 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 			      __builtin_token_seq(3, __pieces...));
       }
 
+    /// A human-readable description of a sequence, for debugging: its
+    /// tokens with a space where two of them would otherwise join, entity
+    /// tokens as ^^ and a qualified name, value tokens as literals.  There
+    /// is no guarantee that the text can be parsed again.
+    consteval string_view
+    display_string_of(token_sequence __s)
+    { return string_view(__builtin_token_stringize(__s._M_info())); }
+
+    consteval string_view
+    display_string_of(token __t)
+    { return string_view(__builtin_token_stringize(__t._M_info())); }
+
+    /// The text of a sequence as it is written in the source.  The
+    /// sequence has to be one piece of source text: all of its tokens
+    /// written in one file, in order and with nothing left out, none of
+    /// them made by interpolation, by tokenize, str_lit or id, or by the
+    /// expansion of a preprocessor macro.  Throws std::meta::exception
+    /// otherwise.  An empty sequence has the text "".
+    consteval string_view
+    source_text_of(token_sequence __s)
+    {
+      const char* __p = __builtin_token_source_text(__s._M_info());
+      if (!__p)
+	throw exception(u8"the token sequence is not one piece of source text",
+			^^token_sequence);
+      return string_view(__p);
+    }
+
+    /// What a native function returns: ok and the text of the tokens, or
+    /// not ok and a message.  The text is NUL-terminated and owned by the
+    /// library; the compiler copies it before anything else is called.
+    struct native_result
+    {
+      bool ok;
+      const char* text;
+    };
+
     /// The tokens of the text that the native function __fn, declared
-    /// std::string_view __fn(std::string_view) and defined in a library
-    /// given with -fnative-macro-lib=, returns for the text of __args.
+    /// std::meta::native_result __fn(const char*) and defined in a library
+    /// given with -fnative-macro-lib=, returns for source_text_of(__args);
+    /// __args has to be one piece of source text.  The text is lexed
+    /// without preprocessing.  If the function returns ok == false,
+    /// std::meta::exception is thrown with its text as the message.
     consteval token_sequence
     native_call(info __fn, token_sequence __args)
     {
-      return token_sequence(__token_tag(),
-			    __builtin_token_seq(10, __fn, __args._M_info()));
+      (void) source_text_of(__args);
+      info __r = __builtin_token_seq(10, __fn, __args._M_info());
+      if (__builtin_token_query(5, __r))
+	throw exception(string_view(__builtin_token_source_text(__r)), __fn);
+      return token_sequence(__token_tag(), __r);
     }
-
-    consteval const char*
-    stringize(token_sequence __s)
-    { return __builtin_token_stringize(__s._M_info()); }
-
-    consteval const char*
-    stringize(token __t)
-    { return __builtin_token_stringize(__t._M_info()); }
 
     consteval token_kind
     token_kind_of(token __t)
@@ -984,7 +1019,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     {
       if (token_kind_of(__t) != token_kind::identifier)
 	__token_error("token is not an identifier");
-      return string_view(stringize(__t));
+      return string_view(__builtin_token_stringize(__t._M_info()));
     }
 
     consteval punctuator
@@ -1138,12 +1173,6 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	}
       return __r;
     }
-
-    /// The source text of a sequence if it is one piece of source text,
-    /// otherwise stringize(__s).
-    consteval string_view
-    source_text_of(token_sequence __s)
-    { return string_view(__builtin_token_source_text(__s._M_info())); }
 
     /// Where the first token of a sequence is.
     consteval source_location

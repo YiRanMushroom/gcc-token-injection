@@ -19930,6 +19930,8 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 
   if (t == NULL_TREE || t == error_mark_node)
     return t;
+  if (cp_operator_abandon_fn && cp_operator_abandon_fn == current_function_decl)
+    return NULL_TREE;
 
   loc = input_location;
   if (location_t eloc = cp_expr_location (t))
@@ -19941,8 +19943,27 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
     {
     case STATEMENT_LIST:
       {
+	/* -fproc-macro: a mark stands before a statement with a dependent
+	   operator expression.  If the instantiation of what follows it
+	   selects an operator macro, the statements from the mark on are
+	   given up and the rest of the block is parsed from its tokens.  */
+	bool mark = false;
 	for (tree stmt : tsi_range (t))
-	  RECUR (stmt);
+	  {
+	    if (flag_proc_macro && cp_operator_mark_p (stmt))
+	      {
+		if (mark)
+		  cp_operator_mark_end (args);
+		cp_operator_mark_begin (stmt);
+		mark = true;
+		continue;
+	      }
+	    RECUR (stmt);
+	    if (mark && cp_operator_mark_hit_p ())
+	      break;
+	  }
+	if (mark)
+	  cp_operator_mark_end (args);
 	break;
       }
 
@@ -21781,6 +21802,8 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 
   if (t == NULL_TREE || t == error_mark_node)
     return t;
+  if (cp_operator_abandon_fn && cp_operator_abandon_fn == current_function_decl)
+    return error_mark_node;
 
   save_loc = input_location;
   if (location_t eloc = cp_expr_location (t))

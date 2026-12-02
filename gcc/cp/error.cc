@@ -257,7 +257,7 @@ cp_adjust_diagnostic_info (const diagnostics::context &context,
 {
   /* Not for the diagnostics of a statement that is being given up
      because it waits for the instantiation (-fproc-macro).  */
-  if (cp_defer_hit_p)
+  if (cp_defer_hit_p || cp_operator_abandon_fn)
     return;
   if (diagnostic->m_kind == diagnostics::kind::error)
     if (tree tmpl = get_current_template ())

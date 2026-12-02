@@ -287,6 +287,13 @@ struct GTY(()) late_macro_entry {
   /* TOKS are a statement that starts with a dependent macro call and the
      rest of its block.  */
   bool block_p;
+  /* A mark before a block-level statement of a function template that
+     has a type-dependent operator expression: the first token of the
+     statement and the token that ends the statement-seq it is in.  If
+     the two are not in one buffer, TOKS are the tokens between them.  */
+  bool mark_p;
+  cp_token * GTY((skip)) op_start;
+  cp_token * GTY((skip)) op_close;
 };
 
 /* M3: GC root chain for the parsers made for namespace injections and

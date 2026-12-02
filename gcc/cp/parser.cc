@@ -769,6 +769,9 @@ static GTY (()) cp_parser *the_parser;
    tokens); the copy has them as written.  Only with -fproc-macro.  */
 static cp_token *main_token_base;
 static GTY (()) vec<cp_token, va_gc> *main_pristine_tokens;
+/* The same snapshot, made with -ftoken-injection alone too: what
+   source_text_of compares a sequence with.  */
+static GTY (()) vec<cp_token, va_gc> *main_lexed_tokens;
 
 /* Splicing (user decision 2026-12-02): the expansion of a macro call
    replaces the tokens of the call in the token stream, and parsing goes on
@@ -1069,6 +1072,9 @@ cp_lexer_new_main (void)
       main_token_base = lexer->buffer->address ();
       main_pristine_tokens = vec_safe_copy (lexer->buffer);
     }
+  if (flag_token_injection)
+    main_lexed_tokens = (main_pristine_tokens ? main_pristine_tokens
+			 : vec_safe_copy (lexer->buffer));
 
   if (flag_token_reflections)
     {
@@ -5133,6 +5139,10 @@ static GTY(()) tree draining_injections;
 static int
 cp_injection_buffer_of (cp_token *t)
 {
+  if (main_pristine_tokens
+      && t >= main_token_base
+      && t < main_token_base + main_pristine_tokens->length ())
+    return -1;
   for (unsigned i = vec_safe_length (injected_buffers); i-- > 0;)
     {
       vec<cp_token, va_gc> *buf = (*injected_buffers)[i].tokens;
@@ -6795,13 +6805,13 @@ static tree cp_macro_expr_select (location_t, tree, tree, bool, tree, bool,
 static cp_expr cp_parser_expression (cp_parser *, cp_id_kind *, bool, bool,
 				     bool);
 
+/* Parsing the deferred rest of a block at an instantiation.  */
+static bool cp_in_deferred_block;
+
 /* M8: instantiate the MACRO_EXPR_CALL T: OBJECT and ARGV are its object
    and arguments after substitution of TARGS.  Select the declaration,
    evaluate its implementation on the tokens saved at the call, and parse
    the expansion as one expression with a parser of its own.  */
-
-/* Parsing the deferred rest of a block at an instantiation.  */
-static bool cp_in_deferred_block;
 
 tree
 cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
@@ -6809,6 +6819,8 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 {
   late_macro_entry e = (*late_macro_table)[tree_to_uhwi (TREE_OPERAND (t, 0))];
   location_t loc = EXPR_LOCATION (t);
+  if (e.mark_p)
+    return void_node;
   if (e.block_p)
     {
       /* The rest of a block, saved because it starts with a dependent
@@ -6896,6 +6908,37 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
     return error_mark_node;
   macro_parsed_pieces = pieces;
   return cp_late_parse_expression (seq, loc, e.name, e.parms, targs);
+}
+
+/* The next token is the '}' that closes the WHAT (a function, class or
+   namespace definition) that the '{' OPEN opened.  A macro expansion may
+   not close the definition in which the macro is called (user decision
+   2026-12-02): if the '}' comes from an expansion, the '{' has to come
+   from the same expansion or from one inside it.  */
+
+static void
+cp_parser_check_macro_escape (cp_parser *parser, cp_token *open,
+			      const char *what)
+{
+  if (!splice_next)
+    return;
+  cp_token *close = cp_lexer_peek_token (parser->lexer);
+  if (close->type != CPP_CLOSE_BRACE)
+    return;
+  int bc = cp_injection_buffer_of (close);
+  if (bc < 0)
+    return;
+  for (int i = cp_injection_buffer_of (open); i >= 0;
+       i = (*injected_buffers)[i].parent)
+    if (i == bc)
+      return;
+  if ((*injected_buffers)[bc].macro)
+    error_at (close->location, "the expansion of macro %qE closes the %s "
+	      "in which the macro is called", (*injected_buffers)[bc].macro,
+	      what);
+  else
+    error_at (close->location, "injected tokens close the %s in which "
+	      "they are injected", what);
 }
 
 /* M8: parse SEQ, the expansion at LOC of the expression macro NAME, as
@@ -6989,7 +7032,23 @@ cp_late_parse_cache (cp_token_cache *cache, tree parms, tree targs, int mode,
       }
   --function_depth;
   --late_parse_depth;
-  cp_parser_require_end_of_injection (p);
+  if (mode == 1
+      && cp_in_deferred_block
+      && cp_lexer_next_token_is (p->lexer, CPP_CLOSE_BRACE))
+    {
+      cp_token *close = cp_lexer_peek_token (p->lexer);
+      int bc = cp_injection_buffer_of (close);
+      if (bc >= 0 && (*injected_buffers)[bc].macro)
+	error_at (close->location, "the expansion of macro %qE closes the "
+		  "block in which the macro is called; in a template, the "
+		  "part of a block that waits for the instantiation cannot "
+		  "be left by an expansion", (*injected_buffers)[bc].macro);
+      else
+	error_at (close->location, "unexpected %<}%> in the part of a block "
+		  "that waits for the instantiation");
+    }
+  else
+    cp_parser_require_end_of_injection (p);
   if (own_scope)
     poplevel (0, 0, 0);
 
@@ -7395,6 +7454,172 @@ cp_dependent_operator_copy (tree t, tree r)
   vec_safe_push (late_operator_exprs, r);
 }
 
+/* Operator macros in function templates (user decision 2026-12-02,
+   "option 3").  A type-dependent operator expression has no '!' to defer
+   from: it is parsed into a dependent tree at the definition, and only
+   the instantiation finds out that it selects an operator macro.  To
+   splice then as outside of a template, the parser puts a mark (a
+   MACRO_EXPR_CALL statement whose entry has MARK_P) before each
+   block-level statement of a function template in which such an
+   expression was built.  tsubst_stmt keeps a frame for the mark it passed
+   last in each statement list.  When cp_operator_macro_instantiate is
+   called under a frame of the function being instantiated, the frame is
+   hit: tsubst_expr and tsubst_stmt do nothing more in that function, the
+   statements made since the mark are taken back, and the tokens from the
+   marked statement to the end of its block are parsed in the
+   instantiation like a deferred region.  */
+
+struct operator_mark_frame
+{
+  unsigned entry;
+  tree fn;
+  tree list;
+  tree_stmt_iterator tail;
+  cp_binding_level *level;
+  tree names;
+  bool hit;
+};
+static vec<operator_mark_frame> operator_mark_frames;
+tree cp_operator_abandon_fn;
+static diagnostics::buffer *operator_abandon_buffer, *operator_abandon_saved;
+
+/* The marks made in the statement-seq being parsed.  */
+static vec<unsigned> *cp_operator_marks_in_block;
+
+/* 0 if T is in the main token buffer, 1 + I if in injected buffer I,
+   -1 if in neither.  */
+
+static int
+cp_token_buffer_id (cp_token *t)
+{
+  if (main_pristine_tokens
+      && t >= main_token_base
+      && t < main_token_base + main_pristine_tokens->length ())
+    return 0;
+  for (unsigned i = vec_safe_length (injected_buffers); i-- > 0;)
+    {
+      vec<cp_token, va_gc> *buf = (*injected_buffers)[i].tokens;
+      if (t >= buf->address () && t < buf->address () + buf->length ())
+	return 1 + i;
+    }
+  return -1;
+}
+
+bool
+cp_operator_mark_p (tree stmt)
+{
+  if (TREE_CODE (stmt) != EXPR_STMT)
+    return false;
+  tree e = EXPR_STMT_EXPR (stmt);
+  return (e
+	  && TREE_CODE (e) == MACRO_EXPR_CALL
+	  && (*late_macro_table)[tree_to_uhwi (TREE_OPERAND (e, 0))].mark_p);
+}
+
+void
+cp_operator_mark_begin (tree stmt)
+{
+  operator_mark_frame f
+    = { (unsigned) tree_to_uhwi (TREE_OPERAND (EXPR_STMT_EXPR (stmt), 0)),
+	current_function_decl, cur_stmt_list, tsi_last (cur_stmt_list),
+	current_binding_level, current_binding_level->names, false };
+  operator_mark_frames.safe_push (f);
+}
+
+bool
+cp_operator_mark_hit_p (void)
+{
+  return operator_mark_frames.last ().hit;
+}
+
+/* An operator macro was selected at instantiation.  Returns true if the
+   statement is given up and will be parsed again.  */
+
+static bool
+cp_operator_mark_hit (void)
+{
+  if (cp_operator_abandon_fn)
+    return cp_operator_abandon_fn == current_function_decl;
+  if (operator_mark_frames.is_empty ())
+    return false;
+  operator_mark_frame &f = operator_mark_frames.last ();
+  if (f.fn != current_function_decl || !current_function_decl)
+    return false;
+  {
+    late_macro_entry &e = (*late_macro_table)[f.entry];
+    if (!e.toks && !e.op_close)
+      return false;
+  }
+  f.hit = true;
+  cp_operator_abandon_fn = f.fn;
+  operator_abandon_saved = global_dc->get_diagnostic_buffer ();
+  operator_abandon_buffer = new diagnostics::buffer (*global_dc);
+  global_dc->set_diagnostic_buffer (operator_abandon_buffer);
+  /* Code that is handed an error_mark_node checks that an error was
+     reported.  */
+  ++errorcount;
+  return true;
+}
+
+/* The statements after the innermost mark have been instantiated with
+   TARGS.  Returns true if they have been replaced by a parse of the rest
+   of the block.  */
+
+bool
+cp_operator_mark_end (tree targs)
+{
+  operator_mark_frame f = operator_mark_frames.pop ();
+  if (!f.hit)
+    return false;
+  cp_operator_abandon_fn = NULL_TREE;
+  --errorcount;
+  global_dc->clear_diagnostic_buffer (*operator_abandon_buffer);
+  global_dc->set_diagnostic_buffer (operator_abandon_saved);
+  delete operator_abandon_buffer;
+  operator_abandon_buffer = NULL;
+
+  /* Take back the statements and the declarations.  */
+  gcc_assert (cur_stmt_list == f.list && current_binding_level == f.level);
+  tree_stmt_iterator i;
+  if (tsi_end_p (f.tail))
+    i = tsi_start (f.list);
+  else
+    {
+      i = f.tail;
+      tsi_next (&i);
+    }
+  while (!tsi_end_p (i))
+    tsi_delink (&i);
+  for (tree link = current_binding_level->names; link && link != f.names;
+       link = TREE_CHAIN (link))
+    {
+      tree decl = link, name;
+      if (TREE_CODE (link) == TREE_LIST)
+	{
+	  decl = TREE_VALUE (link);
+	  name = TREE_PURPOSE (link);
+	}
+      else
+	name = DECL_NAME (decl);
+      if (name && TREE_CODE (decl) != LABEL_DECL)
+	pop_local_binding (name, decl);
+    }
+  current_binding_level->names = f.names;
+
+  late_macro_entry e = (*late_macro_table)[f.entry];
+  vec<cp_token, va_gc> *toks
+    = e.toks ? e.toks : cp_pristine_tokens (e.op_start, e.op_close);
+  if (vec_safe_is_empty (toks))
+    return true;
+  location_t loc = (*toks)[0].location;
+  tree seq = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, toks));
+  temp_override<int> ovs (cp_statement_context,
+			  e.in_statement | (e.in_switch_p ? 256 : 0));
+  temp_override<bool> ovd (cp_in_deferred_block, true);
+  cp_late_parse_expression (seq, loc, NULL_TREE, e.parms, targs, 1);
+  return true;
+}
+
 /* The instantiation with TARGS of the operator expression T selected the
    expression macro FN: expand it.  */
 
@@ -7402,6 +7627,8 @@ tree
 cp_operator_macro_instantiate (tree t, tree fn, tree targs, tree op1,
 			       tree op2)
 {
+  if (cp_operator_mark_hit ())
+    return error_mark_node;
   late_operator_site s = *late_operator_sites->get (t);
   location_t loc = EXPR_LOCATION (t);
   vec<cp_token, va_gc> *recv = cp_pristine_tokens (s.first1, s.last1);
@@ -7650,10 +7877,42 @@ cp_parser_statement_or_defer (cp_parser *parser, tree in_statement_expr)
   tree list = cur_stmt_list;
   tree_stmt_iterator tail = tsi_last (list);
   tree names = current_binding_level->names;
+  unsigned nops = vec_safe_length (late_operator_exprs);
+  unsigned char in_statement = parser->in_statement;
+  bool in_switch_p = parser->in_switch_statement_p;
 
   cp_parser_statement (parser, in_statement_expr, true, NULL);
   if (!cp_defer_hit_p)
-    return false;
+    {
+      if (vec_safe_length (late_operator_exprs) != nops
+	  && cp_operator_marks_in_block
+	  && cur_stmt_list == list
+	  && cp_token_buffer_id (start) >= 0)
+	{
+	  /* A statement with a type-dependent operator expression: put a
+	     mark before it.  */
+	  late_macro_entry e
+	    = { NULL_TREE, NULL_TREE, NULL, NULL, NULL_TREE,
+		current_template_parms, NULL_TREE, false, false, true, true,
+		NULL, in_statement, in_switch_p, false, true, start, NULL };
+	  vec_safe_push (late_macro_table, e);
+	  cp_operator_marks_in_block->safe_push (late_macro_table->length ()
+						 - 1);
+	  tree t = build3_loc (start->location, MACRO_EXPR_CALL, NULL_TREE,
+			       size_int (late_macro_table->length () - 1),
+			       NULL_TREE, make_tree_vec (0));
+	  TREE_SIDE_EFFECTS (t) = 1;
+	  tree mark = build_stmt (start->location, EXPR_STMT, t);
+	  if (tsi_end_p (tail))
+	    {
+	      tree_stmt_iterator i = tsi_start (list);
+	      tsi_link_before (&i, mark, TSI_SAME_STMT);
+	    }
+	  else
+	    tsi_link_after (&tail, mark, TSI_SAME_STMT);
+	}
+      return false;
+    }
 
   cp_defer_hit_p = false;
   global_dc->clear_diagnostic_buffer (*cp_defer_buffer);
@@ -7698,6 +7957,11 @@ cp_parser_statement_or_defer (cp_parser *parser, tree in_statement_expr)
       ++depth;
     else if (close->type == CPP_CLOSE_BRACE && depth-- == 0)
       break;
+  if (close->type == CPP_EOF)
+    error_at (start->location, "the rest of the block after this macro call, "
+	      "which waits for the instantiation, cannot be delimited: no "
+	      "%<}%> in the source closes the block (a brace opened before "
+	      "the call cannot be closed by its expansion)");
   vec<cp_token, va_gc> *toks = cp_pristine_tokens (start, close);
   parser->lexer->next_token = close;
   location_t loc = (*toks)[0].location;
@@ -14655,9 +14919,12 @@ cxx_eval_token_seq_expr (const constexpr_ctx *ctx, tree t,
   return build_token_seq_reflection (EXPR_LOCATION (t), dst);
 }
 
-/* Lex TEXT and append the tokens, at LOC, to DST.  Every token is lexed before
-   parsing starts, so the preprocessor is idle and at the end of the
-   translation unit; macros are expanded.  */
+/* Lex TEXT and append the tokens, at LOC, to DST.  The text is lexed
+   only: preprocessing happened before anything we do, so preprocessor
+   macros are not expanded (their state would be that of the end of the
+   translation unit anyway) and there are no directives.  */
+
+extern void c_cpp_lex_only (cpp_reader *, bool);
 
 static void
 lex_text_into_tokens (location_t loc, const std::string &text,
@@ -14671,6 +14938,7 @@ lex_text_into_tokens (location_t loc, const std::string &text,
   buf[text.length () + 1] = '\0';
   cpp_push_buffer (parse_in, (const unsigned char *) buf, text.length (),
 		   /*from_stage3=*/true);
+  c_cpp_lex_only (parse_in, true);
   while (true)
     {
       cp_token tok;
@@ -14680,6 +14948,7 @@ lex_text_into_tokens (location_t loc, const std::string &text,
       tok.location = loc;
       vec_safe_push (dst, tok);
     }
+  c_cpp_lex_only (parse_in, false);
   free (buf);
 }
 
@@ -14704,8 +14973,39 @@ token_seq_hash (tree seq, hashval_t val)
   return val;
 }
 
+/* True if the tokens V are a run of consecutive tokens of the translation
+   unit as the preprocessor delivered it.  */
+
+static bool
+token_seq_contiguous_p (vec<cp_token, va_gc> *v)
+{
+  typedef hash_map<int_hash<location_t, 0, 1>, unsigned> map_t;
+  static map_t *index;
+  if (!main_lexed_tokens)
+    return false;
+  if (!index)
+    {
+      index = new map_t (main_lexed_tokens->length ());
+      for (unsigned i = 0; i < main_lexed_tokens->length (); ++i)
+	{
+	  location_t l = (*main_lexed_tokens)[i].location;
+	  if (l > BUILTINS_LOCATION && !index->get (l))
+	    index->put (l, i);
+	}
+    }
+  unsigned *first = index->get ((*v)[0].location);
+  if (!first || *first + v->length () > main_lexed_tokens->length ())
+    return false;
+  for (unsigned i = 0; i < v->length (); ++i)
+    if ((*v)[i].location != (*main_lexed_tokens)[*first + i].location)
+      return false;
+  return true;
+}
+
 /* If the tokens V are the tokens of one piece of source text, in order
-   and with nothing left out, store that text in OUT and return true.  */
+   and with nothing left out, store that text in OUT and return true.
+   If some of them come from the expansion of a preprocessor macro, the
+   text is that of the tokens after preprocessing.  */
 
 static bool
 token_seq_source_text (location_t loc, vec<cp_token, va_gc> *v,
@@ -14715,15 +15015,27 @@ token_seq_source_text (location_t loc, vec<cp_token, va_gc> *v,
     return false;
   const char *file = NULL;
   int first_line = 0, first_col = 0, last_line = 0, last_col = 0;
+  bool expanded_p = false;
+  for (const cp_token &tok : *v)
+    if (tok.type == CPP_PREPARSED_EXPR
+	|| tok.type == CPP_OTHER
+	|| tok.type == CPP_PRAGMA
+	|| tok.type == CPP_PRAGMA_EOL)
+      return false;
+    else if (linemap_location_from_macro_expansion_p (line_table,
+						      tok.location))
+      expanded_p = true;
+  if (expanded_p)
+    {
+      if (!token_seq_contiguous_p (v))
+	return false;
+      tree seq = make_node (TOKEN_SEQ);
+      TOKEN_SEQ_TOKENS_RAW (seq) = v;
+      out = token_seq_to_string (seq);
+      return true;
+    }
   for (const cp_token &tok : *v)
     {
-      if (tok.type == CPP_PREPARSED_EXPR
-	  || tok.type == CPP_OTHER
-	  || tok.type == CPP_PRAGMA
-	  || tok.type == CPP_PRAGMA_EOL
-	  || linemap_location_from_macro_expansion_p (line_table,
-						      tok.location))
-	return false;
       expanded_location s = expand_location (get_start (tok.location));
       expanded_location f = expand_location (get_finish (tok.location));
       if (!s.file || !f.file || strcmp (s.file, f.file) != 0)
@@ -15679,14 +15991,16 @@ native_lib_sym (void *h, const char *sym)
 #endif
 
 /* std::meta::native_call: call the native function that the reflection FN
-   represents, std::string_view FN (std::string_view), with TEXT and store
-   the text it returns in RESULT.  The function is looked up by its
-   mangled name in the libraries given with -fnative-macro-lib=, which are
-   loaded at the first call.  Return false after an error.  */
+   represents, std::meta::native_result FN (const char *), with TEXT and
+   store the text it returns in RESULT and its ok member in OK.  The
+   function is looked up in the libraries given with -fnative-macro-lib=,
+   which are loaded at the first call: by its plain name if it is declared
+   extern "C", otherwise by its mangled name.  Return false after an
+   error.  */
 
 static bool
 native_call (location_t loc, tree fn, const std::string &text,
-	     std::string &result)
+	     std::string &result, bool &ok)
 {
   if (!flag_native_call)
     {
@@ -15705,19 +16019,18 @@ native_call (location_t loc, tree fn, const std::string &text,
       return false;
     }
   tree ftype = TREE_TYPE (fn);
-  tree sv = TYPE_MAIN_VARIANT (TREE_TYPE (ftype));
+  tree ret = TYPE_MAIN_VARIANT (TREE_TYPE (ftype));
   tree parms = TYPE_ARG_TYPES (ftype);
   if (TREE_CODE (ftype) != FUNCTION_TYPE
-      || !CLASS_TYPE_P (sv)
-      || !decl_in_std_namespace_p (TYPE_NAME (sv))
-      || !id_equal (TYPE_IDENTIFIER (sv), "basic_string_view")
-      || TREE_VEC_ELT (CLASSTYPE_TI_ARGS (sv), 0) != char_type_node
+      || !CLASS_TYPE_P (ret)
+      || CP_DECL_CONTEXT (TYPE_NAME (ret)) != std_meta_node
+      || !id_equal (TYPE_IDENTIFIER (ret), "native_result")
       || !parms
-      || !same_type_p (TREE_VALUE (parms), sv)
+      || !same_type_p (TREE_VALUE (parms), const_string_type_node)
       || TREE_CHAIN (parms) != void_list_node)
     {
       error_at (loc, "%<native_call%>: %qD does not have the signature "
-		"%<std::string_view(std::string_view)%>", fn);
+		"%<std::meta::native_result(const char*)%>", fn);
       return false;
     }
 
@@ -15731,15 +16044,17 @@ native_call (location_t loc, tree fn, const std::string &text,
 	  handles.safe_push (h);
     }
 
-  const char *sym = IDENTIFIER_POINTER (DECL_ASSEMBLER_NAME (fn));
-  /* A std::string_view as the psABI passes and returns it: in two
-     registers on x86-64 SysV and AArch64; on Win64 the argument by
-     reference to a copy and the result through a hidden pointer.  GCC
-     classifies this struct exactly like libstdc++'s string_view (16 bytes,
-     trivially copyable) under either ABI, so the same code is right for
-     the ABI of the host cc1plus is built for.  */
-  struct sv_abi { size_t len; const char *str; };
-  union { void *p; sv_abi (*f) (sv_abi); } u = { NULL };
+  /* An extern "C" function is found by its plain name, so that a library
+     made by another compiler or language can be used.  */
+  const char *sym = (DECL_EXTERN_C_P (fn)
+		     ? IDENTIFIER_POINTER (DECL_NAME (fn))
+		     : IDENTIFIER_POINTER (DECL_ASSEMBLER_NAME (fn)));
+  /* std::meta::native_result: called through the real function type, so
+     the host compiler applies the ABI cc1plus is built for (x86-64 SysV
+     and AArch64: the result in two registers; Win64: through a hidden
+     pointer).  */
+  struct result_abi { bool ok; const char *text; };
+  union { void *p; result_abi (*f) (const char *); } u = { NULL };
   for (void *h : handles)
     if ((u.p = native_lib_sym (h, sym)))
       break;
@@ -15754,10 +16069,27 @@ native_call (location_t loc, tree fn, const std::string &text,
       return false;
     }
 
-  sv_abi arg = { text.length (), text.data () };
-  sv_abi r = u.f (arg);
-  result.assign (r.str, r.len);
+  /* The text is copied at once; the library owns it.  */
+  result_abi r = u.f (text.c_str ());
+  ok = r.ok;
+  if (r.text)
+    result = r.text;
+  else if (!ok)
+    result = "the native function reported a failure";
   return true;
+}
+
+/* The result of __builtin_token_seq (10, ...) for a native function that
+   reported a failure: one token that nothing else makes, with the message
+   as its value.  <meta> asks for it with __builtin_token_query (5, ) and
+   gets the message with __builtin_token_source_text.  */
+
+static bool
+native_failure_p (vec<cp_token, va_gc> *v)
+{
+  return (vec_safe_length (v) == 1
+	  && (*v)[0].type == CPP_OTHER
+	  && (*v)[0].location == BUILTINS_LOCATION);
 }
 
 /* Constant-evaluate the call T to one of the token builtins, CODE.  A
@@ -15882,10 +16214,19 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
     {
       vec<cp_token, va_gc> *v = seq_arg (0);
       RETURN_IF_FAILED;
-      std::string text;
-      if (code == CP_BUILT_IN_TOKEN_SOURCE_TEXT
-	  && token_seq_source_text (loc, v, text))
-	return build_string_literal (text.length () + 1, text.c_str ());
+      if (code == CP_BUILT_IN_TOKEN_SOURCE_TEXT)
+	{
+	  /* A null pointer if V is not one piece of source text; the
+	     library throws.  */
+	  std::string text;
+	  if (native_failure_p (v))
+	    return build_string_literal (TREE_STRING_LENGTH ((*v)[0].u.value)
+					 + 1,
+					 TREE_STRING_POINTER ((*v)[0].u.value));
+	  if (!vec_safe_is_empty (v) && !token_seq_source_text (loc, v, text))
+	    return build_zero_cst (const_string_type_node);
+	  return build_string_literal (text.length () + 1, text.c_str ());
+	}
       tree seq = make_node (TOKEN_SEQ);
       TOKEN_SEQ_TOKENS_RAW (seq) = v;
       const char *s = token_seq_to_string (seq);
@@ -16048,7 +16389,9 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       vec<cp_token, va_gc> *v = seq_arg (1);
       RETURN_IF_FAILED;
       HOST_WIDE_INT r;
-      if (op == 0)
+      if (op == 5)
+	r = native_failure_p (v);
+      else if (op == 0)
 	r = v->length ();
       else if (v->is_empty ())
 	return fail ("empty token sequence");
@@ -16172,12 +16515,13 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       RETURN_IF_FAILED;
       vec<cp_token, va_gc> *v = seq_arg (2);
       RETURN_IF_FAILED;
+      /* std::meta::native_call has checked that this is source text.  */
       std::string text;
-      if (!token_seq_source_text (loc, v, text))
+      if (!vec_safe_is_empty (v) && !token_seq_source_text (loc, v, text))
 	{
-	  tree seq = make_node (TOKEN_SEQ);
-	  TOKEN_SEQ_TOKENS_RAW (seq) = v;
-	  text = token_seq_to_string (seq);
+	  fail ("argument of %<native_call%> is not one piece of source "
+		"text");
+	  return t;
 	}
       /* Not during a speculative evaluation: the call may have effects
 	 and its result may change.  */
@@ -16187,10 +16531,22 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 	  return t;
 	}
       std::string result;
-      if (!native_call (loc, fn, text, result))
+      bool ok;
+      if (!native_call (loc, fn, text, result, ok))
 	{
 	  *non_constant_p = true;
 	  return t;
+	}
+      if (!ok)
+	{
+	  cp_token tok;
+	  memset (&tok, 0, sizeof tok);
+	  tok.type = CPP_OTHER;
+	  tok.keyword = RID_MAX;
+	  tok.location = BUILTINS_LOCATION;
+	  tok.u.value = build_string (result.length (), result.c_str ());
+	  vec_safe_push (dst, tok);
+	  return build_token_seq_reflection (loc, dst);
 	}
       lex_text_into_tokens (loc, result, dst);
       return build_token_seq_reflection (loc, dst);
@@ -21215,6 +21571,7 @@ cp_parser_compound_statement (cp_parser *parser, tree in_statement_expr,
 {
   tree compound_stmt;
   matching_braces braces;
+  cp_token *open_brace = cp_lexer_peek_token (parser->lexer);
 
   /* Consume the `{'.  */
   if (!braces.require_open (parser))
@@ -21231,6 +21588,18 @@ cp_parser_compound_statement (cp_parser *parser, tree in_statement_expr,
   /* Parse an (optional) statement-seq.  */
   cp_parser_statement_seq_opt (parser, in_statement_expr);
 
+  if (function_body)
+    {
+      cp_parser_check_macro_escape (parser, open_brace,
+				    "function definition");
+      if (cp_lexer_next_token_is (parser->lexer, CPP_EOF)
+	  && cfun && cp_function_chain->block_deferred)
+	inform (open_brace->location, "a macro call in this function "
+		"template waits for the instantiation with the rest of its "
+		"block; the block is delimited by the braces of the source, "
+		"so a brace opened before the call cannot be closed by its "
+		"expansion");
+    }
   /* Consume the `}'.  */
   braces.require_close (parser);
 
@@ -21308,6 +21677,11 @@ cp_parser_statement_seq_opt (cp_parser* parser, tree in_statement_expr)
     = parser->omp_for_parse_state;
   bool in_omp_loop_block
     = omp_for_parse_state ? omp_for_parse_state->want_nested_loop : false;
+  /* The marks before statements with dependent operators made here get
+     the end of this statement-seq.  */
+  auto_vec<unsigned, 4> marks;
+  temp_override<vec<unsigned> *> ovm (cp_operator_marks_in_block,
+				      flag_proc_macro ? &marks : NULL);
 
   /* Scan statements until there aren't any more.  */
   while (true)
@@ -21321,7 +21695,17 @@ cp_parser_statement_seq_opt (cp_parser* parser, tree in_statement_expr)
 	  || token->type == CPP_EOF
 	  || token->type == CPP_PRAGMA_EOL
 	  || (token->type == CPP_KEYWORD && token->keyword == RID_AT_END))
-	break;
+	{
+	  for (unsigned m : marks)
+	    {
+	      late_macro_entry &e = (*late_macro_table)[m];
+	      e.op_close = token;
+	      if (cp_token_buffer_id (e.op_start) != cp_token_buffer_id (token))
+		/* Not in one buffer: the tokens have to be taken now.  */
+		e.toks = cp_pristine_tokens (e.op_start, token);
+	    }
+	  break;
+	}
 
       /* If we are in a compound statement and find 'else' then
 	 something went wrong.  */
@@ -30954,10 +31338,13 @@ cp_parser_namespace_definition (cp_parser* parser)
 
   /* Look for the `{' to validate starting the namespace.  */
   matching_braces braces;
+  cp_token *open_brace = cp_lexer_peek_token (parser->lexer);
   if (braces.require_open (parser))
     {
       /* Parse the body of the namespace.  */
       cp_parser_namespace_body (parser);
+      cp_parser_check_macro_escape (parser, open_brace,
+				    "namespace definition");
 
       /* Look for the final `}'.  */
       braces.require_close (parser);
@@ -36745,6 +37132,7 @@ cp_parser_class_specifier (cp_parser* parser)
 
   /* Look for the `{'.  */
   matching_braces braces;
+  cp_token *open_brace = cp_lexer_peek_token (parser->lexer);
   if (!braces.require_open (parser))
     {
       if (metaclass)
@@ -36857,6 +37245,7 @@ cp_parser_class_specifier (cp_parser* parser)
   parser->omp_begin_declare_variant_map = save_variant_map;
 
   /* Look for the trailing `}'.  */
+  cp_parser_check_macro_escape (parser, open_brace, "class definition");
   closing_brace = braces.require_close (parser);
   /* Look for trailing attributes to apply to this class.  */
   if (cp_parser_allow_gnu_extensions_p (parser))

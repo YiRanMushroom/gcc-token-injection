@@ -935,3 +935,28 @@ cb_read_pch (cpp_reader *pfile, const char *name,
      process any #pragma directives encountered while preprocessing.  */
   c_init_preprocess ();
 }
+
+/* -ftoken-injection: text made during compilation (std::meta::tokenize,
+   the result of a native function) is lexed, not preprocessed: no macro
+   expansion and no directives.  Switch that mode on before the first
+   token of such a buffer is read and off after its CPP_EOF, which leaves
+   the buffer for us to pop.  */
+
+void
+c_cpp_lex_only (cpp_reader *pfile, bool on)
+{
+  if (on)
+    {
+      pfile->state.prevent_expansion++;
+      /* As if looking for the '(' of a function-like macro: a '#' at the
+	 start of a line is a token, and the end of the buffer does not
+	 move on to the buffer below.  */
+      pfile->state.parsing_args = 1;
+    }
+  else
+    {
+      pfile->state.parsing_args = 0;
+      pfile->state.prevent_expansion--;
+      _cpp_pop_buffer (pfile);
+    }
+}
