@@ -7835,7 +7835,10 @@ eval_bases_of (location_t loc, const constexpr_ctx *ctx, tree r,
   r = maybe_strip_typedefs (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   if (CLASS_TYPE_P (r)
-      && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+      /* P4380R1 2.4: the bases of a class that is being defined are
+	 known (decorators run on the open class).  */
+      && ((flag_token_injection && TYPE_BEING_DEFINED (r))
+	  || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_bases_of (loc, ctx, r, actx, call, non_constant_p,
 			     jump_target, METAFN_BASES_OF, fun);
@@ -7922,7 +7925,10 @@ eval_subobjects_of (location_t loc, const constexpr_ctx *ctx, tree r,
   r = maybe_strip_typedefs (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   if (CLASS_TYPE_P (r)
-      && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+      /* P4380R1 2.4: the bases of a class that is being defined are
+	 known (decorators run on the open class).  */
+      && ((flag_token_injection && TYPE_BEING_DEFINED (r))
+	  || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_bases_of (loc, ctx, r, actx, call, non_constant_p,
 			     jump_target, METAFN_BASES_OF, fun);
@@ -8001,7 +8007,10 @@ eval_has_inaccessible_bases (location_t loc, const constexpr_ctx *ctx,
   r = maybe_strip_typedefs (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   if (CLASS_TYPE_P (r)
-      && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+      /* P4380R1 2.4: the bases of a class that is being defined are
+	 known (decorators run on the open class).  */
+      && ((flag_token_injection && TYPE_BEING_DEFINED (r))
+	  || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_bases_of (loc, ctx, r, actx, call, non_constant_p,
 			     jump_target, METAFN_HAS_INACCESSIBLE_BASES, fun);

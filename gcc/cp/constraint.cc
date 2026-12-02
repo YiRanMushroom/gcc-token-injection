@@ -1912,6 +1912,10 @@ note_failed_type_completion (tree t, tsubst_flags_t complain)
     {
       if (!CLASS_TYPE_P (t))
 	return;
+      /* X2: a decorator that asks for the completion of the class it runs
+	 on, which is open, fails as expected.  */
+      if (cxx_decorator_evaluation && TYPE_BEING_DEFINED (t))
+	return;
       t = TYPE_MAIN_DECL (t);
     }
   if (!(complain & tf_error)

@@ -39678,7 +39678,8 @@ cp_injections_to_ops (tree queue, tree target, int mode,
 	      ok = false;
 	      continue;
 	    }
-	  ops->safe_push ({ mode == 1 ? 9 : 2, seq, NULL_TREE, NULL_TREE });
+	  ops->safe_push ({ mode == 1 ? 9 : 2, seq, NULL_TREE, NULL_TREE,
+			    EXPR_LOCATION (e) });
 	  continue;
 	}
       ops->safe_push ({ 3, seq, NULL_TREE, ns, EXPR_LOCATION (e) });
@@ -40412,6 +40413,7 @@ cp_decorator_define_outside (tree ns, tree tokens, location_t loc)
   cp_token_cache *cache = cp_materialize_injection (tokens, loc, false);
   if (!cache)
     return;
+  injected_buffers->last ().decorator = true;
   location_t saved_loc = input_location;
   ++function_depth;
   push_to_top_level ();
@@ -40436,19 +40438,6 @@ cp_decorator_define_outside (tree ns, tree tokens, location_t loc)
   --function_depth;
   input_location = saved_loc;
 }
-/* define_outside (TOKENS, NS) from a decorator of the completed
-   specialization ENTITY (allowed by cp_spec_define_outside_ok): into NS or
-   the namespace that encloses the class.  */
-
-static void
-cp_spec_define_outside (tree entity, tree ns, tree tokens, location_t loc)
-{
-  if (!ns)
-    ns = decl_namespace_context (TYPE_P (entity) ? TYPE_MAIN_DECL (entity)
-				 : entity);
-  cp_decorator_define_outside (ns, tokens, loc);
-}
-
 /* on_derived (user decision): class (main variant; for a class template
    the type of its most general template) -> TREE_LIST, in order of
    attachment, purpose the location, value the metafunction.  */
@@ -41059,7 +41048,14 @@ cp_decorated_mark (int where)
   if (where == 0)
     return NAMESPACE_LEVEL (current_namespace)->names;
   if (where == 1)
-    return TYPE_FIELDS (current_class_type);
+    {
+      /* Members are put in front of TYPE_FIELDS, TYPE_DECLs at its end
+	 (finish_member_declaration): the head and the last field.  */
+      tree last = TYPE_FIELDS (current_class_type);
+      while (last && DECL_CHAIN (last))
+	last = DECL_CHAIN (last);
+      return build_tree_list (TYPE_FIELDS (current_class_type), last);
+    }
   return current_binding_level->names;
 }
 
@@ -41068,11 +41064,22 @@ cp_decorated_mark (int where)
    preference.  */
 
 static tree
-cp_decorated_new_entity (int where, tree mark)
+cp_decorated_new_entity (int where, tree mark, const char **other = NULL)
 {
   tree cls = NULL_TREE, fn = NULL_TREE, alias = NULL_TREE, var = NULL_TREE;
   tree tmpl = NULL_TREE;
-  for (tree d = cp_decorated_mark (where); d && d != mark; d = DECL_CHAIN (d))
+  /* The new declarations: in front of the old head and, in a class, after
+     the old last field.  */
+  auto_vec<tree> decls;
+  tree head = where == 1 ? TREE_PURPOSE (mark) : mark;
+  for (tree d = (where == 1 ? TYPE_FIELDS (current_class_type)
+		 : cp_decorated_mark (where));
+       d && d != head; d = DECL_CHAIN (d))
+    decls.safe_push (d);
+  if (where == 1 && TREE_VALUE (mark))
+    for (tree d = DECL_CHAIN (TREE_VALUE (mark)); d; d = DECL_CHAIN (d))
+      decls.safe_push (d);
+  for (tree d : decls)
     switch (TREE_CODE (d))
       {
       case TEMPLATE_DECL:
@@ -41086,9 +41093,19 @@ cp_decorated_new_entity (int where, tree mark)
 	  {
 	    if (CLASS_TYPE_P (TREE_TYPE (d)) && !cls)
 	      cls = TREE_TYPE (d);
+	    else if (TREE_CODE (TREE_TYPE (d)) == ENUMERAL_TYPE && other)
+	      *other = "enumerations";
 	  }
 	else if (!alias)
 	  alias = d;
+	break;
+      case NAMESPACE_DECL:
+	if (other)
+	  *other = "namespaces";
+	break;
+      case CONCEPT_DECL:
+	if (other)
+	  *other = "concepts";
 	break;
       case FUNCTION_DECL:
 	if (!DECL_ARTIFICIAL (d) && !fn)
@@ -41834,6 +41851,7 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
   /* What the decorators queue waits for the end of the declaration (for a
      member: of the outermost class).  */
   ++decorator_fin_hold;
+  int errs = errorcount;
   plain ();
   decorator_pending_decl = saved;
   if (!p.entity)
@@ -41841,11 +41859,14 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
       /* No place took the decorators: they run on what the declaration
 	 added to its scope (a member, an alias, a class that is only
 	 declared, ...).  */
-      tree entity = cp_decorated_new_entity (where, mark);
-      if (!entity)
-	error_at (loc, "a decorator must be followed by a declaration");
-      else
+      const char *other = NULL;
+      tree entity = cp_decorated_new_entity (where, mark, &other);
+      if (entity)
 	cp_decorators_run (parser, &p, entity);
+      else if (other)
+	error_at (loc, "decorators on %s are not implemented yet", other);
+      else if (errorcount == errs)
+	error_at (loc, "a decorator must be followed by a declaration");
     }
   if (p.entity && parser->lexer == p.lexer
       && p.first < parser->lexer->next_token)
@@ -48971,6 +48992,10 @@ cp_parser_single_declaration (cp_parser* parser,
      template after its template-head.  */
   tree tmpl_decorators = NULL_TREE, tmpl_class_specs = NULL_TREE;
   cp_token *tmpl_first = NULL;
+  /* X2: the decorators of an explicit specialization of a class template,
+     which is a class like any other.  */
+  decorator_pending spec_decorators = {};
+  decorator_pending *saved_pending = decorator_pending_decl;
   location_t tmpl_loc = UNKNOWN_LOCATION;
 
   /* This function is only used when processing a template
@@ -48997,7 +49022,23 @@ cp_parser_single_declaration (cp_parser* parser,
 		      "implemented yet");
 	    TREE_VEC_ELT (exprs, i) = error_mark_node;
 	  }
-      if (cp_parser_next_is_class_key (parser))
+      if (cp_parser_next_is_class_key (parser)
+	  && explicit_specialization_p && TREE_VEC_LENGTH (exprs))
+	{
+	  /* Its decorators run on it at its closing brace
+	     (cp_decorated_class_closing).  */
+	  vec_safe_push (decorator_roots, exprs);
+	  spec_decorators.exprs = exprs;
+	  spec_decorators.loc = loc;
+	  spec_decorators.where = 0;
+	  spec_decorators.lexer = parser->lexer;
+	  spec_decorators.first = parser->lexer->next_token;
+	  spec_decorators.class_key = cp_decorated_class_key (parser);
+	  spec_decorators.fin_at = vec_safe_length (decorator_fin_queue);
+	  decorator_pending_decl = &spec_decorators;
+	  ++decorator_fin_hold;
+	}
+      else if (cp_parser_next_is_class_key (parser))
 	{
 	  if (TREE_VEC_LENGTH (exprs))
 	    {
@@ -49025,6 +49066,16 @@ cp_parser_single_declaration (cp_parser* parser,
 				 | CP_PARSER_FLAGS_TYPENAME_OPTIONAL),
 				&decl_specifiers,
 				&declares_class_or_enum);
+  if (spec_decorators.exprs)
+    {
+      decorator_pending_decl = saved_pending;
+      if (!spec_decorators.entity)
+	error_at (spec_decorators.loc, "a decorated explicit specialization "
+		  "must be a class definition");
+      --decorator_fin_hold;
+      cp_fin_drain (parser);
+      decorator_roots->pop ();
+    }
   if (tmpl_class_specs)
     {
       /* Its decorators run per instantiation: with
