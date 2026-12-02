@@ -5186,6 +5186,9 @@ cp_parser_new (cp_lexer *lexer)
    outermost class is complete.  */
 static GTY(()) vec<injected_buffer, va_gc> *injected_buffers;
 
+/* The macro evaluated last, for the buffer of its expansion.  */
+static GTY(()) tree cp_macro_last_fn;
+
 /* Token reflections of code parsed from injected tokens (a copy of user
    code that a decorator or macro re-emits, a queued injection): for each
    injected buffer whose pristine tokens have been appended to
@@ -5314,7 +5317,8 @@ cp_current_injection_buffer (void)
    innermost first.  Start with *IT == -2.  */
 
 bool
-next_token_injection_site (int *it, location_t *loc, tree *macro)
+next_token_injection_site (int *it, location_t *loc, tree *macro,
+			   location_t *decl_site)
 {
   int i = *it;
   if (i == -2)
@@ -5324,6 +5328,18 @@ next_token_injection_site (int *it, location_t *loc, tree *macro)
   *loc = (*injected_buffers)[i].site;
   *macro = (*injected_buffers)[i].macro;
   *it = (*injected_buffers)[i].parent;
+  /* A macro declared by the result of decorators: where they were.  */
+  if (decl_site)
+    {
+      *decl_site = UNKNOWN_LOCATION;
+      if (tree fn = (*injected_buffers)[i].macro_fn)
+	{
+	  int d = get_discriminator_from_loc (DECL_SOURCE_LOCATION (fn));
+	  if (d > 0 && (unsigned) d <= injected_buffers->length ()
+	      && (*injected_buffers)[d - 1].decorator)
+	    *decl_site = (*injected_buffers)[d - 1].site;
+	}
+    }
   return true;
 }
 
@@ -5781,7 +5797,10 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 	(*buf)[k].purged_p = true;
     }
   injected_buffer b
-    = { buf, site, cp_current_injection_buffer (), macro, pristine };
+    = { buf, site, cp_current_injection_buffer (), macro, pristine,
+	macro && cp_macro_last_fn && DECL_NAME (cp_macro_last_fn) == macro
+	? cp_macro_last_fn : NULL_TREE, false };
+  cp_macro_last_fn = NULL_TREE;
   vec_safe_push (injected_buffers, b);
   return cp_token_cache_new (buf->address () + splice_p,
 			     buf->address () + buf->length () - 1);
@@ -7132,6 +7151,7 @@ cp_macro_evaluate (tree decl, tree name, location_t site, location_t name_loc,
 						tf_warning_or_error);
 	    if (!error_operand_p (call))
 	      result = cxx_constant_value (call);
+	    cp_macro_last_fn = fn;
 	  }
       }
     macro_contexts.pop ();
@@ -38452,6 +38472,7 @@ cp_parser_metaclass_final (cp_parser *parser, int where, tree seq,
   cp_token_cache *cache = cp_materialize_injection (seq, loc, where == 1);
   if (!cache)
     return;
+  injected_buffers->last ().decorator = true;
   cp_parser_push_lexer_for_tokens (parser, cache);
   if (where == 1)
     cp_parser_member_specification_opt (parser);
@@ -38729,6 +38750,9 @@ static GTY(()) hash_map<tree, tree> *decorated_templates;
    a variable), error_mark_node if the transformation failed, or
    NULL_TREE while it is being transformed.  */
 static GTY(()) hash_map<tree, tree> *decorated_specializations;
+/* The reserved names of the transformed members of decorated member
+   templates, and the specialization each is for.  */
+static GTY(()) hash_map<tree, tree> *decorated_reserved_names;
 
 /* The declaration DECL of a function or variable template has been parsed
    with the decorators EXPRS before it; WRITTEN is its tokens after them.  */
@@ -39109,6 +39133,9 @@ cp_decorated_transform (tree spec)
 			      i ? suffix : "", NULL);
 	    tree reserved = get_identifier (r);
 	    free (r);
+	    if (!decorated_reserved_names)
+	      decorated_reserved_names = hash_map<tree, tree>::create_ggc (8);
+	    decorated_reserved_names->put (reserved, spec);
 	    cp_decorated_parse_class (cls, DECL_TEMPLATE_PARMS (tmpl), args,
 				      seq, name, reserved, loc);
 	    e = cp_decorated_class_entity (cls, reserved);
@@ -39145,6 +39172,19 @@ cp_decorated_transform (tree spec)
   }
   decorated_specializations->put (spec, result);
   return result;
+}
+
+/* The specialization of a decorated member template whose transformed
+   members are named NAME (__decorated_...), or NULL_TREE: diagnostics
+   show it instead.  */
+
+tree
+cp_decorated_spec_of_name (tree name)
+{
+  if (!decorated_reserved_names || !name)
+    return NULL_TREE;
+  tree *p = decorated_reserved_names->get (name);
+  return p ? *p : NULL_TREE;
 }
 
 /* SPEC, a specialization of a decorated function template, is named as a

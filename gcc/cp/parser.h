@@ -157,6 +157,10 @@ struct GTY(()) injected_buffer {
   tree macro;
   /* M7: a copy of TOKENS made before they are parsed (-fproc-macro).  */
   vec<cp_token, va_gc> *pristine;
+  /* For the expansion of a macro call: the macro that was evaluated.  */
+  tree macro_fn;
+  /* The final result of the decorators of a declaration.  */
+  bool decorator;
 };
 
 struct cp_token_ident

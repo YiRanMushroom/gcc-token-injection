@@ -5328,6 +5328,28 @@ select_method_for_call (tree instance, tree fns, vec<tree, va_gc> **args,
   return fn == error_mark_node ? NULL_TREE : fn;
 }
 
+/* X2: the note for DC, a specialization of a decorated function template
+   discarded because its transformed form was not accepted.  */
+
+static void
+decorated_discard_inform (tree dc)
+{
+  tree t = cp_decorated_transform (dc);
+  if (t && t != error_mark_node)
+    for (tree f : lkp_range (t))
+      if (TREE_CODE (f) == FUNCTION_DECL && macro_expr_annotation (f))
+	{
+	  inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: its "
+		  "transformed form is an expression macro, which a function "
+		  "call does not select", dc);
+	  inform (DECL_SOURCE_LOCATION (f), "the expression macro %qD",
+		  f);
+	  return;
+	}
+  inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: its "
+	  "transformed form does not accept the arguments", dc);
+}
+
 /* Return an expression for a call to FN (a namespace-scope function,
    or a static member function) with the ARGS.  This may change
    ARGS.  */
@@ -5388,8 +5410,7 @@ build_new_function_call (tree fn, vec<tree, va_gc> **args,
 		 "candidates were discarded after their decorators "
 		 "transformed them", fn);
 	  for (tree dc : decorated_discarded)
-	    inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: its "
-		    "transformed form does not accept the arguments", dc);
+	    decorated_discard_inform (dc);
 	}
       return error_mark_node;
     }
@@ -5656,8 +5677,7 @@ decorated_operator_call (z_candidate **candp, z_candidate *&candidates,
 		 "candidates were discarded after their decorators "
 		 "transformed them", discarded[0]);
 	  for (tree dc : discarded)
-	    inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: "
-		    "its transformed form does not accept the arguments", dc);
+	    decorated_discard_inform (dc);
 	}
       return error_mark_node;
     }
@@ -12584,9 +12604,7 @@ build_new_method_call (tree instance, tree fns, vec<tree, va_gc> **args,
 		     "candidates were discarded after their decorators "
 		     "transformed them", decorated_discarded[0]);
 	      for (tree dc : decorated_discarded)
-		inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: "
-			"its transformed form does not accept the arguments",
-			dc);
+		decorated_discard_inform (dc);
 	    }
 	  call = error_mark_node;
 	  if (fn_p)
