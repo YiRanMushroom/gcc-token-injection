@@ -38615,6 +38615,124 @@ cp_decorated_new_entity (int where, tree mark)
    location).  */
 static GTY(()) hash_map<tree, tree> *decorated_class_voids;
 
+/* The most general templates of the class templates (and their partial
+   specializations) that have void decorators after the template-head:
+   their specializations are completed before they are used as template
+   arguments (cp_decorated_complete_args).  */
+static GTY(()) hash_set<tree> *decorated_class_templates;
+
+/* Complete the class type T (a main variant) if it is an implicit
+   specialization of a class template with void decorators that is not
+   complete yet, so that its decorators have run (and what they inject is
+   visible) from here on.  A specialization that is being instantiated or
+   defined (a member std::unique_ptr<Node<T>> of Node<T>) is skipped: it is
+   completed by whoever started it.  */
+
+static void
+cp_decorated_complete_class (tree t)
+{
+  if (!CLASSTYPE_TEMPLATE_INFO (t)
+      || !CLASSTYPE_IMPLICIT_INSTANTIATION (t)
+      || COMPLETE_TYPE_P (t)
+      || TYPE_BEING_DEFINED (t)
+      || dependent_type_p (t))
+    return;
+  tree tmpl = CLASSTYPE_TI_TEMPLATE (t);
+  if (!tmpl || TREE_CODE (tmpl) != TEMPLATE_DECL
+      || !decorated_class_templates->contains (most_general_template (tmpl)))
+    return;
+  complete_type (t);
+}
+
+/* (a) T is named as a type itself (the type of a declaration, a type-id,
+   the return type of a declared function): complete it if it is, after
+   removing cv-qualifiers and array bounds, a specialization of a class
+   template with void decorators.  Under a pointer or a reference
+   (Box<long>* p;) it is not completed.  */
+
+void
+cp_decorated_complete_type (tree t)
+{
+  if (!decorated_class_templates || !t || !TYPE_P (t))
+    return;
+  while (TREE_CODE (t) == ARRAY_TYPE)
+    t = TREE_TYPE (t);
+  t = TYPE_MAIN_VARIANT (t);
+  if (CLASS_TYPE_P (t))
+    cp_decorated_complete_class (t);
+}
+
+/* (b) Complete every specialization of a class template with void
+   decorators that the template argument T mentions in any form: itself,
+   cv-qualified, under pointers, references, pointers to member, arrays,
+   in function types, nested in the template arguments of other class
+   specializations (pair<Box<long>*, int>).  Inner ones first.  */
+
+static void
+cp_decorated_complete_mentioned (tree t)
+{
+  if (!t)
+    return;
+  if (TREE_CODE (t) == TREE_VEC)
+    {
+      for (int i = 0; i < TREE_VEC_LENGTH (t); ++i)
+	cp_decorated_complete_mentioned (TREE_VEC_ELT (t, i));
+      return;
+    }
+  if (ARGUMENT_PACK_P (t))
+    {
+      cp_decorated_complete_mentioned (ARGUMENT_PACK_ARGS (t));
+      return;
+    }
+  if (!TYPE_P (t))
+    return;
+  switch (TREE_CODE (t))
+    {
+    case POINTER_TYPE:
+    case REFERENCE_TYPE:
+    case ARRAY_TYPE:
+      cp_decorated_complete_mentioned (TREE_TYPE (t));
+      return;
+    case OFFSET_TYPE:
+      cp_decorated_complete_mentioned (TYPE_OFFSET_BASETYPE (t));
+      cp_decorated_complete_mentioned (TREE_TYPE (t));
+      return;
+    case FUNCTION_TYPE:
+    case METHOD_TYPE:
+      cp_decorated_complete_mentioned (TREE_TYPE (t));
+      for (tree p = TYPE_ARG_TYPES (t); p && p != void_list_node;
+	   p = TREE_CHAIN (p))
+	cp_decorated_complete_mentioned (TREE_VALUE (p));
+      return;
+    default:
+      break;
+    }
+  if (TYPE_PTRMEMFUNC_P (t))
+    {
+      cp_decorated_complete_mentioned (TYPE_PTRMEMFUNC_FN_TYPE (t));
+      return;
+    }
+  t = TYPE_MAIN_VARIANT (t);
+  if (!CLASS_TYPE_P (t))
+    return;
+  if (CLASSTYPE_TEMPLATE_INFO (t))
+    cp_decorated_complete_mentioned (CLASSTYPE_TI_ARGS (t));
+  cp_decorated_complete_class (t);
+}
+
+/* ARGS (all levels) are about to be used to look up or instantiate a
+   specialization (lookup_template_class, instantiate_template): complete
+   the specializations of class templates with void decorators that they
+   mention first (user decision 2026-12-02, "Instantiation order for void
+   decorators").  */
+
+void
+cp_decorated_complete_args (tree args)
+{
+  if (decorated_class_templates && args)
+    cp_decorated_complete_mentioned (args);
+}
+
 /* instantiate_class_template has completed TYPE, a specialization of the
    class template whose pattern is PATTERN, with ARGS: run its void
    decorators, once per specialization.  */
@@ -46339,6 +46457,14 @@ cp_parser_single_declaration (cp_parser* parser,
 	  decorated_class_voids->put (TYPE_MAIN_VARIANT (type),
 				      build_tree_list (tmpl_class_voids,
 						       size_int (tmpl_loc)));
+	  if (CLASSTYPE_TEMPLATE_INFO (type)
+	      && TREE_CODE (CLASSTYPE_TI_TEMPLATE (type)) == TEMPLATE_DECL)
+	    {
+	      if (!decorated_class_templates)
+		decorated_class_templates = hash_set<tree>::create_ggc (16);
+	      decorated_class_templates->add
+		(most_general_template (CLASSTYPE_TI_TEMPLATE (type)));
+	    }
 	}
       decorator_roots->pop ();
     }
