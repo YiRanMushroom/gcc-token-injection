@@ -1406,9 +1406,19 @@ cp_lexer_get_preprocessor_token (unsigned flags, cp_token *token)
 	 interpolators; it is still an error outside of a token sequence
 	 literal.  */
       if (token->type == CPP_OPEN_BRACE && (tokseq_depth || after_reflect_op))
-	++tokseq_depth;
+	{
+	  /* The tokens of a token sequence literal are not module
+	     directives of this translation unit: `import x;` at the start
+	     of a line inside one is three tokens (rejected if they are
+	     ever injected, cp_reject_module_tokens).  */
+	  if (tokseq_depth++ == 0 && modules_p ())
+	    cpp_set_module_directives (parse_in, false);
+	}
       else if (token->type == CPP_CLOSE_BRACE && tokseq_depth)
-	--tokseq_depth;
+	{
+	  if (--tokseq_depth == 0 && modules_p ())
+	    cpp_set_module_directives (parse_in, true);
+	}
       else if (token->type == CPP_OTHER && tokseq_depth == 0)
 	{
 	  error_at (token->location, "stray %qc in program", '\\');
@@ -5642,6 +5652,118 @@ cp_make_location (location_t caret, location_t start, location_t finish)
      nullptr, dc);
 }
 
+/* Tokens produced by metaprogramming come after preprocessing and after
+   dependency scanning, so they cannot change the module structure of the
+   translation unit (owner decision).  Report every module-declaration
+   and import-declaration in the N tokens SRC about to be injected at
+   SITE, recognized as at the start of a line (P1857): at the start of a
+   declaration or statement (the first token, or after `;`, `{`, `}`),
+   optionally after `export`, `module` followed by `;`, `:` or an
+   identifier, or `import` followed by an identifier, `<`, a string or
+   `:`; also the module directive keywords of the preprocessor wherever
+   they are.  Tokens inside a nested token sequence literal are data and
+   are not looked at.  Set DROP[I] for the tokens of each rejected
+   declaration, through its `;`.  Return true if any was found.  */
+
+/* Whether the last cp_materialize_injection rejected a module or import
+   declaration (its semicolon is left as an empty declaration).  */
+static bool cp_injection_rejected_module_tokens;
+
+static bool
+cp_reject_module_tokens (vec<cp_token, va_gc> *src, unsigned n,
+			 location_t site, auto_vec<bool> &drop)
+{
+  bool any = false;
+  unsigned literal_depth = 0;
+  bool start = true;
+  for (unsigned i = 0; i < n; ++i)
+    {
+      const cp_token &tok = (*src)[i];
+      if (literal_depth)
+	{
+	  if (tok.type == CPP_OPEN_BRACE)
+	    ++literal_depth;
+	  else if (tok.type == CPP_CLOSE_BRACE)
+	    --literal_depth;
+	  start = false;
+	  continue;
+	}
+      if (tok.type == CPP_OPEN_BRACE && i > 0
+	  && (*src)[i - 1].type == CPP_REFLECT_OP)
+	{
+	  literal_depth = 1;
+	  continue;
+	}
+      int kind = 0;		/* 1 module, 2 import.  */
+      unsigned first = i, k = i;
+      if (cp_token_is_module_directive (const_cast<cp_token *> (&tok)))
+	{
+	  kind = tok.keyword == RID__MODULE ? 1 : 2;
+	  if (tok.keyword == RID__EXPORT && i + 1 < n
+	      && (*src)[i + 1].keyword == RID__MODULE)
+	    kind = 1;
+	}
+      else if (start)
+	{
+	  if (tok.type == CPP_KEYWORD && tok.keyword == RID_EXPORT)
+	    ++k;
+	  if (k + 1 < n && (*src)[k].type == CPP_NAME)
+	    {
+	      tree id = (*src)[k].u.value;
+	      cpp_ttype next = (*src)[k + 1].type;
+	      if (id_equal (id, "module")
+		  && (next == CPP_SEMICOLON || next == CPP_COLON
+		      || next == CPP_NAME))
+		kind = 1;
+	      else if (id_equal (id, "import")
+		       && (next == CPP_NAME || next == CPP_LESS
+			   || next == CPP_COLON || next == CPP_STRING
+			   || next == CPP_HEADER_NAME))
+		kind = 2;
+	    }
+	}
+      start = (tok.type == CPP_SEMICOLON || tok.type == CPP_OPEN_BRACE
+	       || tok.type == CPP_CLOSE_BRACE);
+      if (!kind)
+	continue;
+      if (!any)
+	drop.safe_grow_cleared (n);
+      any = true;
+      {
+	auto_diagnostic_group d;
+	const cp_token &at = (*src)[k];
+	if (kind == 1)
+	  error_at (at.location,
+		    "a module-declaration cannot come from injected tokens");
+	else
+	  error_at (at.location,
+		    "an import-declaration cannot come from injected tokens; "
+		    "write the import in the source file");
+	inform (site, "the tokens are injected here");
+      }
+      /* Drop the declaration up to its semicolon, which stays as an
+	 empty declaration (a pragma end of line of the preprocessor's
+	 form goes too).  */
+      unsigned j = first;
+      for (; j < n; ++j)
+	{
+	  if ((*src)[j].type == CPP_SEMICOLON)
+	    break;
+	  drop[j] = true;
+	  if ((*src)[j].type == CPP_PRAGMA_EOL)
+	    break;
+	}
+      /* A directive of the preprocessor's form ends with a pragma end of
+	 line after its semicolon.  */
+      if (j + 1 < n && (*src)[j].type == CPP_SEMICOLON
+	  && (*src)[j + 1].type == CPP_PRAGMA_EOL)
+	drop[++j] = true;
+      i = j;
+      start = true;
+    }
+  return any;
+}
+
 static cp_token_cache *
 cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 			  tree macro = NULL_TREE,
@@ -5650,6 +5772,9 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 {
   vec<cp_token, va_gc> *src = seq ? TOKEN_SEQ_TOKENS (seq) : NULL;
   unsigned n = vec_safe_length (src);
+  auto_vec<bool> drop;
+  bool any_dropped = cp_reject_module_tokens (src, n, site, drop);
+  cp_injection_rejected_module_tokens = any_dropped;
   vec<cp_token, va_gc> *buf = NULL;
   vec_alloc (buf, n + 9);
   if (splice_p)
@@ -5724,6 +5849,8 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
     {
       if (pieces)
 	pos.quick_push (buf->length ());
+      if (any_dropped && drop[i])
+	continue;
       const cp_token &tok = (*src)[i];
       /* A placeholder for an interpolator does not survive the evaluation
 	 of its literal.  (The backslash of a nested literal's interpolator
@@ -5853,6 +5980,17 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
     pos.quick_push (buf->length ());
   if (extra && (buf->is_empty () || buf->last ().type != CPP_SEMICOLON))
     vec_safe_push (buf, *extra);
+  if (buf->is_empty () && any_dropped)
+    {
+      /* Everything was a rejected module or import declaration: an empty
+	 declaration, so that the callers still get tokens.  */
+      cp_token semi;
+      memset (&semi, 0, sizeof semi);
+      semi.type = CPP_SEMICOLON;
+      semi.keyword = RID_MAX;
+      semi.location = site;
+      vec_safe_push (buf, semi);
+    }
   if (buf->is_empty ())
     return NULL;
 
@@ -18559,6 +18697,138 @@ native_depend_on_file (const char *path)
    message.  Return false after an error.  CTX is the evaluation that
    runs the call (for reflection queries of the structured interface).  */
 
+/* The native macro libraries loaded in this compilation, in order of
+   loading: those of -fnative-macro-lib= (at the first native_call), those
+   named by std::meta::require_native_library and by the CMIs of imported
+   modules (at the call, at the import).  Never closed.  */
+static vec<void *> native_handles;
+static bool native_cmdline_libs_loaded;
+
+/* Library names already resolved in this compilation, each once
+   (whether it was found or not).  */
+static hash_set<nofree_string_hash> *native_names_seen;
+
+/* The names given to std::meta::require_native_library in this
+   translation unit, in order: written to its CMI (module interface,
+   partition, header unit), so that importers load them too.  */
+static vec<const char *> native_required_names;
+
+/* The names of native macro libraries this translation unit requires, for
+   the CMI (module.cc).  */
+
+vec<const char *> *
+cp_native_required_libraries ()
+{
+  return &native_required_names;
+}
+
+/* The file name of the native macro library NAME: lib<NAME>.so (ELF),
+   lib<NAME>.dylib (Darwin), <NAME>.dll (Windows).  */
+
+static std::string
+native_library_file (const char *name)
+{
+#if defined (_WIN32)
+  return std::string (name) + ".dll";
+#elif defined (__APPLE__)
+  return "lib" + std::string (name) + ".dylib";
+#else
+  return "lib" + std::string (name) + ".so";
+#endif
+}
+
+/* Load the native macro library NAME (a name, not a path) for the module
+   MODULE (null: this translation unit's own std::meta::require_native_library
+   call at LOC), searching the directories of -fnative-macro-path= in order,
+   then CMI_DIR (the directory of the module's CMI) if it is not null.  Once
+   per name and compilation; the loaded file is a dependency (-MD).  Return
+   false after an error.  */
+
+bool
+cp_native_require_library (location_t loc, const char *name,
+			   const char *module, const char *cmi_dir)
+{
+  if (!native_names_seen)
+    native_names_seen = new hash_set<nofree_string_hash>;
+  if (native_names_seen->contains (name))
+    return true;
+  native_names_seen->add (xstrdup (name));
+
+  auto_vec<std::string> dirs;
+  for (const char *d : native_macro_paths)
+    dirs.safe_push (d);
+  if (cmi_dir)
+    dirs.safe_push (*cmi_dir ? cmi_dir : ".");
+
+  std::string file = native_library_file (name);
+  for (const std::string &d : dirs)
+    {
+      std::string path = d;
+      if (!path.empty () && !IS_DIR_SEPARATOR (path.back ()))
+	path += '/';
+      path += file;
+      if (access (path.c_str (), R_OK) != 0)
+	continue;
+      void *h = native_lib_open (loc, path.c_str ());
+      if (!h)
+	{
+	  if (module)
+	    inform (loc, "the library is required by module %qs", module);
+	  return false;
+	}
+      native_handles.safe_push (h);
+      native_depend_on_file (path.c_str ());
+      /* The module's macros call native functions.  */
+      flag_native_call = 1;
+      return true;
+    }
+
+  auto_diagnostic_group d;
+  if (module)
+    error_at (loc, "module %qs requires the native macro library %qs "
+	      "(%qs), which was not found", module, name, file.c_str ());
+  else
+    error_at (loc, "native macro library %qs (%qs) not found", name,
+	      file.c_str ());
+  if (dirs.is_empty ())
+    inform (loc, "no directory was searched; use %<-fnative-macro-path=%>");
+  else
+    {
+      std::string list;
+      for (const std::string &d : dirs)
+	{
+	  if (!list.empty ())
+	    list += ", ";
+	  list += d;
+	}
+      inform (loc, "searched: %s", list.c_str ());
+    }
+  return false;
+}
+
+/* std::meta::require_native_library (NAME), evaluated at LOC: load the
+   library now and record the requirement for this translation unit's
+   CMI.  */
+
+static bool
+native_require_from_call (location_t loc, const std::string &name)
+{
+  if (name.empty () || name.find_first_of ("/\\") != std::string::npos)
+    {
+      error_at (loc, "%<std::meta::require_native_library%>: %qs is not a "
+		"library name (a name like %<mymacros%>, which is looked up "
+		"as %qs)", name.c_str (), native_library_file ("mymacros").c_str ());
+      return false;
+    }
+  bool recorded = false;
+  for (const char *n : native_required_names)
+    if (name == n)
+      recorded = true;
+  if (!recorded)
+    native_required_names.safe_push (xstrdup (name.c_str ()));
+  return cp_native_require_library (loc, name.c_str (), NULL, NULL);
+}
+
 static bool
 native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
 	     vec<cp_token, va_gc> *args, const std::string &text,
@@ -18587,15 +18857,14 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
       return false;
     }
 
-  static vec<void *> handles;
-  static bool loaded;
-  if (!loaded)
+  if (!native_cmdline_libs_loaded)
     {
-      loaded = true;
+      native_cmdline_libs_loaded = true;
       for (const char *path : native_macro_libs)
 	if (void *h = native_lib_open (loc, path))
-	  handles.safe_push (h);
+	  native_handles.safe_push (h);
     }
+  vec<void *> &handles = native_handles;
 
   /* An extern "C" function is found by its plain name, so that a library
      made by another compiler or language can be used.  */
@@ -18608,9 +18877,15 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
       break;
   if (!p)
     {
-      if (native_macro_libs.is_empty ())
+      if (native_macro_libs.is_empty () && handles.is_empty ())
 	error_at (loc, "%<native_call%>: no native macro library is loaded; "
-		  "use %<-fnative-macro-lib=%>");
+		  "use %<-fnative-macro-lib=%> or "
+		  "%<std::meta::require_native_library%>");
+      else if (native_macro_libs.is_empty ())
+	error_at (loc, "%<native_call%>: %qD (symbol %qs) is not defined in "
+		  "the native macro libraries required by "
+		  "%<std::meta::require_native_library%> or imported modules",
+		  fn, sym);
       else
 	error_at (loc, "%<native_call%>: %qD (symbol %qs) is not defined in "
 		  "a library given with %<-fnative-macro-lib=%>", fn, sym);
@@ -18762,6 +19037,9 @@ native_failure_p (vec<cp_token, va_gc> *v)
        12, info: std::meta::entity_of: the reflection of the entity token
        13, info: std::meta::constant_of: reflect_constant of the value of
 	  the value token
+       14, string: std::meta::require_native_library: load the native
+	  macro library of that name and record it for the CMI; returns an
+	  empty sequence
      long __builtin_token_query (int op, info)
        0: the number of tokens
        1: the std::meta::token_kind of the first token
@@ -18982,6 +19260,26 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       if (!vec_safe_is_empty (v) && (*v)[0].location > BUILTINS_LOCATION)
 	l = (*v)[0].location;
       token_injection_diagnostic (l, kind, msg.c_str ());
+      return build_token_seq_reflection (loc, NULL);
+    }
+
+  if (code == CP_BUILT_IN_TOKEN_SEQ && op == 14)
+    {
+      /* std::meta::require_native_library: (14, name).  */
+      std::string lib;
+      tree val = NULL_TREE;
+      int k = eval_token_piece (ctx, loc, CALL_EXPR_ARG (t, 1), &val, lib,
+				non_constant_p, overflow_p, jump_target);
+      RETURN_IF_FAILED;
+      if (k != 2)
+	return fail ("the library name must be a string");
+      /* Not during a speculative evaluation, as for native_call.  */
+      if (!cxx_constexpr_begin_native_call (ctx))
+	{
+	  *non_constant_p = true;
+	  return t;
+	}
+      native_require_from_call (loc, lib);
       return build_token_seq_reflection (loc, NULL);
     }
 
@@ -42937,6 +43235,13 @@ cp_decorator_expand (cp_parser *parser, tree item, tree target,
 	  vec_safe_push (decorator_roots, e);
 	  cp_decorator_expand (parser, e, target, loc, depth + 1, true, final,
 			       attrs);
+	  continue;
+	}
+      /* What is left of a rejected module or import declaration.  */
+      if (cp_injection_rejected_module_tokens
+	  && cp_lexer_next_token_is (parser->lexer, CPP_SEMICOLON))
+	{
+	  cp_lexer_consume_token (parser->lexer);
 	  continue;
 	}
       unsigned n = cp_decorator_skip_attributes (parser, 1);

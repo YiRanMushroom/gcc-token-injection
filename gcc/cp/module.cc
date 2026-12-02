@@ -3928,6 +3928,8 @@ class GTY((chain_next ("%h.parent"), for_user)) module_state {
  private:
   void write_imports (elf_out *to, unsigned *crc_ptr);
   bool read_imports (cpp_reader *, line_maps *);
+  void write_native_libs (elf_out *to, unsigned *crc_ptr);
+  bool read_native_libs ();
 
  private:
   void write_partitions (elf_out *to, unsigned, unsigned *crc_ptr);
@@ -17323,6 +17325,55 @@ module_state::write_imports (elf_out *to, unsigned *crc_ptr)
   dump.outdent ();
 }
 
+/* Token injection: the names of the native macro libraries this
+   translation unit requires (std::meta::require_native_library), so that
+   importers load them.  */
+
+void
+module_state::write_native_libs (elf_out *to, unsigned *crc_ptr)
+{
+  vec<const char *> *names = cp_native_required_libraries ();
+  if (names->is_empty ())
+    return;
+  dump () && dump ("Writing %u native macro libraries", names->length ());
+  bytes_out sec (to);
+  sec.begin ();
+  sec.u (names->length ());
+  for (const char *name : *names)
+    sec.str (name);
+  sec.end (to, to->name (MOD_SNAME_PFX ".nat"), crc_ptr);
+}
+
+/* Load the native macro libraries the module requires, if it has a list:
+   searched in the directories of -fnative-macro-path= and the directory
+   of its CMI, each once per compilation.  */
+
+bool
+module_state::read_native_libs ()
+{
+  if (!from ()->find (MOD_SNAME_PFX ".nat"))
+    return true;
+  bytes_in sec;
+  if (!sec.begin (loc, from (), MOD_SNAME_PFX ".nat"))
+    return false;
+  unsigned count = sec.u ();
+  auto_vec<const char *> names;
+  for (unsigned ix = 0; ix != count && !sec.get_overrun (); ix++)
+    names.safe_push (xstrdup (sec.str (NULL)));
+  if (!sec.end (from ()))
+    return false;
+  const char *cmi = maybe_add_cmi_prefix (filename);
+  const char *base = lbasename (cmi);
+  char *dir = xstrndup (cmi, base - cmi);
+  for (const char *name : names)
+    {
+      dump () && dump ("Requires native macro library %s", name);
+      cp_native_require_library (loc, name, get_flatname (), dir);
+    }
+  free (dir);
+  return true;
+}
+
 bool
 module_state::read_imports (cpp_reader *reader, line_maps *lmaps)
 {
@@ -21473,6 +21524,8 @@ module_state::write_begin (elf_out *to, cpp_reader *reader,
 		   clusters, (bytes + clusters / 2) / (clusters + !clusters));
   trees_out::instrument ();
 
+  write_native_libs (to, &crc);
+
   write_counts (to, counts, &crc);
 
   spaces.release ();
@@ -21747,6 +21800,10 @@ module_state::read_language (bool outermost)
   // instances of these objects in other TUs will be initialized as
   // part of that TU's global initializers.)
   if (ok && counts[MSC_inits] && !read_inits (counts[MSC_inits]))
+    ok = false;
+
+  /* Token injection: load the native macro libraries it requires.  */
+  if (ok && !read_native_libs ())
     ok = false;
 
   function_depth--;

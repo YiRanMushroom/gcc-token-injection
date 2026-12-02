@@ -1160,6 +1160,10 @@ extern void cpp_set_line_map (cpp_reader *, class line_maps *);
 /* Call this to change the selected language standard (e.g. because of
    command line options).  */
 extern void cpp_set_lang (cpp_reader *, enum c_lang);
+/* Token injection: turn the recognition of module directives at the
+   start of a line (P1857) off or on, for the contents of a token
+   sequence literal.  */
+extern void cpp_set_module_directives (cpp_reader *, bool);
 
 /* Set the include paths.  */
 extern void cpp_set_include_chains (cpp_reader *, cpp_dir *, cpp_dir *,

@@ -2128,6 +2128,10 @@ fnative-macro-lib=
 C++ ObjC++ Joined RejectNegative
 -fnative-macro-lib=<path>	Load a library of native metafunctions for std::meta::native_call.  Implies -fnative-call.
 
+fnative-macro-path=
+C++ ObjC++ Joined RejectNegative
+-fnative-macro-path=<dir>	Search <dir> for the native macro libraries that std::meta::require_native_library and imported modules name.  Implies -fnative-call.
+
 fnew-inheriting-ctors
 C++ ObjC++ Var(flag_new_inheriting_ctors) Init(1)
 Implement C++17 inheriting constructor semantics.

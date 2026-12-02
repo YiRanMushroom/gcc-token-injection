@@ -48,6 +48,8 @@ along with GCC; see the file COPYING3.  If not see
 
 /* The arguments of -fnative-macro-lib=, in order.  */
 vec<const char *> native_macro_libs;
+/* The arguments of -fnative-macro-path=, in order.  */
+vec<const char *> native_macro_paths;
 
 #ifndef DOLLARS_IN_IDENTIFIERS
 # define DOLLARS_IN_IDENTIFIERS true
@@ -575,6 +577,11 @@ c_common_handle_option (size_t scode, const char *arg, HOST_WIDE_INT value,
 
     case OPT_fnative_macro_lib_:
       native_macro_libs.safe_push (arg);
+      flag_native_call = 1;
+      break;
+
+    case OPT_fnative_macro_path_:
+      native_macro_paths.safe_push (arg);
       flag_native_call = 1;
       break;
 
