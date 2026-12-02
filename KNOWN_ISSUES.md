@@ -1659,3 +1659,25 @@ modules.
      operator T()` is also convertible to `token_sequence` and takes that
      case first (order 1 before 2); constrain it to `info` to get an
      entity token.
+
+## annotate and query-driven completion (2026-12-02)
+
+262. **Answers computed before an annotation are kept**: a constexpr
+     variable, a variable template specialization or a constraint
+     satisfied (or not) before `annotate` ran keeps its value (no
+     invalidation); with query-driven completion this only matters for
+     annotations added from outside the entity's own decorator.
+263. **An annotation stays when the evaluation that added it fails
+     later**, and one added from a consteval block in a template
+     instantiation stays too.
+264. **Not annotatable**: templates (class, function, variable templates,
+     partial specializations), type aliases as such (the class is
+     annotated), function parameters, base class relationships: "first
+     argument of 'annotate' does not represent ...".
+265. **Only friend declarations can be added to a complete class** with
+     `queue_injection (cls, seq)` (no members, nested types, static data
+     members); errors in the injected friends are followed by "in token
+     sequence injected here".
+266. **Per-specialization void decorators of function and variable
+     templates still inject anywhere**: the "only its own class" rule is
+     for class templates.

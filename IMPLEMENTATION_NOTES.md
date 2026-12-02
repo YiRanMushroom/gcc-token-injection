@@ -4488,6 +4488,11 @@ annotation whose value is a `TARGET_EXPR` as it is.
 
 ## Instantiation order for void decorators
 
+**Since the branch `annotate` this rule is behind
+`-fdecorator-eager-instantiation` (default off)**; the default is
+"annotate and query-driven completion" below. With the flag, a
+per-instantiation decorator may also inject into namespaces again.
+
 Branch `void-decorator-order` on `eb3eedac585`, user decision of
 2026-12-02 (a concrete form of the "partial order over the instantiations
 of a program" that P2996R13 §4.4.8 mentions and does not adopt). Tests:
@@ -4712,3 +4717,132 @@ Note for `<meta>` code: `^^info` reflects the alias `std::meta::info`;
 ### Known limits
 
 KNOWN_ISSUES 260-261.
+
+## annotate and query-driven completion
+
+Branch `annotate` on `02d5e0f7b14` (integration-3), user decisions of
+2026-12-02; replaces the eager instantiation order as the default. Tests:
+`decorators/annotate-hash.C` (+ `annotate-hash.h`), `annotate-hash-tu.C`
+(+ `annotate-hash-tu2.cc`), `annotate-basic.C`, `annotate-neg.C`,
+`annotate-inject-neg.C`, `annotate-template-id.C`,
+`exit-void-order-annotate.C`; the `void-order*.C` tests and
+`exit-void-order.C` now pass `-fdecorator-eager-instantiation`.
+
+The design: a customization keyed on a decorated class (`std::hash`,
+`std::formatter`) is **one generic constrained partial specialization**,
+written once (in a support library), that checks an annotation and
+forwards to an ADL function; the per-instantiation decorator only changes
+its own class (annotates it, adds hidden friends):
+
+```cpp
+struct hash_tag {};
+consteval bool has_annotation(info r, info t) { return !annotations_of_with_type(r, t).empty(); }
+namespace detail { template <class T> std::size_t adl_hash(const T& x) { return hash(x); } }
+template <class T> requires (has_annotation(^^T, ^^hash_tag))
+struct std::hash<T> { std::size_t operator()(const T& x) const { return detail::adl_hash(x); } };
+consteval void hashable(info cls) {
+  annotate(cls, reflect_constant(hash_tag{}));
+  queue_injection(cls, ^^{ friend std::size_t hash(const \(cls)& b) { ... } });
+}
+template <class T> @hashable struct Box { T v; int w; };
+```
+
+Nothing depends on the order of instantiation: whoever asks first
+(`std::hash<Box<long>>` before `Box<long>`, `std::unordered_set<Box<short>>`
+declared first, another translation unit) selects the partial
+specialization through the constraint, whose `annotations_of` completes
+`Box<long>` first.
+
+### 1. `std::meta::annotate (info entity, info value)`
+
+`<meta>` wrapper of `__builtin_annotate` (`CP_BUILT_IN_ANNOTATE`,
+`cxx_eval_annotate` in constexpr.cc, `cp_annotate_entity` in reflect.cc).
+
+- Adds an annotation as if `[[=v]]` had been written on the declaration of
+  the entity: a class or enumeration (an alias annotates the class), a
+  variable, a function, a namespace, an enumerator, a non-static data
+  member. `value` is a reflection of a value or an object
+  (`reflect_constant`); it is checked and evaluated like the operand of
+  `[[=v]]` (structural, copy constructible), on a dummy declaration,
+  because GCC ignores attributes added to a complete type.
+- **Where**: wherever `queue_injection` is allowed, i.e. an evaluation that
+  may have effects (a consteval block, a decorator, a macro); **any
+  entity**, not only the decorated one or one in the block's scope (user
+  decision). Not in a speculative evaluation (`mce_unknown`: not constant,
+  nothing added). Elsewhere: "'annotate' not evaluated from 'consteval'
+  block, decorator or macro".
+- **Visible to every query evaluated after it**, later in the translation
+  unit and later in the same evaluation; the evaluation is marked
+  state-dependent (not cached). `annotations_of` lists it after the
+  annotations the entity already has. (GCC keeps the attribute chain in
+  reverse and `annotations_of` lists it from the end: the new attribute is
+  put in front of the chain; every variant of a class that shared the old
+  chain gets the new one.)
+- **Equal annotations are not added again**: same type and the same value
+  (`cp_tree_equal` of the evaluated constants), whether written in the
+  source (`[[=hash_tag{}]] struct S`) or added before (every instantiation,
+  a decorator and a consteval block). Different values of one type are
+  separate annotations.
+
+### 2. Query-driven completion
+
+`annotations_of` / `annotations_of_with_type` already complete a class type
+before reading its attributes (upstream `eval_annotations_of`), so asking
+about a specialization of a class template with a per-instantiation void
+decorator instantiates it and its decorators run (at the end of
+`instantiate_class_template`) before the attributes are read. `members_of`
+and the other queries that need a complete class complete it too. No
+change was needed; tests: `annotations_of(^^Box<char>)` with `Box<char>`
+never used before, `members<Box<char>>` in `exit-void-order-annotate.C`.
+
+### 3. A per-instantiation decorator changes only its own class
+
+- `queue_injection (cls, seq)` with a class reflection is the way a void
+  decorator injects into its own class (plain class or per instantiation
+  of a class template): the class must be the decorated one; the queue is
+  drained in `cp_metaclass_run_void` and parsed by `cp_inject_into_class`
+  (the complete class reopened like `cp_decorated_parse_class`, the
+  declarator obstack saved). Only friend declarations can be added (they
+  do not change the layout); a friend function defined there is a hidden
+  friend (`DECL_FRIENDLIST`), found by ADL; its body is parsed right away.
+  Anything that adds a member: "only friend declarations can be added to a
+  complete class". The class is not the default target: plain
+  `queue_injection (seq)` keeps its target (global namespace).
+- `queue_injection (cls, seq)` outside a decorator of that class (another
+  class's decorator, a consteval block): "'queue_injection' into the class
+  'C' is allowed only from a decorator of that class".
+- A void decorator that runs **per instantiation of a class template** may
+  not inject into a namespace (default target or `queue_injection (ns,
+  seq)`): "a decorator that runs per instantiation may only change its own
+  class; use a partial specialization and 'std::meta::annotate'" — unless
+  `-fdecorator-eager-instantiation`. Non-template class decorators,
+  decorators before the template-head, and per-specialization decorators
+  of function and variable templates keep injecting anywhere.
+
+### 4. `-fdecorator-eager-instantiation`
+
+Gates the three hooks of "Instantiation order for void decorators"
+(`grokdeclarator`, `lookup_template_class`, `instantiate_template`) and
+allows namespace injection from per-instantiation decorators. Default off.
+`exit-void-order.C` uses it (and so keeps `members<Box<char>> == "v w"`);
+`exit-void-order-annotate.C` is the same Box test without it, written with
+`annotate` and a constrained partial specialization of `members<T>`. The
+mainline expectation before the eager rule (`members<Box<char>>` is ""
+because `Box<char>` is never instantiated) holds in neither mode: with the
+flag the template argument completes `Box<char>`, without it the
+`annotations_of` in the constraint does.
+
+### 5. `^^\(tmpl)<args>` in injected tokens
+
+When entity tokens are materialized, `^^ \(r)` became the token `r` alone
+(so `[: :]`-free reflection operands are the reflection itself); for a
+template followed by `<` that read `^^\(tmpl)<T>` as `r < T >` ("expected
+primary-expression before '>'"). Now the token stays an entity token for
+the template when the entity is a template (or an overload set of them)
+and `<` follows, so `^^` applies to the template-id
+(`annotate-template-id.C`, the `nonstatic_data_members_of
+(^^\(tmpl)<T>, ...)` spelling of scratch/hashlazy/h.C).
+
+### Known limits
+
+KNOWN_ISSUES 262-266.
