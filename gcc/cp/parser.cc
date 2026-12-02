@@ -895,6 +895,7 @@ static GTY(()) hash_map<tree, tree> *metaclass_templates;
 static GTY(()) hash_map<tree, tree> *metaclass_decl_tokens;
 
 static void cp_parser_decorated_declaration (cp_parser *, int);
+static bool cp_parser_decorator_next_p (cp_parser *);
 static void cp_metaclass_neuter_variable (tree);
 static void cp_decorated_register (tree, tree, tree, location_t);
 static tree cp_metaclass_written (cp_token *, cp_token *, location_t);
@@ -21886,7 +21887,7 @@ cp_parser_statement (cp_parser* parser, tree in_statement_expr,
   statement = NULL_TREE;
 
   /* X2: @E declaration at block scope.  */
-  if (flag_metaclass && cp_lexer_next_token_is (parser->lexer, CPP_ATSIGN))
+  if (cp_parser_decorator_next_p (parser))
     {
       cp_parser_decorated_declaration (parser, 2);
       return;
@@ -25248,7 +25249,7 @@ cp_parser_declaration (cp_parser* parser, tree prefix_attrs)
   int saved_pedantic, saved_long_long;
 
   /* X2: @E declaration.  */
-  if (flag_metaclass && cp_lexer_next_token_is (parser->lexer, CPP_ATSIGN))
+  if (cp_parser_decorator_next_p (parser))
     {
       cp_parser_decorated_declaration (parser, 0);
       return;
@@ -38240,21 +38241,397 @@ cp_metaclass_inject_members (tree pattern, tree seq)
   cp_inject_into_class_instantiation (cache);
 }
 
-/* Parse the decorators @E ... before a declaration.  Each E is a
-   postfix-expression.  Returns them in the order of application (the last
-   one written first).  */
+/* Decorator grammar (user decision): `@' is followed by a name, possibly
+   qualified (`ns::d', `::ns::d'), possibly with template arguments
+   (`d<A, B>'), possibly followed by one call (`d(1, 2)', `d<A>(x)'), or
+   by a parenthesized expression `@(expr)'.  Attributes may come before or
+   after the decorators.  */
+
+/* The index of the token after the bracketed group that starts at the
+   Nth token (a `(', `[' or `{').  */
+
+static unsigned
+cp_decorator_skip_group (cp_parser *parser, unsigned n)
+{
+  unsigned depth = 0;
+  for (;; ++n)
+    {
+      cpp_ttype t = cp_lexer_peek_nth_token (parser->lexer, n)->type;
+      if (t == CPP_EOF)
+	return n;
+      if (t == CPP_OPEN_PAREN || t == CPP_OPEN_SQUARE || t == CPP_OPEN_BRACE)
+	++depth;
+      else if ((t == CPP_CLOSE_PAREN || t == CPP_CLOSE_SQUARE
+		|| t == CPP_CLOSE_BRACE)
+	       && --depth == 0)
+	return n + 1;
+    }
+}
+
+/* The index of the token after the attribute-specifier-seq (possibly
+   empty) that starts at the Nth token.  */
+
+static unsigned
+cp_decorator_skip_attributes (cp_parser *parser, unsigned n)
+{
+  while (true)
+    {
+      cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
+      if (t->type == CPP_OPEN_SQUARE
+	  && cp_lexer_peek_nth_token (parser->lexer, n + 1)->type
+	     == CPP_OPEN_SQUARE)
+	n = cp_decorator_skip_group (parser, n);
+      else if ((t->keyword == RID_ALIGNAS || t->keyword == RID_ATTRIBUTE)
+	       && cp_lexer_peek_nth_token (parser->lexer, n + 1)->type
+		  == CPP_OPEN_PAREN)
+	n = cp_decorator_skip_group (parser, n + 1);
+      else
+	return n;
+    }
+}
+
+/* The decorator whose `@' is the Nth token, as tokens: sets *END to the
+   index of the token after it and *WS_SCOPE if a `::' with white space
+   before it continues its qualified name.  */
+
+static void
+cp_decorator_extent (cp_parser *parser, unsigned n, unsigned *end,
+		     bool *ws_scope, unsigned *ws_at = NULL)
+{
+  *ws_scope = false;
+  ++n;
+  cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
+  if (t->type == CPP_OPEN_PAREN)
+    {
+      *end = cp_decorator_skip_group (parser, n);
+      return;
+    }
+  if (t->type == CPP_SCOPE)
+    ++n;
+  while (true)
+    {
+      t = cp_lexer_peek_nth_token (parser->lexer, n);
+      if (t->type == CPP_NESTED_NAME_SPECIFIER)
+	{
+	  ++n;
+	  continue;
+	}
+      if (t->keyword == RID_TEMPLATE)
+	t = cp_lexer_peek_nth_token (parser->lexer, ++n);
+      if (t->type == CPP_TEMPLATE_ID)
+	++n;
+      else if (t->type == CPP_NAME)
+	{
+	  ++n;
+	  if (cp_lexer_peek_nth_token (parser->lexer, n)->type == CPP_LESS)
+	    {
+	      /* Template arguments.  */
+	      int depth = 0;
+	      for (;;)
+		{
+		  cpp_ttype ty = cp_lexer_peek_nth_token (parser->lexer, n)->type;
+		  if (ty == CPP_EOF || ty == CPP_SEMICOLON)
+		    break;
+		  if (ty == CPP_OPEN_PAREN || ty == CPP_OPEN_SQUARE
+		      || ty == CPP_OPEN_BRACE)
+		    {
+		      n = cp_decorator_skip_group (parser, n);
+		      continue;
+		    }
+		  ++n;
+		  if (ty == CPP_LESS)
+		    ++depth;
+		  else if (ty == CPP_GREATER)
+		    depth -= 1;
+		  else if (ty == CPP_RSHIFT)
+		    depth -= 2;
+		  if (depth <= 0)
+		    break;
+		}
+	    }
+	}
+      else
+	break;
+      t = cp_lexer_peek_nth_token (parser->lexer, n);
+      if (t->type != CPP_SCOPE)
+	break;
+      if ((t->flags & PREV_WHITE) && !*ws_scope)
+	{
+	  *ws_scope = true;
+	  if (ws_at)
+	    *ws_at = n;
+	}
+      ++n;
+    }
+  if (cp_lexer_peek_nth_token (parser->lexer, n)->type == CPP_OPEN_PAREN)
+    n = cp_decorator_skip_group (parser, n);
+  *end = n;
+}
+
+/* Whether the token T can follow a decorator: the start of another
+   decorator, of an attribute or of a declaration.  */
+
+static bool
+cp_decorator_follow_p (cp_parser *parser, cp_token *t)
+{
+  switch (t->type)
+    {
+    case CPP_ATSIGN:
+    case CPP_NAME:
+    case CPP_KEYWORD:
+    case CPP_SCOPE:
+    case CPP_TEMPLATE_ID:
+    case CPP_NESTED_NAME_SPECIFIER:
+    case CPP_DECLTYPE:
+    case CPP_OPEN_SPLICE:
+    case CPP_COMPL:
+      return true;
+    case CPP_OPEN_SQUARE:
+      return (cp_lexer_peek_nth_token (parser->lexer, 2)->type
+	      == CPP_OPEN_SQUARE);
+    default:
+      return false;
+    }
+}
+
+/* Move the tokens [A, D) after the tokens [D, E): attributes written
+   before the decorators belong to the declaration after them.  Also in
+   the pristine copy of their buffer.  Returns false if the tokens are not
+   plain tokens of one buffer.  */
+
+static bool
+cp_decorator_rotate (cp_token *a, cp_token *d, cp_token *e)
+{
+  for (cp_token *t = a; t < e; ++t)
+    if (t->type == CPP_SPLICE_JUMP || t->purged_p)
+      return false;
+  auto rotate = [] (cp_token *a, cp_token *d, cp_token *e)
+    {
+      auto_vec<cp_token> tmp;
+      for (cp_token *t = d; t < e; ++t)
+	tmp.safe_push (*t);
+      for (cp_token *t = a; t < d; ++t)
+	tmp.safe_push (*t);
+      for (unsigned i = 0; i < tmp.length (); ++i)
+	a[i] = tmp[i];
+    };
+  vec<cp_token, va_gc> *pristine = NULL;
+  cp_token *base = NULL;
+  if (main_pristine_tokens && a >= main_token_base
+      && e <= main_token_base + main_pristine_tokens->length ())
+    {
+      base = main_token_base;
+      pristine = main_pristine_tokens;
+    }
+  else
+    for (unsigned i = vec_safe_length (injected_buffers); i-- > 0;)
+      {
+	cp_token *s = (*injected_buffers)[i].tokens->address ();
+	if (a >= s && e <= s + (*injected_buffers)[i].tokens->length ())
+	  {
+	    base = s;
+	    pristine = (*injected_buffers)[i].pristine;
+	    break;
+	  }
+      }
+  rotate (a, d, e);
+  if (pristine)
+    {
+      cp_token *p = pristine->address ();
+      rotate (p + (a - base), p + (d - base), p + (e - base));
+      if (base == main_token_base && token_refl_pristine
+	  && token_refl_pristine != main_pristine_tokens)
+	{
+	  p = token_refl_pristine->address ();
+	  rotate (p + (a - base), p + (d - base), p + (e - base));
+	}
+    }
+  return true;
+}
+
+/* Whether decorators start the declaration that is next.  When an
+   attribute-specifier-seq comes first, it is moved after the decorators
+   (cp_decorator_rotate).  */
+
+static bool
+cp_parser_decorator_next_p (cp_parser *parser)
+{
+  if (!flag_metaclass)
+    return false;
+  cp_token *t = cp_lexer_peek_token (parser->lexer);
+  if (t->type == CPP_ATSIGN)
+    return true;
+  if (t->type != CPP_OPEN_SQUARE && t->keyword != RID_ALIGNAS
+      && t->keyword != RID_ATTRIBUTE)
+    return false;
+  unsigned d = cp_decorator_skip_attributes (parser, 1);
+  if (d == 1
+      || cp_lexer_peek_nth_token (parser->lexer, d)->type != CPP_ATSIGN)
+    return false;
+  unsigned e = d;
+  while (cp_lexer_peek_nth_token (parser->lexer, e)->type == CPP_ATSIGN)
+    {
+      bool ws;
+      cp_decorator_extent (parser, e, &e, &ws);
+    }
+  cp_token *a = t;
+  cp_token *dt = cp_lexer_peek_nth_token (parser->lexer, d);
+  cp_token *et = cp_lexer_peek_nth_token (parser->lexer, e);
+  if (dt != a + (d - 1) || et != a + (e - 1)
+      || !cp_decorator_rotate (a, dt, et))
+    {
+      error_at (dt->location, "attributes before decorators are not "
+		"supported here; write them after the decorators");
+      return false;
+    }
+  return true;
+}
+
+/* Skip, after an error in a decorator, what continues it: up to a `;', a
+   `@' or a keyword that can begin a declaration.  */
+
+static void
+cp_parser_skip_bad_decorator (cp_parser *parser)
+{
+  unsigned depth = 0;
+  while (true)
+    {
+      cp_token *k = cp_lexer_peek_token (parser->lexer);
+      if (k->type == CPP_EOF
+	  || (depth == 0
+	      && (k->type == CPP_SEMICOLON || k->type == CPP_ATSIGN
+		  || (k->type == CPP_KEYWORD
+		      && (keyword_is_decl_specifier (k->keyword)
+			  || keyword_begins_type_specifier (k->keyword))))))
+	return;
+      if (k->type == CPP_OPEN_PAREN || k->type == CPP_OPEN_SQUARE)
+	++depth;
+      else if ((k->type == CPP_CLOSE_PAREN || k->type == CPP_CLOSE_SQUARE)
+	       && depth)
+	--depth;
+      cp_lexer_consume_token (parser->lexer);
+    }
+}
+
+/* Parse one decorator; the `@' is next.  */
+
+static tree
+cp_parser_decorator (cp_parser *parser)
+{
+  /* Whether a `::' with white space before it continues the name.  */
+  unsigned end, ws_at = 0;
+  bool ws_scope;
+  cp_decorator_extent (parser, 1, &end, &ws_scope, &ws_at);
+  cp_token *ws_tok = ws_scope ? cp_lexer_peek_nth_token (parser->lexer, ws_at)
+		     : NULL;
+  cp_lexer_consume_token (parser->lexer);
+  cp_token *t = cp_lexer_peek_token (parser->lexer);
+  if (t->type == CPP_OPEN_PAREN)
+    {
+      matching_parens parens;
+      parens.consume_open (parser);
+      tree e = cp_parser_expression (parser);
+      parens.require_close (parser);
+      return e;
+    }
+  if (t->type != CPP_NAME && t->type != CPP_SCOPE
+      && t->type != CPP_NESTED_NAME_SPECIFIER && t->type != CPP_TEMPLATE_ID)
+    {
+      error_at (t->location, "expected a name or %<(%> after %<@%>; a "
+		"decorator that is another expression is written in "
+		"parentheses, %<@(...)%>");
+      cp_parser_skip_bad_decorator (parser);
+      return error_mark_node;
+    }
+  /* The name, possibly qualified, possibly a template-id ...  */
+  cp_id_kind idk = CP_ID_KIND_NONE;
+  tree e;
+  if (ws_scope)
+    {
+      /* @ns::d ::T f(): the name ns::d::T is not one.  */
+      cp_parser_parse_tentatively (parser);
+      e = cp_parser_primary_expression (parser, false, false, false, &idk);
+      if (!cp_parser_parse_definitely (parser))
+	{
+	  auto_diagnostic_group d;
+	  error_at (ws_tok->location, "after %<@%>, %<::%> continues the "
+		    "qualified name of the decorator, which then does not "
+		    "name anything");
+	  inform (t->location, "a declaration that begins with %<::%> "
+		  "follows a parenthesized decorator: %<@(...) ::...%>");
+	  /* The declaration starts at the `::'.  */
+	  while (parser->lexer->next_token != ws_tok
+		 && cp_lexer_next_token_is_not (parser->lexer, CPP_EOF))
+	    cp_lexer_consume_token (parser->lexer);
+	  return error_mark_node;
+	}
+    }
+  else
+    e = cp_parser_primary_expression (parser, false, false, false, &idk);
+  /* ... and at most one call.  */
+  if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_PAREN))
+    {
+      vec<tree, va_gc> *args
+	= cp_parser_parenthesized_expression_list (parser, non_attr,
+						   /*cast_p=*/false,
+						   /*allow_expansion_p=*/true,
+						   /*non_constant_p=*/NULL);
+      bool koenig_p = false;
+      if (args && identifier_p (e))
+	{
+	  /* An unqualified name that lookup did not find: as in a
+	     postfix-expression, argument-dependent lookup.  */
+	  if (args->is_empty ())
+	    e = unqualified_name_lookup_error (e);
+	  else
+	    {
+	      koenig_p = true;
+	      e = perform_koenig_lookup (e, args, tf_warning_or_error);
+	    }
+	}
+      if (!args || error_operand_p (e))
+	e = error_mark_node;
+      else
+	e = finish_call_expr (e, &args, /*disallow_virtual=*/false,
+			      koenig_p, tf_warning_or_error);
+      if (args)
+	release_tree_vector (args);
+    }
+  else if (identifier_p (e))
+    e = unqualified_name_lookup_error (e);
+  cp_token *next = cp_lexer_peek_token (parser->lexer);
+  if (ws_scope && next->type == CPP_SCOPE)
+    {
+      /* @ns::d ::T f();  */
+      auto_diagnostic_group d;
+      error_at (next->location, "after %<@%>, %<::%> continues the "
+		"qualified name of the decorator, which then does not "
+		"name anything");
+      inform (t->location, "a declaration that begins with %<::%> "
+	      "follows a parenthesized decorator: %<@(...) ::...%>");
+      return e;
+    }
+  if (!cp_decorator_follow_p (parser, next))
+    {
+      error_at (make_location (t->location, t->location, next->location),
+		"a decorator is a name, possibly qualified and with template "
+		"arguments, and at most one call of it; write any other "
+		"expression in parentheses: %<@(...)%>");
+      cp_parser_skip_bad_decorator (parser);
+      return error_mark_node;
+    }
+  return e;
+}
+
+/* Parse the decorators @E ... before a declaration.  Returns them in the
+   order of application (the last one written first).  */
 
 static tree
 cp_parser_decorators (cp_parser *parser)
 {
   releasing_vec v;
   while (cp_lexer_next_token_is (parser->lexer, CPP_ATSIGN))
-    {
-      cp_lexer_consume_token (parser->lexer);
-      tree e = cp_parser_postfix_expression (parser, false, false, false,
-					     false, NULL);
-      vec_safe_push (v, e);
-    }
+    vec_safe_push (v, cp_parser_decorator (parser));
   tree r = make_tree_vec (v->length ());
   for (unsigned i = 0; i < v->length (); ++i)
     TREE_VEC_ELT (r, i) = (*v)[v->length () - 1 - i];
@@ -40850,7 +41227,7 @@ cp_parser_member_declaration (cp_parser* parser)
   bool saved_colon_corrects_to_scope_p = parser->colon_corrects_to_scope_p;
 
   /* X2: @E member-declaration.  */
-  if (flag_metaclass && cp_lexer_next_token_is (parser->lexer, CPP_ATSIGN))
+  if (cp_parser_decorator_next_p (parser))
     {
       cp_parser_decorated_declaration (parser, 1);
       return;
@@ -46488,7 +46865,7 @@ cp_parser_single_declaration (cp_parser* parser,
 
   /* X2: template <...> @E class-specifier: the decorators transform each
      instantiation (the class-head takes them).  */
-  if (flag_metaclass && cp_lexer_next_token_is (parser->lexer, CPP_ATSIGN))
+  if (cp_parser_decorator_next_p (parser))
     {
       location_t loc = cp_lexer_peek_token (parser->lexer)->location;
       tree exprs = cp_parser_decorators (parser);
