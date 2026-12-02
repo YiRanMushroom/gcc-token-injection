@@ -7482,3 +7482,291 @@ signature (remove + define_outside): `exit-fn-template-fallback.C`,
 Changed: `class-head-extras.C` (two declarators after a decorated class),
 `declaration-tokens.C` (a variable's tokens while its decorators run),
 `token-reflections/has-definition.C` (in-class bodies are available).
+
+## Dumps: what metaprogramming did
+
+Branch `dump-options` on `083f23b5837`. Macros and metafunctions make and
+change code that `-E` never shows (they run after preprocessing). Three
+facilities show it; all of them are for people (understanding,
+debugging), and none promises text that compiles again.
+
+| Facility | Option / name | File |
+|---|---|---|
+| expansion log | `-fdump-lang-injection` | `<base>.006l.injection` |
+| final class definitions | `-fdump-lang-class-final` | `<base>.007l.class-final` |
+| compile-time printing | `std::meta::pretty_string_of (ts)`, `std::meta::note_at (ts)` | diagnostics |
+
+Both dumps are GCC lang dumps (`cp_register_dumps`), so `=stdout`,
+`=file` and the naming rules of `-fdump-lang-*` apply (with
+`-fsyntax-only` the driver names them `a-<file>.006l.injection`). They
+need `-ftoken-injection` (or a flag that implies it). Each file starts with
+a line `;; -fdump-lang-<name>, format 1`; the number changes if the format
+changes incompatibly.
+
+Complementary existing dumps: `-fdump-tree-original` shows function
+bodies after every expansion has been parsed (what the injected tokens
+became, as trees); `-fdump-lang-class` shows the layout of every class
+(sizes, offsets, vtables), including members and bases that metaprogramming
+added. `-fdump-lang-class-final` shows the same classes as source text.
+
+### Expansion log (`-fdump-lang-injection`)
+
+One record per event, in the order of the events. A record is a header
+line and, if the event has tokens, the tokens formatted (below), one line
+each, prefixed by `| `:
+
+    <indent>#<n> <kind> <name>[ -> <target>] at <file>:<line>:<col>[ <extra>]
+    <indent>  | <text>
+
+- `<indent>` is two spaces per nesting level. An event while the tokens of
+  an injection are parsed (an expansion inside an expansion, a macro call in
+  queued tokens) is one level deeper than the event that made them; what
+  the evaluation of a decorator, a hook or a macro does is one level
+  deeper than its run. The record of a macro is written when its
+  evaluation is done (it carries the expansion), so what the evaluation
+  did (a `queue_injection`, a `native_call` ...) comes *before* the macro's
+  record, one level deeper. The record of a decorator or hook run is
+  written before the run.
+- `<n>` counts the records of the translation unit from 1.
+- `<name>` is the macro or the metafunction responsible, qualified: the
+  macro (raw-token macros: the function; expression and operator macros:
+  the name as called, with `<extra>` = `impl <implementation>`), the
+  decorator, the hook metafunction, or for a builtin of `<meta>` the
+  innermost function being evaluated outside namespace `std`
+  (`<consteval-block>` for a consteval block itself). For `op:on_*` it
+  is the metafunction attached.
+- `<target>`: the entity the event acts on (the decorated entity, the class
+  of `queue_injection (cls, ts)`, the namespace of a namespace injection or
+  of `at_runtime`, the member removed ...); absent when there is none.
+- The location is the trigger: the macro call (its name), the decorator,
+  the call of the builtin.
+
+| Kind | Event | Text |
+|---|---|---|
+| `macro:raw` | raw-token macro `m!(...)` | the expansion |
+| `macro:receiver` | raw-token macro with a receiver `obj.m!(...)` | the expansion |
+| `macro:expr` | expression macro (`macro_expr`), also at instantiation | the expansion |
+| `macro:operator` | operator macro (`macro_expr` on an operator) | the expansion |
+| `macro:variable` | token sequence variable `v!` | its tokens |
+| `macro:decorator` | decorator macro, target the decorated entity | the expansion |
+| `native_call` | `std::meta::native_call` that succeeded | the tokens it returned |
+| `queue_injection` | the call (in a decorator it becomes add_members / define_outside) | the tokens |
+| `immediate_injection` | the call (the tokens are parsed at once, nested records follow) | the tokens |
+| `at_runtime` | the call, target the namespace | the statements |
+| `annotate`, `deannotate` | the call, target the entity | `[[=value]]` |
+| `remove` | the call, target the member (none for an annotation) | the declaration or `[[=value]]` |
+| `add_base` | the call, target the class | `public Base`, `... initialized with (...)` |
+| `set_body`, `set_initializer` | the call, target the function / variable | the new tokens |
+| `decorator` | a metafunction decorator runs, target the entity | |
+| `hook:on_class_completing`, `hook:on_derived` | a run of the work queue, `<extra>` = `round <r>` (from 1) | |
+| `hook:on_instantiation` | a run on a specialization being instantiated | |
+| `hook:on_finalize`, `hook:on_definition` | a run after the entity is complete / defined | |
+| `op:keep`, `op:add_members`, `op:define_outside`, `op:on_finalize`, `op:on_class_completing`, `op:on_definition`, `op:on_derived`, `op:on_instantiation` | an operation of the returned `decorator_result`, one level below its run (the `queue_injection` calls of the evaluation have their own records) | the tokens of add_members / define_outside |
+
+Example (`g++.dg/decorators/dump-injection-decorator.C`, file names
+shortened):
+
+    #10 decorator change -> D at t.C:57:1
+      #11 annotate change -> D at t.C:27:12
+        | [[=7]]
+      #12 deannotate change -> D at t.C:28:14
+        | [[=1]]
+      #13 add_base change -> D at t.C:29:12
+        | public Base
+      #14 remove change -> D::y at t.C:32:14
+        | int D::y
+      #15 queue_injection change -> D at t.C:33:19
+        | double q;
+      #16 op:add_members change -> D at t.C:57:1
+        | int z = 3 /*value*/;
+      #17 op:define_outside change -> D at t.C:57:1
+        | int outside () {
+        |   return 1;
+        | }
+      #18 op:on_finalize fin -> D at t.C:57:1
+      #19 op:on_class_completing check -> D at t.C:57:1
+    #20 hook:on_class_completing check -> D at t.C:57:1 round 1
+    #21 hook:on_derived derived_hook -> D at t.C:23:1 round 1
+    #22 hook:on_finalize fin -> D at t.C:57:1
+
+Nested macro expansions (`token-injection/dump-injection-macros.C`):
+
+    #5 macro:raw answer at t.C:45:11
+      | twice!(21)
+      #6 macro:expr twice at t.C:27:46 impl twice_impl
+        | (21) * 2
+
+To grep: `grep -E '^ *#[0-9]+ macro:'` (every expansion),
+`grep -E '^ *#[0-9]+ (decorator|hook:)'` (every run), `grep -E '^ *\|'`
+(only tokens).
+
+### The token formatter
+
+`print_token_vec` (parser.cc), shared by the log, the class dump and
+`pretty_string_of`; `display_string_of` is the same printer without line
+breaks and marks (`print_token_seq`, unchanged):
+
+- spaces as `display_string_of` puts them (where the source had one, and
+  where two tokens would otherwise join);
+- a `{` opens a block: a new line and two more spaces of indentation, the
+  `}` on a line of its own; unless the `{` is inside parentheses or
+  brackets, follows `=`, `,`, `(`, `[` or `return`, or is inside such a
+  brace: then it is a braced list and stays on the line; an empty block is
+  `{ }`;
+- a line ends after `;` (not inside parentheses or a braced list), after a
+  block's `}` (unless `;`, `,` or `)` follows), after `public:` and the
+  other access labels;
+- an entity token (`\(^^T)`, bound to an entity rather than looked up by
+  name) is the qualified name of its entity followed by `/*entity*/`; a
+  value token (`\(42)`, a class value) its value followed by `/*value*/`.
+  In `display_string_of` they stay `^^T` and `42`.
+
+A class body written as `struct S { int x; };` thus becomes three lines;
+`T{1}` after a name is taken for a block (the formatter does not parse).
+
+### Final class definitions (`-fdump-lang-class-final`)
+
+For every class that metaprogramming touched (members added by
+add_members, queue_injection, immediate_injection, a macro expansion or a
+consteval block in the class, members removed, bases added, bodies or
+initializers replaced, annotations added or removed), when it is complete
+(`finish_struct`, and `instantiate_class_template` after
+`finish_struct_1`), the definition as text:
+
+- the head: `template<> ` for a specialization (explicit, or an implicit
+  instantiation), `template<parameters> ` for a template pattern
+  (decorator before the template-head), the class-key, the annotations as
+  `[[=v]]` (the value displayed as for `display_string_of` of an
+  annotation), the qualified name, `final`, the final base clause (access
+  and `virtual` always written), and a comment for every base added:
+  `// base B added by <metafunction> at <file>:<line>`;
+- the members in their final order, with access labels where the access
+  changes (computed from the members, not copied from the source): a
+  member written in the class as written (its member-declaration; a macro
+  call in it stays a macro call); a member that came from another buffer
+  of tokens with `// added by <who> at <file>:<line>` (`<who>`: the
+  decorator or hook whose add_members or queue_injection made it, the
+  macro, or `<consteval-block>`; the location is where the injection was
+  made: the decorator, the macro call, the queue_injection call); a removed
+  member as `// removed by <who> at <file>:<line>: <declaration>` where it
+  was; a replaced body or initializer in its new form with
+  `// body set by ...` / `// initializer set by ...`;
+- a member whose annotations changed: its written `[[=...]]` are left out
+  of its tokens and the final list is put in front;
+- an instantiated class has no tokens of its own: its members are printed
+  by GCC's declaration printer (`void f();`), injected ones from their
+  tokens; the same for any member without tokens; compiler-generated
+  members (implicit special members, the injected-class-name) are not
+  shown. Friends, `static_assert` and consteval blocks are not members and
+  are not shown.
+
+Example (`g++.dg/decorators/dump-class-final.C`):
+
+    struct [[=7]] D : public Base {  // base Base added by change at t.C:21
+      int x;
+      // removed by change at t.C:24: int y;
+      int get () const {
+        return x;
+      }  // added by make_getter at t.C:50
+      int f () {
+        return 7;
+      }  // body set by rebody at t.C:31
+      [[=2]] [[=5]] int m = 99;  // initializer set by reinit at t.C:38
+      int n [[= 3]] = 4;
+    private:
+      int z = 3 /*value*/;  // added by change at t.C:47
+      using base_t = Base /*entity*/;  // added by change at t.C:47
+      double q;  // added by change at t.C:47
+    };
+
+    template<> struct Wrap<long int> {
+      long int t;
+      void f();
+      int extra = 5;  // added by extra at t.C:69
+    };
+
+How it works: with the dump on, `cp_parser_member_declaration` brackets
+each member-declaration (`dump_frames`, with the class being defined);
+`finish_member_declaration` (`cp_dump_class_member`) records each member of
+that class with the token range of its member-declaration: indices into the
+pristine copy of the main buffer or of the injected buffer it starts in
+(`main_pristine_tokens`, `injected_buffer::pristine`, made with the dump on
+even without `-fproc-macro`), or a copy when it spans buffers. A member is
+"added" when its buffer is not the buffer the class itself was defined in
+(the discriminator of the class's location, see `cp_expansion_location`).
+`injected_buffer::dump_by` says who made a buffer: the macro, the
+`decorator_op::by` of an add_members operation, the caller of
+queue_injection (`cp_dump_queue_by`, keyed by the token sequence) or of
+immediate_injection. `remove`, `add_base`, `set_body`, `set_initializer`,
+`annotate`, `deannotate` and the removal of an annotation note their
+effect (`cp_dump_class_*`). The per-class data (`dump_classes`) is
+GC-rooted and dropped when the class is complete.
+
+### Compile-time printing
+
+`<meta>`:
+
+    consteval string_view pretty_string_of(token_sequence);  // the dump's formatter
+    consteval void note_at(token_sequence t);                // note_at(t, pretty_string_of(t))
+
+`display_string_of(token_sequence)` stays the single-line form. The
+builtin is `__builtin_token_pretty (info)` (`CP_BUILT_IN_TOKEN_PRETTY`,
+`cxx_eval_token_builtin`). `note_at (ts)` is the smallest addition to the
+`error_at`/`warning_at`/`note_at` family: a note at the first token of
+`ts` (where its tokens were written), with the text on several lines. To
+print at the user's call instead:
+`std::constexpr_print_str (pretty_string_of (ts))`.
+
+### Cost
+
+With the dumps off every hook is behind `cp_injection_dump_p` /
+`cp_class_final_dump_p`, set once in `c_parse_file`;
+`cp_parser_member_declaration` is a wrapper that tests the flag. The only
+unconditional change: the `on_derived` items of the work queue are
+`TREE_VEC`s of 4 instead of 3 elements (the fourth marks them for the
+dump).
+
+### Changes outside the C++ front end
+
+`dumpfile.cc`: `FIRST_ME_AUTO_NUMBERED_DUMP` 6 -> 8 (two more lang dumps;
+the tree dumps are numbered two higher, `008t.original`), and in
+`dump_switch_p_1` a longer registered switch that matches wins, so that
+`-fdump-lang-class-final` is not `-fdump-lang-class` with the option
+`final` (which warned and enabled both).
+
+### Decisions (the brief was silent)
+
+| Point | Choice |
+|---|---|
+| Option names | `-fdump-lang-injection`, `-fdump-lang-class-final` (two dumps; the second name needed the longest-match rule) |
+| Record layout | header `#n kind name -> target at loc extra`, tokens as `| ` lines; indentation for nesting (no depth field) |
+| Kind names | `macro:*`, builtins by their `<meta>` name, `decorator`, `hook:<result>`, `op:<result>` |
+| Metafunction of a builtin's record | the innermost user function being evaluated (a helper of the decorator, not the decorator), `<consteval-block>` for the block |
+| Order for macros | the macro's record after its evaluation (it carries the expansion); what the evaluation did comes first, one level deeper |
+| `queue_injection` | recorded at the call, with the tokens (not when the queue is parsed); in a decorator not repeated as `op:add_members` |
+| `keep` | recorded (`op:keep`) |
+| Entity and value tokens | `Name /*entity*/`, `42 /*value*/`, also in `pretty_string_of` |
+| Implicit instantiations | `template<> struct S<int>` too; members from GCC's declaration printer |
+| Template patterns | printed when touched (decorator before the template-head), head `template<parameters>` without default arguments |
+| Access | labels computed from the members (an injected `private:` shows as a label before the member) |
+| Annotations | written ones kept in the tokens unless metaprogramming changed that entity's annotations; then the final list in front |
+| Not shown | friends, static_asserts, consteval blocks, compiler-generated members |
+| Compile-time | `pretty_string_of (token_sequence)` (no `token` overload) and `note_at (token_sequence)` |
+
+### Tests
+
+`token-injection/dump-injection-macros.C` (raw, receiver, expression,
+operator macros, token sequence variable, nested expansion, entity and
+value tokens), `token-injection/dump-injection-queue.C` (queue_injection
+from a block and from a helper into a namespace, an expansion nested in
+queued tokens, immediate_injection, at_runtime),
+`token-injection/dump-pretty-string-of.C` (`pretty_string_of`, braced
+lists, marks, `display_string_of` unchanged, `note_at (ts)`),
+`decorators/dump-injection-decorator.C` (decorator runs, every builtin,
+the operations, work-queue rounds, on_derived, on_finalize,
+on_instantiation, a decorator macro), `decorators/dump-class-final.C`
+(added and removed members, an added base, a replaced body and
+initializer, annotations, a written macro call, an explicit
+specialization, an implicit instantiation, a consteval block, an untouched
+class not printed). `native_call` was checked by hand (it needs a
+library).

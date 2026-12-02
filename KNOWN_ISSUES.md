@@ -2226,3 +2226,51 @@ Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
 369. **A decorator cannot read the value of the variable it decorates**
    (decorators run before the initializer) and `type_of` of an `auto`
    variable throws there.
+
+## Dumps: -fdump-lang-injection, -fdump-lang-class-final, pretty_string_of (2026-12-02)
+
+370. **A macro's record follows its evaluation**: the record carries the
+   expansion, so what the evaluation did (`queue_injection`, `annotate`,
+   `native_call` ...) is recorded first, one level deeper. Decorator and
+   hook runs are recorded before they run.
+371. **Nesting of add_members tokens**: an expansion inside the tokens of an
+   `add_members` operation is one level below the decorator's run, the
+   level of the operation records, not one more (the operation's tokens
+   are parsed after the decorator's evaluation is over).
+372. **queue_injection is recorded at the call**: if the evaluation fails
+   later (not constant), the record stays although nothing is injected. A
+   `define_outside` operation has a record with its tokens; the later parse
+   in the namespace has none.
+373. **The formatter does not parse**: `T{1}` or `S s {1};` after a name is
+   taken for a block (new lines), `requires requires { ... }` too; only the
+   tokens before `{` decide.
+374. **Class definitions are printed at completion**: a change after that
+   (a `set_body` on a member of a nested class, from a consteval block of
+   the enclosing class, after the nested class is complete) is not shown.
+375. **Annotations of a changed member**: when metaprogramming changed a
+   member's annotations, every attribute-specifier that starts with `[[=`
+   is left out of its tokens, so `[[=1, deprecated]]` also loses
+   `deprecated`.
+376. **Instantiated classes have no tokens**: their members are printed by
+   GCC's declaration printer (no bodies, no initializers, substituted
+   types); a member removed from an instantiation is listed at the end. A
+   partial specialization's head is `template<...>`; a pattern's head has
+   no default template arguments. The initializer of a base added with
+   `add_base` is in the log only.
+377. **Not shown in class definitions**: friends, `static_assert`,
+   consteval blocks, compiler-generated members, attributes other than
+   annotations (also those a decorator macro added: they are in the log).
+378. **"Added" means another buffer**: a member is shown as added when the
+   first token of its member-declaration is in a buffer of injected tokens
+   other than the one the class was defined in. A member-declaration that
+   starts in an expansion and ends after it is printed from the tokens the
+   parser saw (both buffers). Classes made by `define_aggregate` have no
+   member tokens and are printed only if something else touched them.
+379. **Tree dump numbers moved**: two more lang dumps
+   (`FIRST_ME_AUTO_NUMBERED_DUMP` 8), so `NNNt.original` and the other
+   tree/IPA/RTL dumps are numbered two higher than on mainline GCC; scripts
+   that name dump files by number need the new numbers (the testsuite
+   matches them by glob).
+380. **Base commit**: `token-injection/remove-visibility.C` fails on
+   `083f23b5837` already (two `static_assert (is_open (...))` at lines 65
+   and 70); not touched here.
