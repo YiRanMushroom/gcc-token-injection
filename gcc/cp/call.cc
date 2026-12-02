@@ -5648,6 +5648,22 @@ build_op_call (tree obj, vec<tree, va_gc> **args, tsubst_flags_t complain)
 		      BASELINK_BINFO (fns), BASELINK_ACCESS_BINFO (fns),
 		      LOOKUP_NORMAL, &candidates, complain);
     }
+  if (flag_proc_macro && macro_expr_op_slot)
+    {
+      /* Expression macros: operator() declared with the callee object as
+	 first parameter.  */
+      tree nfns = lookup_name (call_op_identifier, LOOK_where::BLOCK_NAMESPACE);
+      vec<tree, va_gc> *all = make_tree_vector ();
+      vec_safe_push (all, obj);
+      if (args && *args)
+	for (tree a : **args)
+	  vec_safe_push (all, a);
+      nfns = lookup_arg_dependent (call_op_identifier, nfns, all);
+      if (nfns)
+	add_candidates (nfns, NULL_TREE, all, NULL_TREE,
+			NULL_TREE, false, NULL_TREE, NULL_TREE,
+			LOOKUP_NORMAL, &candidates, complain);
+    }
 
   bool any_call_ops = candidates != nullptr;
 
@@ -5712,6 +5728,14 @@ build_op_call (tree obj, vec<tree, va_gc> **args, tsubst_flags_t complain)
                      TREE_TYPE (obj), build_tree_list_vec (*args));
               print_z_candidates (location_of (TREE_TYPE (obj)), candidates);
             }
+	  result = error_mark_node;
+	}
+      else if (macro_expr_op_slot
+	       && TREE_CODE (cand->fn) == FUNCTION_DECL
+	       && macro_expr_annotation (cand->fn))
+	{
+	  /* M8.  */
+	  *macro_expr_op_slot = cand->fn;
 	  result = error_mark_node;
 	}
       else if (TREE_CODE (cand->fn) == FUNCTION_DECL
