@@ -8222,6 +8222,10 @@ finish_struct_1 (tree t)
   /* add_base: bases added with an initializer.  */
   if (flag_token_injection)
     cp_check_added_base_inits (t);
+
+  /* Member functions added by metaprogramming: internal linkage.  */
+  if (flag_token_injection)
+    cp_added_member_linkage (t);
 }
 
 /* When T was built up, the member declarations were added in reverse

@@ -16521,6 +16521,9 @@ cp_dump_print_member (pretty_printer *pp, tree decl, dump_member *m,
       notes = std::string (pp_formatted_text (&np))
 	      + (notes.empty () ? "" : "; ") + notes;
     }
+  if (TREE_CODE (e) == FUNCTION_DECL && DECL_LANG_SPECIFIC (e)
+      && DECL_ADDED_INTERNAL_P (e))
+    notes += notes.empty () ? "internal linkage" : "; internal linkage";
   while (!text.empty () && text.back () == '\n')
     text.pop_back ();
   for (size_t s = 0; s <= text.size (); )
@@ -46596,6 +46599,146 @@ cp_finish_complete_class_addition (tree cls, tree saved_fields,
     }
 }
 
+/* Linkage of added member functions (user decision of 2026-12-02; see
+   "Linkage of added member functions" in IMPLEMENTATION_NOTES.md).  A
+   non-virtual member function that metaprogramming adds to a class (its
+   declaration comes from injected tokens other than those that define the
+   class) is modelled on a free function declared next to the class: if
+   the class has external linkage and is attached to the global module, the
+   added function has internal linkage, so translation units may add
+   different ones; in the purview of a named module nothing changes.  */
+
+/* The functions given internal linkage, for
+   cp_check_added_functions_defined.  */
+static GTY(()) vec<tree, va_gc> *added_internal_fns;
+
+/* The index in INJECTED_BUFFERS of the injection the location LOC is in,
+   or -1 for a location of the translation unit as written.  */
+
+static int
+cp_injected_buffer_of (location_t loc)
+{
+  int d = get_discriminator_from_loc (loc);
+  if (d <= 0 || (unsigned) d > vec_safe_length (injected_buffers))
+    return -1;
+  return d - 1;
+}
+
+/* Whether the member (or friend) DECL of CLS was added to it: declared by
+   injected tokens other than those that define CLS (as -fdump-lang-
+   class-final tells added members apart).  */
+
+static bool
+cp_added_to_class_p (tree decl, tree cls)
+{
+  int b = cp_injected_buffer_of (DECL_SOURCE_LOCATION (decl));
+  return (b >= 0
+	  && b != cp_injected_buffer_of (DECL_SOURCE_LOCATION
+					 (TYPE_MAIN_DECL (cls))));
+}
+
+/* Give the added function FN (a FUNCTION_DECL, or the TEMPLATE_DECL of a
+   member function template) internal linkage, as grokfndecl does for the
+   members of a class without linkage: what it declares inline is then not
+   COMDAT, its static local variables and local classes are local too.  */
+
+static void
+cp_make_added_internal (tree fn)
+{
+  if (TREE_CODE (fn) == TEMPLATE_DECL)
+    {
+      TREE_PUBLIC (fn) = 0;
+      fn = DECL_TEMPLATE_RESULT (fn);
+    }
+  DECL_ADDED_INTERNAL_P (fn) = 1;
+  TREE_PUBLIC (fn) = 0;
+  DECL_COMDAT (fn) = 0;
+  DECL_WEAK (fn) = 0;
+  DECL_INTERFACE_KNOWN (fn) = 1;
+  DECL_NOT_REALLY_EXTERN (fn) = 1;
+  vec_safe_push (added_internal_fns, fn);
+}
+
+/* Whether the function FN, added to a class, gets internal linkage: not a
+   virtual function (also an overrider), not a constructor, destructor or
+   copy or move assignment operator (special member functions decide the
+   class's properties and keep its linkage), not compiler-generated.  */
+
+static bool
+cp_added_internal_candidate_p (tree fn)
+{
+  return (TREE_CODE (fn) == FUNCTION_DECL
+	  && DECL_LANG_SPECIFIC (fn)
+	  && !DECL_ADDED_INTERNAL_P (fn)
+	  && TREE_PUBLIC (fn)
+	  && !DECL_ARTIFICIAL (fn)
+	  && !DECL_VIRTUAL_P (fn)
+	  && !DECL_CONSTRUCTOR_P (fn)
+	  && !DECL_DESTRUCTOR_P (fn)
+	  && !DECL_CLONED_FUNCTION_P (fn)
+	  && !(DECL_OVERLOADED_OPERATOR_IS (fn, NOP_EXPR)
+	       && (copy_fn_p (fn) || move_fn_p (fn))));
+}
+
+/* The class CLS is complete (finish_struct_1), or members have just been
+   added to the complete class CLS: give the functions added to it
+   internal linkage if CLS has external linkage and is attached to the
+   global module.  Hidden friends defined in the added tokens too.  */
+
+void
+cp_added_member_linkage (tree cls)
+{
+  if (!flag_token_injection || vec_safe_is_empty (injected_buffers))
+    return;
+  cls = TYPE_MAIN_VARIANT (cls);
+  tree cdecl = TYPE_MAIN_DECL (cls);
+  if (!CLASS_TYPE_P (cls)
+      || decl_linkage (cdecl) != lk_external
+      || (DECL_LANG_SPECIFIC (cdecl) && DECL_MODULE_ATTACH_P (cdecl)))
+    return;
+  for (tree d = TYPE_FIELDS (cls); d; d = DECL_CHAIN (d))
+    if (cp_added_internal_candidate_p (STRIP_TEMPLATE (d))
+	&& cp_added_to_class_p (d, cls))
+      cp_make_added_internal (d);
+  for (tree l = DECL_FRIENDLIST (cdecl); l; l = TREE_CHAIN (l))
+    for (tree f = FRIEND_DECLS (l); f; f = TREE_CHAIN (f))
+      {
+	tree d = TREE_VALUE (f);
+	tree fn = STRIP_TEMPLATE (d);
+	/* Defined in the class: a declaration of the friend before the
+	   class keeps the location (and the linkage) of that one.  */
+	if (cp_added_internal_candidate_p (fn)
+	    && (DECL_PENDING_INLINE_P (fn) || DECL_INITIAL (fn))
+	    && cp_added_to_class_p (d, cls))
+	  cp_make_added_internal (d);
+      }
+}
+
+/* At the end of the translation unit: an added function with internal
+   linkage that is odr-used must be defined here.  */
+
+void
+cp_check_added_functions_defined (void)
+{
+  for (tree fn : added_internal_fns)
+    if (DECL_ODR_USED (fn)
+	&& !DECL_INITIAL (fn)
+	&& !DECL_PENDING_INLINE_P (fn)
+	&& !DECL_DELETED_FN (fn)
+	&& !DECL_DEFAULTED_FN (fn)
+	&& !warning_suppressed_p (fn, OPT_Wunused))
+      {
+	auto_diagnostic_group d;
+	if (pedwarn (DECL_SOURCE_LOCATION (fn), 0,
+		     "%q#D used but never defined", fn))
+	  inform (DECL_SOURCE_LOCATION (fn), "a member function added to a "
+		  "class by metaprogramming has internal linkage: it must be "
+		  "defined in each translation unit that uses it");
+	/* Not again in check_global_declaration.  */
+	suppress_warning (fn, OPT_Wunused);
+      }
+}
+
 /* queue_injection (^^CLS, SEQ) from a consteval block (LOC: the call), or
    add_members / queue_injection (cls, ...) from a metafunction run on the
    complete class CLS: parse SEQ as members added to CLS
@@ -46646,6 +46789,8 @@ cp_inject_into_named_class (tree cls, tree seq, location_t loc)
       cp_parser_require_end_of_injection (p);
       complete_addition_target = saved_target;
       cp_finish_complete_class_addition (cls, saved_fields, saved_last);
+      /* The functions it added: internal linkage.  */
+      cp_added_member_linkage (cls);
     }
 
   TYPE_BEING_DEFINED (cls) = 0;

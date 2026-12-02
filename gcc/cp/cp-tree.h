@@ -3370,7 +3370,8 @@ struct GTY(()) lang_decl_fn {
   unsigned contract_wrapper : 1;
   enum lang_contract_helper contract_helper : 2;
 
-  unsigned spare : 4;
+  unsigned added_internal : 1;
+  unsigned spare : 3;
 
   /* 32-bits padding on 64-bit host.  */
 
@@ -3766,6 +3767,12 @@ struct GTY(()) lang_decl {
 /* A TREE_LIST of the types which have befriended this FUNCTION_DECL.  */
 #define DECL_BEFRIENDING_CLASSES(NODE) \
   (LANG_DECL_FN_CHECK (NODE)->befriending_classes)
+
+/* Nonzero for a member function (or hidden friend) that metaprogramming
+   added to a class attached to the global module: it has internal linkage
+   (see "Linkage of added member functions" in IMPLEMENTATION_NOTES.md).  */
+#define DECL_ADDED_INTERNAL_P(NODE) \
+  (LANG_DECL_FN_CHECK (NODE)->added_internal)
 
 /* Nonzero for FUNCTION_DECL means that this decl is a static
    member function.  */
@@ -9854,6 +9861,8 @@ extern void cp_maybe_parse_injected_body (tree);
 extern void cp_note_class_completion_site (tree);
 extern location_t cp_set_body_site (tree);
 extern bool cp_complete_class_addition_ok (tree);
+extern void cp_added_member_linkage (tree);
+extern void cp_check_added_functions_defined (void);
 extern int cp_statement_context;
 extern tree cp_inst_block_closure;
 extern tree cp_inst_block_args;

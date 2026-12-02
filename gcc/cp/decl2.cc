@@ -6208,6 +6208,11 @@ c_parse_final_cleanups (void)
 	suppress_warning (decl, OPT_Wunused);
     }
 
+  /* Member functions added by metaprogramming that are used but not
+     defined in this translation unit.  */
+  if (flag_token_injection)
+    cp_check_added_functions_defined ();
+
   /* So must decls that use a type with no linkage.  */
   FOR_EACH_VEC_SAFE_ELT (no_linkage_decls, i, decl)
     no_linkage_error (decl);

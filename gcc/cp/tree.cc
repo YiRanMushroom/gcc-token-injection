@@ -6870,6 +6870,15 @@ decl_linkage (tree decl)
   if (decl_function_context (decl))
     return lk_none;
 
+  /* A function added to a class by metaprogramming may have internal
+     linkage although its class has external linkage.  */
+  {
+    tree fn = STRIP_TEMPLATE (decl);
+    if (TREE_CODE (fn) == FUNCTION_DECL && DECL_LANG_SPECIFIC (fn)
+	&& DECL_ADDED_INTERNAL_P (fn))
+      return lk_internal;
+  }
+
   /* Things in class scope have the linkage of their owning class.  */
   if (tree ctype = DECL_CLASS_CONTEXT (decl))
     return decl_linkage (TYPE_NAME (ctype));
