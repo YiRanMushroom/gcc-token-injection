@@ -65,7 +65,6 @@ namespace inner {
     @out_ns int member;
   };
 }
-static_assert(sizeof(inner::M) == sizeof(int));  // completes M (deferred class completion): its members' on_finalize run
 static_assert(target::from_out_ns == 1 && inner::from_enclosing == 2);
 
 int main() {

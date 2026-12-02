@@ -1,4 +1,4 @@
-// Deferred class completion: an on_finalize metafunction runs on the
+// Additions to a complete class: an on_finalize metafunction runs on the
 // complete class and may add members that do not change it with
 // queue_injection (cls, ...) or add_members: a hidden friend (the derive
 // pattern of ti::hashable), member functions, static data members; for a

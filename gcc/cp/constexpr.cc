@@ -3256,9 +3256,7 @@ cxx_eval_add_base (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
 	}
       return fail ();
     }
-  /* Deferred class completion: a pending class is still open.  */
-  if (!(TYPE_BEING_DEFINED (cls) || CLASSTYPE_PENDING_COMPLETION (cls))
-      || !TYPE_BINFO (cls))
+  if (!TYPE_BEING_DEFINED (cls) || !TYPE_BINFO (cls))
     {
       if (!quiet)
 	error_at (loc, "cannot add a base to %qT: class is not being "

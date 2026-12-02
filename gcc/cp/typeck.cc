@@ -136,12 +136,6 @@ complete_type (tree type)
 
       if (CLASSTYPE_TEMPLATE_INSTANTIATION (type))
 	instantiate_class_template (TYPE_MAIN_VARIANT (type));
-      else if (CLASSTYPE_PENDING_COMPLETION (TYPE_MAIN_VARIANT (type))
-	       /* Not while members are added to it from outside.  */
-	       && !TYPE_BEING_DEFINED (TYPE_MAIN_VARIANT (type)))
-	/* Deferred class completion: this is the first point that needs
-	   the class complete.  */
-	cp_complete_pending_class (TYPE_MAIN_VARIANT (type));
     }
 
   return type;

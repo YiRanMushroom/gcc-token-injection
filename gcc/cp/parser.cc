@@ -934,10 +934,6 @@ static cp_token *open_var_first, *open_var_last;
 static GTY(()) hash_map<tree, tree> *set_body_pending;
 /* Where set_body gave each function its body (cp_set_body_site).  */
 static GTY(()) hash_map<tree, tree> *set_body_sites;
-static void cp_pending_add_late_fn (tree, tree);
-/* The pending class being completed now by cp_complete_pending_class (its
-   parser is THE_PARSER then).  */
-static GTY(()) tree completing_pending_class;
 static GTY(()) hash_map<tree, tree> *set_init_pending;
 
 static const cp_token *cp_body_compound_start (const cp_token *,
@@ -10340,8 +10336,6 @@ finish_userdef_string_literal (tree literal)
    translation-unit:
      declaration-seq [opt]  */
 
-static bool cp_complete_pending_classes_at_eof (void);
-
 static void
 cp_parser_translation_unit (cp_parser* parser)
 {
@@ -10386,10 +10380,6 @@ cp_parser_translation_unit (cp_parser* parser)
 
       if (token->type == CPP_EOF)
 	{
-	  /* Deferred class completion: the classes still pending, before
-	     what std::meta::at_runtime queued.  */
-	  if (cp_complete_pending_classes_at_eof ())
-	    continue;
 	  /* What std::meta::at_runtime queued, at the end of the
 	     translation unit.  */
 	  if (cp_emit_at_runtime ())
@@ -42467,8 +42457,8 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 	  case 9:
 	    if (!class_p)
 	      goto bad;
-	    /* Deferred class completion: members added to a complete class
-	       (what may be added: cp_complete_class_addition_ok).  */
+	    /* Members added to the complete class (what may be added:
+	       cp_complete_class_addition_ok).  */
 	    cp_inject_into_named_class (cls, op.tokens,
 					op.where != UNKNOWN_LOCATION
 					? op.where : loc);
@@ -42565,10 +42555,8 @@ cp_decorator_apply_open (cp_parser *parser, int where, tree entity,
 	if (!cls)
 	  error_at (op.where != UNKNOWN_LOCATION ? op.where : loc,
 		    "%<add_members%> applies to the definition of a class");
-	else if (!open_p && (COMPLETE_TYPE_P (cls)
-			     || CLASSTYPE_PENDING_COMPLETION (cls)))
-	  /* Deferred class completion: a pending class, or members added
-	     to a complete class.  */
+	else if (!open_p && COMPLETE_TYPE_P (cls))
+	  /* Members added to the complete class.  */
 	  cp_inject_into_named_class (cls, op.tokens,
 				      op.where != UNKNOWN_LOCATION
 				      ? op.where : loc);
@@ -43594,10 +43582,8 @@ cp_parser_initializer_extent (cp_parser *parser)
    function defined in a class whose body waits for the end of the class,
    3 it is a member function declared without a definition in a class
    being defined (set_body defines it in the class), 4 it is a
-   specialization of a template whose definition has not been instantiated,
-   5 it is a member function declared without a definition in a pending
-   class (deferred class completion: as 3, the body waits for the
-   completion of the class); 0 none of these.  */
+   specialization of a template whose definition has not been instantiated;
+   0 none of these.  */
 
 static int
 cp_set_body_kind (tree fn)
@@ -43636,20 +43622,9 @@ cp_set_body_kind (tree fn)
       && TYPE_BEING_DEFINED (DECL_CONTEXT (fn))
       && !DECL_ARTIFICIAL (fn)
       && !DECL_CLONED_FUNCTION_P (fn)
-      && (!injection_parser_frames
-	  /* Deferred class completion: its on_class_completing
-	     metafunctions run with a parser of its own.  */
-	  || (completing_pending_class
-	      && TYPE_MAIN_VARIANT (DECL_CONTEXT (fn))
-		 == completing_pending_class))
+      && !injection_parser_frames
       && the_parser && !vec_safe_is_empty (the_parser->unparsed_queues))
     return 3;
-  if (DECL_CLASS_SCOPE_P (fn)
-      && CLASS_TYPE_P (DECL_CONTEXT (fn))
-      && CLASSTYPE_PENDING_COMPLETION (TYPE_MAIN_VARIANT (DECL_CONTEXT (fn)))
-      && !DECL_ARTIFICIAL (fn)
-      && !DECL_CLONED_FUNCTION_P (fn))
-    return 5;
   return 0;
 }
 
@@ -43663,10 +43638,7 @@ cp_field_open_p (tree field)
   tree ctx = DECL_CONTEXT (field);
   return (ctx && CLASS_TYPE_P (ctx) && TYPE_BEING_DEFINED (ctx)
 	  && !CLASSTYPE_TEMPLATE_INSTANTIATION (ctx)
-	  && (!injection_parser_frames
-	      /* Deferred class completion: while it is completed.  */
-	      || (completing_pending_class
-		  && TYPE_MAIN_VARIANT (ctx) == completing_pending_class))
+	  && !injection_parser_frames
 	  && the_parser && !vec_safe_is_empty (the_parser->unparsed_queues));
 }
 
@@ -43704,10 +43676,7 @@ cp_entity_open_p (tree h)
   if (h == error_mark_node)
     return false;
   if (TYPE_P (h))
-    return (CLASS_TYPE_P (h)
-	    && (TYPE_BEING_DEFINED (TYPE_MAIN_VARIANT (h))
-		/* Deferred class completion: a pending class is open.  */
-		|| CLASSTYPE_PENDING_COMPLETION (TYPE_MAIN_VARIANT (h)))
+    return (CLASS_TYPE_P (h) && TYPE_BEING_DEFINED (TYPE_MAIN_VARIANT (h))
 	    && !COMPLETE_TYPE_P (h));
   if (TREE_CODE (h) == FUNCTION_DECL)
     return cp_set_body_kind (h) != 0;
@@ -43866,7 +43835,7 @@ cp_set_body (location_t loc, tree h, tree seq)
   injected_buffers->last ().set_what = 1;
   cp_parser_note_tokens (fn, cache->first, cache->last);
   DECL_PENDING_INLINE_INFO (fn) = cache;
-  if (how == 3 || how == 5)
+  if (how == 3)
     {
       /* Defined in the class from now on.  */
       cp_parser *parser = the_parser;
@@ -43876,11 +43845,7 @@ cp_set_body (location_t loc, tree h, tree seq)
       DECL_NO_INLINE_WARNING_P (fn) = 1;
       if (TREE_PUBLIC (fn))
 	DECL_COMDAT (fn) = 1;
-      if (how == 3)
-	vec_safe_push (unparsed_funs_with_definitions, fn);
-      else
-	/* Parsed when the pending class is completed.  */
-	cp_pending_add_late_fn (DECL_CONTEXT (fn), fn);
+      vec_safe_push (unparsed_funs_with_definitions, fn);
     }
   return true;
 }
@@ -44440,351 +44405,59 @@ cp_decorator_expand (cp_parser *parser, tree item, tree target,
   cp_parser_pop_lexer (parser);
 }
 
-/* Deferred class completion (user decision; see "Deferred class
-   completion" in IMPLEMENTATION_NOTES.md).  With -ftoken-injection a
-   named, non-template, non-local class defined outside a system header is
-   not completed at its closing brace: it is left pending
-   (CLASSTYPE_PENDING_COMPLETION), its members declared, and completed
-   (cp_complete_pending_class) by complete_type or push_nested_class at the
-   first point that needs it complete, or at the end of the translation
-   unit.  While it is pending, queue_injection (^^C, seq) from a consteval
-   block adds members to it; once it is complete, member functions, static
-   data members and nested types may still be added that way.  */
+/* Members added to a complete class (user decisions of 2026-12-02; see
+   "Additions to a complete class" in IMPLEMENTATION_NOTES.md).  A class is
+   complete at its closing brace, as in standard C++; afterwards
+   queue_injection (^^C, seq) from a consteval block, and add_members or
+   queue_injection (cls, ...) from a metafunction run on the complete class
+   (on_finalize, on_definition), may still add what does not change it:
+   non-virtual member functions and member function templates, static
+   member functions, static data members, nested types, aliases,
+   enumerators and friends.  They are added the way GCC adds lazily
+   declared members (add_method, the sorted member vector).  */
 
-/* The pending classes in the order of their closing braces; an entry is
-   cleared when its class is completed.  */
-static GTY(()) vec<pending_class_info *, va_gc> *pending_classes;
-/* Index into PENDING_CLASSES of each pending class.  */
-static hash_map<tree, unsigned> *pending_class_index;
-/* Where each class completed by cp_complete_pending_class was required to
-   be complete (UNKNOWN_LOCATION: at the end of the translation unit).  */
-static hash_map<tree, location_t> *class_completion_sites;
-/* The use that requires the class being completed now (for the context
-   line of diagnostics, cp_diagnostic_text_starter); UNKNOWN_LOCATION when
-   no class is being completed or at the end of the translation unit.  */
-location_t cp_completion_site;
-/* True while the pending classes are completed at the end of the
-   translation unit.  */
-static bool completing_at_eof;
 /* The complete class members are being added to
    (cp_inject_into_named_class), for cp_complete_class_addition_ok.  */
 static GTY(()) tree complete_addition_target;
 
-/* Whether TYPE is a class whose completion may be deferred, or to which
-   members may be added after completion: -ftoken-injection, named, not a
-   closure, not a template, a specialization or a member of one, not local,
-   not from a system header.  */
+/* Whether members may be added to the complete class TYPE: with
+   -ftoken-injection a named class that is not a closure, an anonymous
+   aggregate or a template, and is not local; a class template
+   specialization if it is not dependent.  */
 
 static bool
-cp_lazy_class_kind_p (tree type)
+cp_complete_class_addable_p (tree type)
 {
   if (!flag_token_injection
       || !CLASS_TYPE_P (type)
+      || !COMPLETE_TYPE_P (type)
+      || TYPE_BEING_DEFINED (type)
       || TYPE_UNNAMED_P (type)
       || LAMBDA_TYPE_P (type)
       || ANON_AGGR_TYPE_P (type)
-      || CLASSTYPE_USE_TEMPLATE (type)
-      || CLASSTYPE_TEMPLATE_INFO (type))
+      || dependent_type_p (type))
     return false;
   tree decl = TYPE_MAIN_DECL (type);
-  if (decl_function_context (decl)
-      || in_system_header_at (DECL_SOURCE_LOCATION (decl)))
+  if (decl_function_context (decl))
+    return false;
+  if (CLASSTYPE_USE_TEMPLATE (type))
+    return true;
+  if (CLASSTYPE_TEMPLATE_INFO (type))
     return false;
   for (tree ctx = CP_DECL_CONTEXT (decl); TYPE_P (ctx);
        ctx = CP_TYPE_CONTEXT (ctx))
-    if (!CLASS_TYPE_P (ctx) || CLASSTYPE_USE_TEMPLATE (ctx)
-	|| CLASSTYPE_TEMPLATE_INFO (ctx))
+    if (!CLASS_TYPE_P (ctx) || dependent_type_p (ctx))
       return false;
   return true;
 }
 
-/* Whether the class TYPE, whose definition has just begun, will be left
-   pending at its closing brace (if a semicolon follows it): a lazy kind
-   of class, not in a template, not a decorated class or a prototype, and
-   either at namespace scope or nested in a class that defers too and is
-   not complete (members added to a complete class are completed at
-   once).  */
-
-static bool
-cp_class_may_defer_p (tree type, decorator_pending *decorators)
-{
-  if (type == error_mark_node
-      /* A decorated class: its decorators run on the open class at its
-	 closing brace, and it is completed there.  */
-      || decorators
-      || processing_template_decl
-      /* Inside a decorated declaration.  */
-      || decorator_fin_hold
-      || !cp_lazy_class_kind_p (type)
-      /* on_definition metafunctions wait for it (a decorated declaration
-	 of the class): they run at the closing brace, as before.  */
-      || (decorated_on_definition
-	  && decorated_on_definition->get (TYPE_MAIN_VARIANT (type)))
-      /* With modules only in the purview of a named module: a class of
-	 the global module may also be defined by an import (its
-	 definition is read while the class is pending), and completing a
-	 class of the global module fragment at the end of the purview
-	 would attach what completion declares to the module.  */
-      || (modules_p () && !(named_module_p () && module_purview_p ())))
-    return false;
-  tree ctx = CP_DECL_CONTEXT (TYPE_MAIN_DECL (type));
-  if (TYPE_P (ctx))
-    return (CLASSTYPE_DEFER_COMPLETION (ctx) && !COMPLETE_TYPE_P (ctx)
-	    && TYPE_BEING_DEFINED (ctx));
-  return true;
-}
-
-/* The closing brace of TYPE has just been consumed and it is not
-   completed: leave its scope and record what completion needs.  */
-
-static void
-cp_class_make_pending (tree type, tree attributes)
-{
-  CLASSTYPE_PENDING_COMPLETION (type) = 1;
-  TYPE_BEING_DEFINED (type) = 0;
-  popclass ();
-  pending_class_info *info = ggc_cleared_alloc<pending_class_info> ();
-  info->type = type;
-  info->attributes = attributes;
-  info->max_field_align = maximum_field_alignment;
-  if (!pending_class_index)
-    pending_class_index = new hash_map<tree, unsigned>;
-  pending_class_index->put (type, vec_safe_length (pending_classes));
-  vec_safe_push (pending_classes, info);
-}
-
-/* The record of the pending class that owns what was queued for a member
-   of OWNER: OWNER itself if it is pending, else the innermost enclosing
-   pending class, else that of OUTER.  */
-
-static pending_class_info *
-cp_pending_owner (tree owner, tree outer)
-{
-  if (owner && TREE_CODE (owner) == TYPE_DECL)
-    owner = TREE_TYPE (owner);
-  else if (owner && DECL_P (owner))
-    owner = (TREE_CODE (owner) == FUNCTION_DECL && DECL_FRIEND_CONTEXT (owner)
-	     ? DECL_FRIEND_CONTEXT (owner) : DECL_CONTEXT (owner));
-  for (tree t = owner; t && TYPE_P (t); t = TYPE_CONTEXT (t))
-    if (CLASS_TYPE_P (t) && CLASSTYPE_PENDING_COMPLETION (TYPE_MAIN_VARIANT (t)))
-      if (unsigned *ix = pending_class_index->get (TYPE_MAIN_VARIANT (t)))
-	return (*pending_classes)[*ix];
-  return (*pending_classes)[*pending_class_index->get (outer)];
-}
-
-/* PARSER has finished the outermost class definition OUTER, which is
-   pending (or members were added to the pending class OUTER): move what
-   its queues hold, and the entries of the on_finalize queue from FIN_AT
-   on, to the pending classes they belong to.  */
-
-static void
-cp_stash_late_members (cp_parser *parser, tree outer, unsigned fin_at)
-{
-  outer = TYPE_MAIN_VARIANT (outer);
-  for (cp_default_arg_entry &e : unparsed_funs_with_default_args)
-    vec_safe_push (cp_pending_owner (e.class_type, outer)
-		   ->queues.funs_with_default_args, e);
-  for (cp_default_arg_entry &e : unparsed_noexcepts)
-    vec_safe_push (cp_pending_owner (e.class_type, outer)->queues.noexcepts,
-		   e);
-  for (tree d : unparsed_nsdmis)
-    vec_safe_push (cp_pending_owner (d, outer)->queues.nsdmis, d);
-  for (tree d : unparsed_contracts)
-    vec_safe_push (cp_pending_owner (d, outer)->queues.contracts, d);
-  for (tree d : unparsed_funs_with_definitions)
-    vec_safe_push (cp_pending_owner (d, outer)->queues.funs_with_definitions,
-		   d);
-  vec_safe_truncate (unparsed_funs_with_default_args, 0);
-  vec_safe_truncate (unparsed_noexcepts, 0);
-  vec_safe_truncate (unparsed_nsdmis, 0);
-  vec_safe_truncate (unparsed_contracts, 0);
-  vec_safe_truncate (unparsed_funs_with_definitions, 0);
-  for (unsigned i = fin_at; i < vec_safe_length (decorator_fin_queue); ++i)
-    {
-      tree v = (*decorator_fin_queue)[i];
-      vec_safe_push (cp_pending_owner (TREE_VEC_ELT (v, 0), outer)->fins, v);
-    }
-  if (fin_at < vec_safe_length (decorator_fin_queue))
-    vec_safe_truncate (decorator_fin_queue, fin_at);
-}
-
-/* Complete the pending class TYPE: what cp_parser_class_specifier does
-   at the closing brace of a class that is not deferred (the
-   on_class_completing and on_derived hooks, finish_struct, on_definition,
-   the late-parsed parts of the members, the on_finalize queue), in the
-   scope of the class, with a parser of its own.  INPUT_LOCATION is the
-   use that requires it.  The enclosing pending classes are completed
-   first (push_nested_class).  */
-
-void
-cp_complete_pending_class (tree type)
-{
-  type = TYPE_MAIN_VARIANT (type);
-  if (!CLASSTYPE_PENDING_COMPLETION (type))
-    return;
-  unsigned ix = *pending_class_index->get (type);
-  pending_class_info *info = (*pending_classes)[ix];
-  (*pending_classes)[ix] = NULL;
-  pending_class_index->remove (type);
-  CLASSTYPE_PENDING_COMPLETION (type) = 0;
-
-  location_t site = completing_at_eof ? UNKNOWN_LOCATION : input_location;
-  /* Required inside a template instantiated from a system header (a type
-     trait): the point of instantiation in the user's code.  */
-  if (site != UNKNOWN_LOCATION && in_system_header_at (site))
-    for (tinst_level *t = current_instantiation (); t; t = t->next)
-      if (!in_system_header_at (t->locus))
-	{
-	  site = t->locus;
-	  break;
-	}
-  if (!class_completion_sites)
-    class_completion_sites = new hash_map<tree, location_t>;
-  class_completion_sites->put (type, site);
-
-  location_t saved_loc = input_location;
-  location_t saved_site = cp_completion_site;
-  cp_completion_site = site;
-  void *saved_obstack = obstack_alloc (&declarator_obstack, 0);
-  /* No garbage collection under our callers.  */
-  ++function_depth;
-  push_to_top_level ();
-  push_deferring_access_checks (dk_no_deferred);
-  tree ns = decl_namespace_context (type);
-  push_nested_namespace (ns);
-  tree ctx = CP_DECL_CONTEXT (TYPE_MAIN_DECL (type));
-  push_nested_class (type);
-  TYPE_BEING_DEFINED (type) = 1;
-  class_binding_level->defining_class_p = 1;
-  rebind_class_using_decls (type);
-
-  /* A parser of its own, reading nothing at the bottom; the late parsing
-     pushes lexers for the saved tokens.  */
-  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
-  vec_safe_grow_cleared (f->base, 1);
-  cp_token *eof = &(*f->base)[0];
-  eof->type = CPP_EOF;
-  eof->keyword = RID_MAX;
-  eof->location = DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (type));
-  cp_lexer *lexer = cp_lexer_new_from_tokens (cp_token_cache_new (eof, eof));
-  cp_parser *parser = cp_parser_new (lexer);
-  f->parser = parser;
-  f->prev = injection_parser_frames;
-  injection_parser_frames = f;
-  /* #pragma in the saved tokens reads from the_parser (pragma_lex).  */
-  temp_override<cp_parser *> tp (the_parser, parser);
-  temp_override<tree> cpc (completing_pending_class, type);
-  parser->num_classes_being_defined = 1;
-  for (cp_default_arg_entry &e : info->queues.funs_with_default_args)
-    vec_safe_push (unparsed_funs_with_default_args, e);
-  for (cp_default_arg_entry &e : info->queues.noexcepts)
-    vec_safe_push (unparsed_noexcepts, e);
-  for (tree d : info->queues.nsdmis)
-    vec_safe_push (unparsed_nsdmis, d);
-  for (tree d : info->queues.contracts)
-    vec_safe_push (unparsed_contracts, d);
-  for (tree d : info->queues.funs_with_definitions)
-    vec_safe_push (unparsed_funs_with_definitions, d);
-  /* Its on_finalize entries (and what completion queues) are drained on
-     their own: the rest of the queue may belong to a class that is being
-     defined.  */
-  vec<tree, va_gc> *saved_fins = decorator_fin_queue;
-  decorator_fin_queue = info->fins;
-
-  cp_decorated_class_closing (parser, type, NULL);
-  unsigned saved_mfa = maximum_field_alignment;
-  maximum_field_alignment = info->max_field_align;
-  type = finish_struct (type, info->attributes);
-  maximum_field_alignment = saved_mfa;
-  cp_note_class_completion (type, (site != UNKNOWN_LOCATION ? site
-				   : DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (type))));
-  if (decorated_on_definition)
-    cp_decorated_defined (parser, type);
-  if (TYPE_P (ctx))
-    pop_nested_class ();
-  parser->num_classes_being_defined = 0;
-  cp_parser_late_parse_class_members (parser);
-  cp_fin_drain (parser);
-  for (tree v : decorator_fin_queue)
-    vec_safe_push (saved_fins, v);
-  decorator_fin_queue = saved_fins;
-
-  pop_unparsed_function_queues (parser);
-  parser->lexer = NULL;
-  cp_lexer_destroy (lexer);
-  injection_parser_frames = f->prev;
-  obstack_free (&declarator_obstack, saved_obstack);
-  pop_nested_namespace (ns);
-  pop_deferring_access_checks ();
-  pop_from_top_level ();
-  --function_depth;
-  cp_completion_site = saved_site;
-  input_location = saved_loc;
-}
-
-/* set_body has given FN, a member function of the pending class CLS
-   declared without a definition, a body: it is parsed when CLS is
-   completed.  */
-
-static void
-cp_pending_add_late_fn (tree cls, tree fn)
-{
-  vec_safe_push (cp_pending_owner (TYPE_MAIN_VARIANT (cls),
-				   TYPE_MAIN_VARIANT (cls))
-		 ->queues.funs_with_definitions, fn);
-}
-
-/* Complete the pending class whose late-parsed function definitions
-   include FN, if any.  */
-
-void
-cp_complete_class_defining (tree fn)
-{
-  for (unsigned i = 0; i < vec_safe_length (pending_classes); ++i)
-    if (pending_class_info *info = (*pending_classes)[i])
-      for (tree d : info->queues.funs_with_definitions)
-	if (STRIP_TEMPLATE (d) == fn)
-	  {
-	    cp_complete_pending_class (info->type);
-	    return;
-	  }
-}
-
-/* Complete every pending class, in the order of their closing braces, at
-   the end of the translation unit (before what std::meta::at_runtime
-   queued is emitted).  Returns true if there was one.  */
-
-static bool
-cp_complete_pending_classes_at_eof (void)
-{
-  bool any = false;
-  completing_at_eof = true;
-  for (unsigned i = 0; i < vec_safe_length (pending_classes); ++i)
-    if (pending_class_info *info = (*pending_classes)[i])
-      {
-	cp_complete_pending_class (info->type);
-	any = true;
-      }
-  vec_safe_truncate (pending_classes, 0);
-  completing_at_eof = false;
-  return any;
-}
-
-/* The note after an error about a member that cannot be added to the
-   complete class TYPE: where it was required to be complete.  */
+/* The note after an error about something that cannot be added to the
+   complete class TYPE.  */
 
 void
 cp_note_class_completion_site (tree type)
 {
-  location_t *l = (class_completion_sites
-		   ? class_completion_sites->get (TYPE_MAIN_VARIANT (type))
-		   : NULL);
-  if (l && *l != UNKNOWN_LOCATION)
-    inform (*l, "%qT was required to be complete here", type);
-  else if (l)
-    inform (DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (type)),
-	    "%qT was completed at the end of the translation unit", type);
-  else if (CLASSTYPE_IMPLICIT_INSTANTIATION (type))
+  if (CLASSTYPE_IMPLICIT_INSTANTIATION (type))
     inform (DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (type)),
 	    "%qT is complete since it was instantiated", type);
   else
@@ -44891,29 +44564,18 @@ cp_finish_complete_class_addition (tree cls, tree saved_fields,
     }
 }
 
-/* queue_injection (^^CLS, SEQ) from a consteval block (LOC: the call):
-   parse SEQ as member declarations of CLS if it is pending (what the
-   members queue for late parsing waits for its completion), or, if it is
-   a complete class of a lazy kind, as members added to it
+/* queue_injection (^^CLS, SEQ) from a consteval block (LOC: the call), or
+   add_members / queue_injection (cls, ...) from a metafunction run on the
+   complete class CLS: parse SEQ as members added to CLS
    (cp_complete_class_addition_ok says what may be added; function bodies
-   are parsed at once); a complete class template specialization the
-   same way.  Anything else is the old error.  Also the add_members and
-   queue_injection (cls, ...) results of metafunctions run on a complete
-   class (on_finalize).  */
+   are parsed at once).  A class that is not complete, or not a kind of
+   class members may be added to, gets the old error.  */
 
 static void
 cp_inject_into_named_class (tree cls, tree seq, location_t loc)
 {
   cls = TYPE_MAIN_VARIANT (cls);
-  bool pending = CLASS_TYPE_P (cls) && CLASSTYPE_PENDING_COMPLETION (cls);
-  if (!pending
-      && !(CLASS_TYPE_P (cls) && COMPLETE_TYPE_P (cls)
-	   && !TYPE_BEING_DEFINED (cls)
-	   && (cp_lazy_class_kind_p (cls)
-	       || (flag_token_injection
-		   && CLASSTYPE_USE_TEMPLATE (cls)
-		   && !dependent_type_p (cls)
-		   && !decl_function_context (TYPE_MAIN_DECL (cls))))))
+  if (!cp_complete_class_addable_p (cls))
     {
       cp_class_injection_error (loc, cls);
       return;
@@ -44925,18 +44587,10 @@ cp_inject_into_named_class (tree cls, tree seq, location_t loc)
   push_deferring_access_checks (dk_no_deferred);
   tree ns = decl_namespace_context (cls);
   push_nested_namespace (ns);
-  tree ctx = CP_DECL_CONTEXT (TYPE_MAIN_DECL (cls));
-  /* Enclosing pending classes are completed (their late parsing may
-     complete CLS too).  */
-  push_nested_class (ctx);
-  if (pending && !CLASSTYPE_PENDING_COMPLETION (cls))
-    pending = false;
-  pushclass (cls);
-  class_binding_level->defining_class_p = pending;
+  push_nested_class (cls);
   TYPE_BEING_DEFINED (cls) = 1;
   tree saved_fields = TYPE_FIELDS (cls);
   tree saved_last = saved_fields ? tree_last (saved_fields) : NULL_TREE;
-  unsigned fin_at = vec_safe_length (decorator_fin_queue);
 
   cp_token_cache *cache = cp_materialize_injection (seq, loc, true);
   cp_lexer *lexer = NULL;
@@ -44954,26 +44608,20 @@ cp_inject_into_named_class (tree cls, tree seq, location_t loc)
       f->prev = injection_parser_frames;
       injection_parser_frames = f;
       tree saved_target = complete_addition_target;
-      complete_addition_target = pending ? NULL_TREE : cls;
+      complete_addition_target = cls;
       cp_lexer_set_source_position_from_token (lexer->next_token);
       cp_parser_member_specification_opt (p);
       cp_parser_require_end_of_injection (p);
       complete_addition_target = saved_target;
-      if (!pending)
-	cp_finish_complete_class_addition (cls, saved_fields, saved_last);
+      cp_finish_complete_class_addition (cls, saved_fields, saved_last);
     }
 
   TYPE_BEING_DEFINED (cls) = 0;
-  popclass ();
-  if (TYPE_P (ctx))
-    pop_nested_class ();
+  pop_nested_class ();
   if (p)
     {
       p->num_classes_being_defined = 0;
-      if (pending)
-	cp_stash_late_members (p, cls, fin_at);
-      else
-	cp_parser_late_parse_class_members (p);
+      cp_parser_late_parse_class_members (p);
       pop_unparsed_function_queues (p);
       cp_lexer_forget_injection (lexer);
       p->lexer = NULL;
@@ -44985,8 +44633,7 @@ cp_inject_into_named_class (tree cls, tree seq, location_t loc)
   pop_deferring_access_checks ();
   pop_from_top_level ();
   /* The cached bindings of the scope of CLS do not have the new members.  */
-  if (!pending && previous_class_level
-      && previous_class_level->this_entity == cls)
+  if (previous_class_level && previous_class_level->this_entity == cls)
     invalidate_class_lookup_cache ();
   --function_depth;
   input_location = saved_loc;
@@ -45120,14 +44767,6 @@ cp_parser_class_specifier (cp_parser* parser)
     }
   type = begin_class_definition (type);
 
-  /* Deferred class completion: whether the class may be left pending at
-     its closing brace, and where its on_finalize entries begin.  */
-  bool may_defer = (type_definition_ok_p
-		    && cp_class_may_defer_p (type, decorators));
-  if (may_defer)
-    CLASSTYPE_DEFER_COMPLETION (type) = 1;
-  unsigned fin_at = vec_safe_length (decorator_fin_queue);
-
   if (type == error_mark_node)
     /* If the type is erroneous, skip the entire body of the class.  */
     cp_parser_skip_to_closing_brace (parser);
@@ -45154,18 +44793,10 @@ cp_parser_class_specifier (cp_parser* parser)
     }
   parser->omp_begin_declare_variant_map = save_variant_map;
 
-  /* Deferred class completion: the class is left pending if a semicolon
-     follows the closing brace (anything else, a declarator, needs it
-     complete at once).  */
-  bool defer = (may_defer && type != error_mark_node
-		&& cp_lexer_next_token_is (parser->lexer, CPP_CLOSE_BRACE)
-		&& cp_lexer_nth_token_is (parser->lexer, 2, CPP_SEMICOLON));
-
   /* X2: the decorators of the class, then its work queue (the
      on_class_completing metafunctions, the on_derived ones of its bases)
-     run before the class is completed (for a pending class: when it is
-     completed, cp_complete_pending_class).  */
-  if (type != error_mark_node && !defer)
+     run before the class is completed.  */
+  if (type != error_mark_node)
     cp_decorated_class_closing (parser, type, decorators);
 
   /* Look for the trailing `}'.  */
@@ -45174,16 +44805,14 @@ cp_parser_class_specifier (cp_parser* parser)
   /* Look for trailing attributes to apply to this class.  */
   if (cp_parser_allow_gnu_extensions_p (parser))
     attributes = cp_parser_gnu_attributes_opt (parser);
-  if (defer)
-    cp_class_make_pending (type, attributes);
-  else if (type != error_mark_node)
+  if (type != error_mark_node)
     {
       type = finish_struct (type, attributes);
       cp_note_class_completion (type, closing_brace
 				? closing_brace->location : input_location);
     }
   /* X2: on_definition metafunctions waiting for this class.  */
-  if (type != error_mark_node && !defer && decorated_on_definition)
+  if (type != error_mark_node && decorated_on_definition)
     cp_decorated_defined (parser, type);
   if (has_lambda_scope)
     finish_lambda_scope ();
@@ -45337,17 +44966,10 @@ cp_parser_class_specifier (cp_parser* parser)
 	  vec_safe_truncate (unparsed_nsdmis, 0);
 	  vec_safe_truncate (unparsed_funs_with_definitions, 0);
 	}
-      if (defer)
-	/* Deferred class completion: all of it waits for the completion
-	   of the pending classes it belongs to.  */
-	cp_stash_late_members (parser, type, fin_at);
-      else
-	{
-	  cp_parser_late_parse_class_members (parser);
-	  /* X2: the members' on_finalize (and what else waits for the
-	     outermost class to be complete).  */
-	  cp_fin_drain (parser);
-	}
+      cp_parser_late_parse_class_members (parser);
+      /* X2: the members' on_finalize (and what else waits for the
+	 outermost class to be complete).  */
+      cp_fin_drain (parser);
     }
 
   /* Put back any saved access checks.  */

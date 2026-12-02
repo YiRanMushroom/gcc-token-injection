@@ -1,4 +1,4 @@
-// Deferred class completion: friend declarations may be added to a
+// Additions to a complete class: friend declarations may be added to a
 // complete class from a consteval block, to a plain class and to a class
 // template specialization; a hidden friend defined there is found by
 // argument-dependent lookup from then on.  Friend classes too.
@@ -11,7 +11,7 @@
 using std::meta::queue_injection;
 
 struct C { int v = 4; };
-C c0;					// completes C
+C c0;
 
 consteval {
   queue_injection (^^C, ^^{
@@ -21,7 +21,7 @@ consteval {
 }
 
 template <class T> struct X { T t; };
-X<int> x0 { 5 };			// instantiates X<int>
+X<int> x0 { 5 };
 
 consteval {
   queue_injection (^^X<int>, ^^{

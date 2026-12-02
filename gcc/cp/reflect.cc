@@ -3340,20 +3340,6 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
       if (TREE_CODE (r) != FUNCTION_DECL)
 	break;
       msg = "function has no body written in this translation unit";
-      /* Deferred class completion: the body of a member function (or a
-	 hidden friend) of a pending class is parsed when it is completed.  */
-      if (DECL_LANG_SPECIFIC (r) && DECL_PENDING_INLINE_P (r))
-	{
-	  tree c = DECL_FRIEND_CONTEXT (r);
-	  if (!c)
-	    c = DECL_CONTEXT (r);
-	  if (c && CLASS_TYPE_P (c)
-	      && CLASSTYPE_PENDING_COMPLETION (TYPE_MAIN_VARIANT (c)))
-	    complete_type (c);
-	  else
-	    /* A hidden friend redeclared in its namespace.  */
-	    cp_complete_class_defining (r);
-	}
       if (token_reflection_of (loc, r, 3))
 	return get_reflection_raw (loc, r, REFLECT_FUNCTION_BODY);
       if (DECL_LANG_SPECIFIC (r) && DECL_PENDING_INLINE_P (r))
@@ -4982,9 +4968,7 @@ cp_meta_remove (location_t loc, tree handle, reflect_kind kind)
 		"removed");
       return false;
     }
-  if (COMPLETE_TYPE_P (cls)
-      /* Deferred class completion: a pending class is still open.  */
-      || !(TYPE_BEING_DEFINED (cls) || CLASSTYPE_PENDING_COMPLETION (cls)))
+  if (COMPLETE_TYPE_P (cls) || !TYPE_BEING_DEFINED (cls))
     {
       auto_diagnostic_group d;
       error_at (loc, "cannot remove a member of a class that is already "
@@ -5053,8 +5037,7 @@ cp_meta_is_open (tree handle, reflect_kind kind)
   if (TYPE_P (t))
     {
       t = TYPE_MAIN_VARIANT (strip_typedefs (t));
-      return (CLASS_TYPE_P (t)
-	      && (TYPE_BEING_DEFINED (t) || CLASSTYPE_PENDING_COMPLETION (t))
+      return (CLASS_TYPE_P (t) && TYPE_BEING_DEFINED (t)
 	      && !COMPLETE_TYPE_P (t));
     }
   t = STRIP_TEMPLATE (t);

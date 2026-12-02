@@ -6,10 +6,9 @@
 
 using namespace std::meta;
 
-struct A { int x; };
+struct A { int x; };  // { dg-message "'A' completed here" }
 
-// Deferred class completion: A is completed where B derives from it.
-struct B : A  // { dg-message "'A' completed here" }
+struct B : A
 {
   int b;
   int c;
@@ -29,12 +28,11 @@ struct B : A  // { dg-message "'A' completed here" }
   {
     consteval { remove (^^I); }  // { dg-error "cannot remove 'B::I' while it is being defined" }
   };
-};
+};  // { dg-message "'B' completed here" }
 
 struct B2 : A { };
 consteval { remove (bases_of (^^B2, access_context::unchecked ())[0]); }  // { dg-error "a direct base class relationship cannot be removed" }
 consteval { remove (^^B::c); }  // { dg-error "cannot remove a member of a class that is already complete" }
-// { dg-message "'B' completed here" "" { target *-*-* } .-1 }
 
 template <class T> struct Tmpl { T t; };
 Tmpl<int> ti;  // { dg-message "'Tmpl<int>' completed here" }

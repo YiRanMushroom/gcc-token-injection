@@ -58,12 +58,8 @@ struct D : B
   };
 };
 
-// Deferred class completion: D is pending, so open, until it is used; D::
-// completes D, and D::In stays pending until it is used itself.
-static_assert (is_open (^^D));
-static_assert (sizeof (D) > 0 && !is_open (^^D));
-static_assert (is_open (^^D::In));
-static_assert (sizeof (D::In) > 0 && !is_open (^^D::In));
+static_assert (!is_open (^^D));
+static_assert (!is_open (^^D::In));
 static_assert (!is_open (^^B));
 static_assert (!is_open (^^int));
 static_assert (!is_open (^^D::fn));

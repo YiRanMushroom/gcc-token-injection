@@ -27,7 +27,6 @@ struct T {
   @def_flag int tn();
 };
 static_assert(defined_flag == 1 && declared_flag == 0);
-static_assert(sizeof(T) == 1);  // completes T (deferred class completion): its members' define_outside run
 static_assert(tm_flag == 1 && tn_flag == 0);
 
 // has_definition from an on_finalize metafunction: runs on the real
@@ -47,7 +46,6 @@ struct S {
   @note_def int m() { return 1; }
   @note_def int n();
 };
-static_assert(sizeof(S) == 1);  // completes S (deferred class completion): its members' on_finalize run
 static_assert(g1_has_def && !g2_has_def && m_has_def && !n_has_def);
 
 // decltype of a macro call (tentative parse, then the declared type of the

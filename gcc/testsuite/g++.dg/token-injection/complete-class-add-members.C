@@ -1,7 +1,7 @@
-// Deferred class completion: after a class is complete, queue_injection
-// (^^C, seq) may still add member functions (also templates and static
-// ones), static data members, nested types, aliases and friends; the
-// layout does not change and later uses see the new members.
+// Additions to a complete class: queue_injection (^^C, seq) from a
+// consteval block may add member functions (also templates and static
+// ones), static data members, nested types, aliases, enumerators and
+// friends; the layout does not change and later uses see the new members.
 // { dg-do run { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
@@ -9,7 +9,7 @@
 
 struct A { int v; };
 
-A a0 { 3 };				// completes A
+A a0 { 3 };
 
 consteval {
   std::meta::queue_injection (^^A, ^^{

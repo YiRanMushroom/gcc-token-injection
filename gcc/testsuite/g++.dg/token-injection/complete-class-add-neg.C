@@ -1,7 +1,7 @@
-// Deferred class completion: what cannot be added to a complete class (it
-// would change the layout, the special member functions or the virtual
-// functions); each error names the kind and a note says where the class
-// was required to be complete.
+// Additions to a complete class: what cannot be added (it would change the
+// layout, the special member functions or the virtual functions); each
+// error names the kind, and a note says the class is complete since its
+// definition (or instantiation).
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fmetaclass" }
 
@@ -11,8 +11,8 @@ using std::meta::queue_injection;
 
 struct B { virtual int g () const { return 0; } };
 
-struct C : B { int a; };
-C c;					// { dg-message "required to be complete here" }
+struct C : B { int a; };		// { dg-message "'C' is complete since its definition" }
+C c;
 
 consteval { queue_injection (^^C, ^^{ int x; }); }			// { dg-error "cannot add a non-static data member to the complete class 'C'" }
 consteval { queue_injection (^^C, ^^{ union { int u; }; }); }		// { dg-error "cannot add a non-static data member" }
@@ -26,11 +26,11 @@ consteval { queue_injection (^^C, ^^{ C &operator= (C &&); }); }	// { dg-error "
 consteval { queue_injection (^^C, ^^{ using B::g; }); }			// { dg-error "cannot add a using-declaration" }
 consteval { queue_injection (^^C, ^^{ operator int () const; }); }	// { dg-error "cannot add the first conversion function" }
 
-// Completed at the end of its definition (a declarator follows).
+// A declarator after the class.
 struct E { int a; } e;			// { dg-message "complete since its definition" }
 consteval { queue_injection (^^E, ^^{ int x; }); }			// { dg-error "cannot add a non-static data member to the complete class 'E'" }
 
-// A decorated class is completed at its closing brace.
+// A decorated class.
 consteval std::meta::decorator_result keep_it (std::meta::info) { return std::meta::keep (); }
 @keep_it struct K { int k; };		// { dg-message "complete since its definition" }
 consteval { queue_injection (^^K, ^^{ int x; }); }			// { dg-error "cannot add a non-static data member to the complete class 'K'" }

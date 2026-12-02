@@ -12,8 +12,7 @@ struct Incomplete;
 union U { int i; };
 template <class T> struct Tmpl { T t; };
 
-struct Done { };
-Done done;	// { dg-message "required to be complete here" } (deferred class completion)
+struct Done { };	// { dg-message "'Done' is complete since its definition" }
 struct Declared;
 
 struct S1 {

@@ -2073,9 +2073,10 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 328. **Open-class queries that need completeness throw** (`size_of`,
    `alignment_of`, `offset_of`, layout): a per-specialization decorator
    can use the template arguments instead. `function_body_of` and
-   default member initializers of the open class are not available at the
-   closing brace (bodies are parsed after completion): use on_definition
-   or on_finalize.
+   `body_tokens_of` work at the closing brace since set-body (the token
+   range of a body is noted when it is cached); what needs a parsed body or
+   default member initializer (`member_initializers_of`, the value of an
+   NSDMI) waits for on_definition or on_finalize.
 329. **Decorator macro attributes are applied after the declaration**
    (`cplus_decl_attributes` on the open entity): attributes that act only
    when a declaration is made (on an already used function) may not take
@@ -2136,12 +2137,13 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      look at it (`type_of` throws, `is_virtual` is false). It cannot be
      mangled (`sorry`, as declaration descriptions); `define_base` has no
      annotations option.
-341. **add_base on a decorated class's prototype** (from the decorator's
-     own evaluation of a class decorator) adds the base to the prototype,
-     which the redesigned pipeline may or may not carry over; untested.
+341. **add_base from a class decorator**: resolved; there are no
+     prototypes since open-entity, the decorator runs on the open class and
+     the base is added to it (plain class and class template,
+     `add-base-spec-hooks.C`).
 342. **add_base from an on_derived or on_class_completing metafunction
-     of a class template specialization** fails ("class is already
-     complete"): those run after the specialization is completed.
+     of a class template specialization**: resolved; those run on the open
+     specialization before it is completed (`add-base-spec-hooks.C`).
 
 ## std::meta::remove and std::meta::is_open (2026-12-02)
 
@@ -2161,11 +2163,11 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      way out, was dropped in `remove-2`; the tested cases, `[[=2]]` and a
      class value on two variables, work).
      Annotations of base class relationships cannot be removed.
-346. **Removed annotations and decorators**: the decorator pipeline notes
-     annotations removed from a prototype by value
-     (`cp_note_removed_annotations`); removing one of two equal
-     annotations is not noticed there, removing a unique one is (the final
-     entity loses every equal annotation).
+346. **Removed annotations and decorators**: decorators run on the entity
+     itself (no prototypes), so an annotation removed by a decorator is
+     removed from the entity; removals are recorded by value
+     (`removed_annotations` in reflect.cc), so of two equal annotations the
+     one removed is the first equal one in `annotations_of` order.
 347. **Decorated members**: removing a member whose decorators queued
      on_finalize / on_definition work does not cancel it; that work runs
      with a reflection of the removed member.
@@ -2260,44 +2262,15 @@ Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
      and the open-entity pipeline stopped re-applying removals; kept as
      the brief asked.
 
-378. **Deferred class completion changes what member function bodies see**:
-     bodies, default arguments and NSDMIs of a pending class are parsed at
-     its completion, so names declared after `}` and before the first use
-     are found and can change overload resolution (by design; see
-     `lazy-complete-lookup.C`). Ill-formed programs that name something
-     declared later are accepted.
-379. **Only `complete_type`, `lookup_member`, `push_nested_class` and
-     `function_body_of` complete a pending class**: front-end code that
-     tests `COMPLETE_TYPE_P` of a non-template class without calling
-     `complete_type` first sees a pending class as incomplete (found by the
-     testsuites so far: none left). A pending class reached that way is
-     completed at the end of the translation unit at the latest.
-380. **The class scope of a pending class is rebuilt when it is completed**
-     (or reopened by `queue_injection`): bindings come from `lookup_member`,
-     not from the history of the definition. Member functions and
-     using-declarations are rebound (`rebind_class_using_decls`); the
-     [basic.scope.class] "changes meaning" checks across `}` and the
-     completion point are not made.
-381. **Pending classes are not streamed**: everything pending is completed
-     at the end of the translation unit, before modules, PCH and debug info
-     see it; a pending class in a header unit or module interface is
-     complete in the CMI. Not checked: `#pragma GCC visibility` /
-     `#pragma GCC push_options` changes between `}` and the completion
-     point (only `#pragma pack` is saved).
-382. **Post-completion additions**: the first conversion function of a
+394. **Additions to a complete class**: the first conversion function of a
      class cannot be added (`find_member_slot`); a member whose name is
      already used by a member of another kind (a type and a static data
      member of one name) is not entered in the member vector; earlier
      lookups (overload sets cached in templates, `members_of` results) are
-     not revisited; member order for `members_of` is the old members, then
-     the new non-types, then the new types.
-383. **Note "required to be complete here" through a library trait** points
-     into the header when the instantiation context has no point outside
-     system headers (`std::is_trivially_copyable_v<C>`).
-384. **Classes from system headers never defer**; local classes, decorated
-     classes and classes an `on_definition` waits for complete at `}`; with
-     `-fmodules` only classes in the purview of a named module defer (not
-     in importers, header units or the global module fragment).
-385. **Completion inside an unevaluated or SFINAE context** completes the
-     class for good (like the implicit instantiation of a class template):
-     errors in its member function bodies are hard errors there.
+     not revisited; `members_of` lists the old members, then the new
+     non-types, then the new types.
+395. **Layout edits only while the class is open**: `add_base`, data
+     members, virtual functions and special members can be added only by
+     the class's own decorators, its work queue and consteval blocks in its
+     body; afterwards they are errors (deferred completion, which allowed
+     more until the first use, was dropped; branch `lazy-complete-full`).

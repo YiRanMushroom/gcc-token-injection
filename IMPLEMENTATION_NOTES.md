@@ -7651,269 +7651,104 @@ attributes go through the ordinary attribute table and handlers); untested.
 KNOWN_ISSUES 370-377.
 
 
-## Deferred class completion
+## Additions to a complete class
 
-Branch `lazy-complete` on `64d610990d8`, then merged with mainline
-`1f7162bb127` (decorators on the open entity, add_base); user decision of
-2026-12-02
-("classes complete at the first use that needs a complete type", "members
-can be added to a completed class"). Tests:
-`token-injection/lazy-complete-*.C` (outside, triggers, eof, after, neg,
-nested, friends, lookup, noflag, template, decorators, base, base-neg,
-finalize, scope) and `modules/lazy-complete-1_a.C` / `_b.C`.
+Branch `lazy-complete` (user decisions of 2026-12-02: "members can be
+added to a completed class"; deferred completion dropped, see the end of
+this section). Tests: `token-injection/complete-class-add-*.C` (members,
+neg, friends, finalize, base-neg), `token-injection/add-base-spec-hooks.C`,
+`decorators/set-body-redefinition.C`.
 
-### The rule
+A class is complete at its closing brace, as in standard C++ (and as
+before: its decorators and its work queue run at `}` on the open class,
+then `finish_struct`). Layout edits (`add_base`, data members, virtual
+functions, ...) are possible only while it is open: from its own
+decorators, its work queue (`on_class_completing`, `on_derived`) and
+consteval blocks in its body. `is_open (^^C)` is false after `}`.
 
-With `-ftoken-injection` (the flag that gates `queue_injection`; plain
-`-freflection` is upstream P2996 and unchanged) a class is **left pending**
-at its closing brace when all of these hold (`cp_class_may_defer_p`,
-`cp_lazy_class_kind_p`):
+### What may be added afterwards
 
-- it is named, not a closure, not an anonymous aggregate;
-- it is not a template, a class template specialization (implicit,
-  explicit or partial) or a member of one, and not in a template;
-- it is not local (`decl_function_context`): local classes complete at
-  `}` (simplest: their late parse needs the enclosing function's scope);
-- it is not from a system header (`in_system_header_at`; note that the
-  testsuite includes libstdc++ from the build tree without
-  `_GLIBCXX_SYSHDR`, so there std classes do defer, which made the suites a
-  good stress test);
-- it is not a decorated class (its decorators run on the open class at
-  its closing brace and it is completed there), not inside a decorated
-  declaration (`decorator_fin_hold`), and no `on_definition` metafunction
-  waits for it (those keep running at `}`);
-- it is at namespace scope, or nested in a class that defers too
-  (`CLASSTYPE_DEFER_COMPLETION`) and is still open (not complete);
-- with `-fmodules`, only in the purview of a named module: a class of the
-  global module may also be defined by an import (`read_class_def` then
-  finds a pending class with members, which asserted in
-  `modules/tokseq-1_b.C`, where the importer includes `<meta>` itself),
-  and a class of the global module fragment completed at the end of the
-  purview would attach what completion declares to the module
-  (`modules/lazy-complete-1_a.C` / `_b.C` check the purview case);
-- the token after `}` is `;` (a declarator after `}` needs the class at
-  once: the optimization of the brief).
-
-A pending class (`CLASSTYPE_PENDING_COMPLETION`, a new `lang_type` bit;
-`TYPE_BEING_DEFINED` is false, the scope has been left) has its members
-declared; nothing of what `cp_parser_class_specifier` did after the
-member-specification has happened: no `on_class_completing` / `on_derived`
-hooks, no `finish_struct` (layout, implicit members, member vector), no
-on_definition, no late parsing of default arguments, noexcept-specifiers,
-NSDMIs, contracts and member function bodies, no on_finalize of its
-members. `cp_class_make_pending` records a `pending_class_info` (GTY,
-parser.h): the GNU attributes after `}`, `#pragma pack` at `}`
-(`maximum_field_alignment`, restored around `finish_struct`), the late-parse
-queues and its entries of the on_finalize queue.
-
-### Completion triggers
-
-`cp_complete_pending_class` runs, at the latest, at the end of the
-translation unit; before that at the first of:
-
-- `complete_type` (so `complete_type_or_else`, `require_complete_type`
-  and everything that implicitly instantiates a class template): object
-  definitions, `sizeof`, `alignof`, `new`, function definitions with a
-  parameter or return of the class type, member access, conversions,
-  derivation (`xref_basetypes`), a data member of another class, type
-  traits (`__is_trivially_copyable` & co.), reflection queries that need
-  the class (`size_of`, `is_complete_type`, `members_of`, ...);
-- `lookup_member` (it calls `complete_type`): every qualified name `C::x`,
-  hence using-declarations and `^^C::x`;
-- `push_nested_class` (entering the scope from outside): out-of-class
-  member definitions, declarators `C::x`;
-- `function_body_of` / `body_tokens_of` of a member function or hidden
-  friend whose body waits (`eval_token_reflection`; a hidden friend
-  redeclared in its namespace is found through the queues,
-  `cp_complete_class_defining`).
-
-Not while members are added to the pending class from outside
-(`TYPE_BEING_DEFINED` set then; both hooks test it).
-
-**End of the translation unit** (`cp_complete_pending_classes_at_eof`, at
-the `CPP_EOF` of `cp_parser_translation_unit`): every class still pending,
-in the order of their closing braces; this happens **before** the code
-queued by `std::meta::at_runtime` is emitted (it may use the classes), so
-before everything `c_parse_final_cleanups` does (debug info, PCH and module
-streaming, `-fdump-lang-class`); classes defined by what completion or
-at_runtime injects are completed by the next round of the same loop. The
-on_finalize metafunctions of a class's members run when the class is
-completed (also at the end of the translation unit), not before.
-
-### How a class is completed
-
-`cp_complete_pending_class` mirrors the code after the member-specification
-in `cp_parser_class_specifier`, the way `cp_maybe_parse_injected_body` and
-M6 re-enter: `push_to_top_level`, the class's namespace, `push_nested_class`
-(enclosing pending classes are completed first), `TYPE_BEING_DEFINED` set
-again, `rebind_class_using_decls` (see below), a **parser of its own** over
-a one-token EOF buffer with `num_classes_being_defined = 1`, the stashed
-queues put back, `the_parser` pointed at it (a `#pragma` in a saved body
-reads through `pragma_lex`), its on_finalize entries swapped in as the
-whole on_finalize queue (the rest of that queue may belong to a class
-being defined somewhere up the stack). Then: `cp_decorated_class_closing
-(parser, type, NULL)` (the work queue: on_class_completing, on_derived),
-`finish_struct`, `cp_note_class_completion` (the site, for the note of
-`std::meta::remove`), `cp_decorated_defined`,
-pop the enclosing classes, `cp_parser_late_parse_class_members`,
-`cp_fin_drain`, and back. GC is held off (`function_depth`), the
-declarator obstack is reset.
-
-`rebind_class_using_decls` (name-lookup.cc): a class scope entered again
-gets its bindings lazily from `lookup_member`, which binds the names of a
-using-declaration to what they name and an overload set as lookup finds
-it; `finish_struct` then adds the copy of an enumerator of `using enum`
-(`handle_using_decl`) and inherited constructors (`add_method`), and
-`push_class_level_binding` reported a conflict (seen with
-`std::text_encoding` and with `using Base::Base`). The names of member
-functions are bound to their overload sets from the member vector, and
-those of using-declarations of non-functions and of constructors to the
-using-declarations, as when the members were declared
-(`lazy-complete-scope.C`).
-
-### Nested classes (the rule chosen)
-
-A nested class's `}` leaves it pending when its enclosing class defers.
-The late-parse entries stay in the parser's queue until the outermost
-class's `}`; then `cp_stash_late_members` gives each entry to the
-innermost pending class among its owner and the owner's enclosing classes
-(owner: the class of the default argument / noexcept entry, the
-`DECL_CONTEXT` of an NSDMI or member function, the `DECL_FRIEND_CONTEXT`
-of a hidden friend; on_finalize entries by their entity). So:
-
-- a data member of the nested type (`M m;` in the body) completes the
-  nested class right there: the enclosing class's layout needs it; its
-  member function bodies still wait for the enclosing class (they were in
-  the shared queue at that time, so they go to the enclosing class), as in
-  standard C++;
-- otherwise it stays pending after the enclosing class is completed and
-  members may still be added to it; it is completed by its own first use;
-- completing a nested class completes the pending enclosing classes first
-  (`push_nested_class`).
-
-### Modifying a class from outside
-
-`queue_injection (^^C, seq)` from a consteval block (namespace scope, or
-anywhere a consteval block drains its queue; also a consteval block
-evaluated at instantiation) goes to `cp_inject_into_named_class` instead of
-the old error:
-
-- **C pending**: C is reopened like `cp_inject_into_class` does
-  (`push_to_top_level`, `pushclass`, `TYPE_BEING_DEFINED`) and SEQ is
-  parsed as member declarations with a parser of its own: anything a
-  member-specification may contain (data members, virtual functions,
-  constructors, nested classes, which defer in turn); what it queues for
-  late parsing and its members' on_finalize entries are stashed with C
-  (`cp_stash_late_members`), so member function bodies see the class as
-  completed later.
-- **C complete, of the lazy kind above** (deferred or not): members are
-  added the way GCC adds lazily declared members: `finish_member_declaration`
-  (`add_method` updates the sorted member vector), then
-  `cp_finish_complete_class_addition` moves the new declarations to the end
-  of `TYPE_FIELDS` and enters the non-functions (static data members,
-  nested types, aliases, enumerators) into the member vector. Function
-  bodies are parsed at once; in-class definitions are inline. The class
-  lookup cache is invalidated. Lookups made before are not revisited.
-  `cp_complete_class_addition_ok` (called from `finish_member_declaration`)
-  rejects, with "cannot add a ... to the complete class 'C'" and the note
-  "'C' was required to be complete here" (the recorded completion site;
-  "is complete since its definition" when it never was pending, "was
-  completed at the end of the translation unit"): non-static data members
-  (also anonymous unions), virtual functions, functions that override a
-  virtual function of a base (`look_for_overrides`; they would silently
-  not be virtual), constructors (also templates), destructors, copy and
-  move assignment operators, using-declarations, and the first conversion
-  function of the class (`find_member_slot` cannot add the conversion
-  slot to a complete class). Friend declarations are allowed (hidden
-  friends found by ADL; friend classes).
-- **C a complete class template specialization** (not local, not
-  dependent): the same rule (hidden friends for `ti::hashable`, member
-  functions, static data members); the note says "'X<int>' is complete
-  since it was instantiated".
-- Anything else (a class being defined that is not the current one, a
-  class template): the old "allowed only from a decorator of that class".
-
-The same function takes the `add_members` and `queue_injection (cls, ...)`
-results of metafunctions run on a complete class: on_finalize (and
-on_definition run as on_finalize), where mainline had the blanket error
+`queue_injection (^^C, seq)` from a consteval block (wherever its queue is
+drained: namespace scope, a class body, a function body, a consteval block
+evaluated at instantiation), and `add_members` / `queue_injection (cls,
+...)` results of metafunctions run on the complete class (`on_finalize`,
+`on_definition`; `cp_metaclass_run_thens` kinds 2 and 9, and
+`cp_decorator_apply_open` for a class that is complete rather than open),
+go to `cp_inject_into_named_class`. It replaces mainline's blanket error
 "class 'C' is already complete: 'add_members' after its work queue"
-(`cp_metaclass_run_thens`, kinds 2 and 9), and `cp_decorator_apply_open`
-when the class is complete or pending rather than open. The blanket error
-remains only for a class that is neither (only declared).
+(which remains for a class that is only declared).
 
-Other operations on a pending class: `std::meta::is_open` is true;
-`add_base` appends a base (`cp_append_base` works on the binfo; the error
-on a complete class gets the completion note); `std::meta::remove` accepts
-a member of a pending class, but from outside the class a member can only
-be named by a qualified name or `members_of`, which complete the class, so
-it is reachable only from within (and then the class is open anyway).
+Which classes (`cp_complete_class_addable_p`): with `-ftoken-injection`, a
+complete named class that is not a closure, an anonymous aggregate, a
+template or a member of a dependent class, and not local; a class template
+specialization (implicit or explicit) if it is not dependent. Anything
+else: the old "'queue_injection' into the class 'C' is allowed only from a
+decorator of that class".
 
-### Diagnostics
+How: the class is reopened like the lazily declared special members are
+added (`push_to_top_level`, `push_nested_class`, `TYPE_BEING_DEFINED` for
+the duration, a parser of its own over the materialized tokens with
+`num_classes_being_defined = 1`, `cp_parser_member_specification_opt`).
+`finish_member_declaration` adds functions with `add_method` (which
+updates the sorted member vector of a complete class);
+`cp_finish_complete_class_addition` moves the new declarations to the end
+of `TYPE_FIELDS` and enters the non-functions (static data members, nested
+types, aliases, enumerators) in the member vector. Function bodies are
+parsed at once (in-class definitions are inline with the class's linkage);
+the class lookup cache is invalidated. Lookups made before are not
+revisited.
 
-Diagnostics issued while a class is completed (in its member function
-bodies, by `finish_struct`) keep their locations in the class body; each
-one (not notes) is preceded by the context line
-`file:line:col:   required to be complete here` at the use that required
-the class (`cp_completion_site`, printed by `cp_diagnostic_text_starter`;
-the testsuite prunes it like "required from here"). None at the end of the
-translation unit. When the use is inside a template instantiated from a
-system header, the site is the innermost instantiation point outside
-system headers, if the instantiation context has one.
+Allowed: non-virtual member functions and member function templates,
+static member functions, static data members (also `inline`, `constexpr`,
+templates), nested classes and enumerations, aliases and typedefs, friend
+declarations (hidden friends, found by ADL from then on; friend classes).
 
-### Consequences (by design)
+Rejected by `cp_complete_class_addition_ok` (called from
+`finish_member_declaration` while members are added to a complete class),
+each with "cannot add a ... to the complete class 'C'" and the note "'C' is
+complete since its definition" ("since it was instantiated" for an
+implicit instantiation): non-static data members (also anonymous unions),
+virtual functions, functions that override a virtual function of a base
+(`look_for_overrides`; they would silently not be virtual), constructors
+(also templates), destructors, copy and move assignment operators,
+using-declarations, the first conversion function of the class
+(`find_member_slot` cannot add the conversion slot to a complete class).
+`add_base` on a complete class keeps its error and gets the same note.
 
-- Member function bodies, default arguments and NSDMIs are parsed at the
-  completion point, so they see declarations made after `}` and before the
-  first use (`lazy-complete-lookup.C`: `h(0)` picks `h(int)` declared after
-  the class; `lazy-complete-noflag.C` is the same program without the flag).
-  Ill-formed programs where a body names something declared later are
-  accepted.
-- The on_finalize metafunctions of members, and what they define outside,
-  exist only once the class is complete: tests that used them right after
-  the class now complete the class first (`decorators/integration-round-d.C`,
-  `decorators/decorator-result-templates.C`).
-- `queue_injection (^^C, seq)` from a consteval block is no longer an error
-  for a pending or complete plain class (`decorators/annotate-inject-neg.C`,
-  `token-injection/inject-queue-ns-neg.C` adjusted).
-- The "frozen after the work queue" rule of mainline's decorators is
-  replaced by the post-completion rule (`decorators/open-entity-frozen.C`
-  adjusted: data members are still rejected, with the new message).
+### set_body and redefinitions
 
-### Functions touched around the class completion call site
+`cp_set_body` records where it gave each function its body
+(`set_body_sites`, `cp_set_body_site`); `duplicate_decls` adds "body given
+by 'set_body' here" after "previously defined here" when a later
+definition redefines such a function (`decorators/set-body-redefinition.C`:
+a member declared only and given a body by its decorator, then defined out
+of class; a namespace-scope definition whose decorator replaced the body,
+then defined again).
 
-`cp_parser_class_specifier` (the decision `may_defer` / `defer`, the
-`!defer` guards around `cp_decorated_class_closing`, `finish_struct`,
-`cp_decorated_defined`, and the stash instead of the late parse at the
-outermost `}`); new: `cp_lazy_class_kind_p`, `cp_class_may_defer_p`,
-`cp_class_make_pending`, `cp_pending_owner`, `cp_stash_late_members`,
-`cp_complete_pending_class`, `cp_complete_class_defining`,
-`cp_complete_pending_classes_at_eof`, `cp_note_completion_site`,
-`cp_complete_class_addition_ok`, `cp_finish_complete_class_addition`,
-`cp_inject_into_named_class`; `cp_parser_drain_injections` and
-`cp_inject_at_instantiation` call the last one, and so do
-`cp_metaclass_run_thens` (kinds 2 and 9) and `cp_decorator_apply_open`
-(kind 2 on a class that is not open); `complete_type`,
-`push_nested_class`, `finish_member_declaration`, `eval_token_reflection`
-have a hook each; `rebind_class_using_decls` in name-lookup.cc.
-`add_base` (constexpr.cc), `cp_meta_is_open` and `cp_meta_remove`
-(reflect.cc) accept a pending class.
+### Deferred class completion (dropped)
 
-### Tests whose expectations changed
+Branch `lazy-complete-full` (tag `lazy-complete-full-2026-12-02`) keeps an
+implementation in which, with `-ftoken-injection`, a named non-template
+class was not completed at `}` but at the first use that needed it
+complete (`complete_type`, `lookup_member`, `push_nested_class`), or at the
+end of the translation unit, so that it could still be modified from
+outside until then. The user dropped it: it changes the meaning of valid
+standard programs that use none of the extensions, because late-parsed
+member function bodies, default arguments, NSDMIs and noexcept-specifiers
+are parsed at the completion point and see the declarations made after
+`}`; and layout changes after `}` are not wanted. Compiled on that
+branch's build:
 
-- `decorators/annotate-inject-neg.C`: a friend added from a consteval block
-  to a complete class is allowed; a data member added by on_finalize gets
-  the new message and note.
-- `decorators/open-entity-frozen.C`: the "frozen" errors become the
-  post-completion errors (data members); a member function added by
-  on_finalize is accepted.
-- `decorators/integration-round-d.C`, `decorators/decorator-result-templates.C`:
-  the class is completed (`sizeof`) before what its members' on_finalize /
-  define_outside define is used.
-- `token-injection/inject-queue-ns-neg.C`, `token-injection/add-base-neg.C`:
-  the class is completed first, so the injection / add_base still fails.
-- `token-injection/remove-neg.C`: the notes "completed here" point at the
-  use that completed the class.
-- `token-injection/remove-visibility.C`: a pending class (and its nested
-  class after the enclosing one is completed) is open.
+    int h (long) { return 0; }
+    struct C { int f () { return h (0); } };
+    int h (int) { return 1; }
+    int main () { return C ().f (); }   // exit 0; with deferral 1
 
-KNOWN_ISSUES 378-385.
+Other differences found: a later `using namespace N;` made a name in a
+body ambiguous (valid program rejected); a later overload with a default
+argument made a call ambiguous; a class template instantiated from a body
+saw overloads declared after `}` (its point of instantiation moved); an
+explicit specialization declared after `}` and before the first use was
+accepted instead of "specialization after instantiation".
+
+KNOWN_ISSUES 394-395.
