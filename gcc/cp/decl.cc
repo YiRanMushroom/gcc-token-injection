@@ -5964,6 +5964,12 @@ cxx_init_decl_processing (void)
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      /* X2: consteval void __builtin_annotate (info entity, info value);  */
+      fn = add_builtin_function ("__builtin_annotate", ftype,
+				 CP_BUILT_IN_ANNOTATE,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
 
       /* M4, M5: consteval void __builtin_immediate_injection (info seq);
 	 consteval info __builtin_macro_expansion_context ();
