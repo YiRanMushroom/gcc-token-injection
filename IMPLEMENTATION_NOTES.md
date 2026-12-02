@@ -6732,7 +6732,8 @@ where they disagree, this section is current. Tests: `g++.dg/decorators/`
   | class template, decorator before the template-head | the same, on the template (the pattern is open; add_members adds template code) | same |
   | class template, decorator after the template-head | on each specialization while it is instantiated, after its members were made, before `finish_struct_1` | `cp_decorated_class_open`, called in `instantiate_class_template` |
   | function definition (namespace or block scope, also out-of-class member definitions) | after `start_function`, before the body is parsed; evaluated after `push_to_top_level` | `cp_decorated_function_open`, hook in `cp_parser_function_definition_from_specifiers_and_declarator` |
-  | function declaration, variable (namespace, block scope) | after the first init-declarator (a variable after its initializer, so `auto` is deduced) | hook at the end of `cp_parser_init_declarator` |
+  | function declaration (namespace, block scope) | after the init-declarator | hook at the end of `cp_parser_init_declarator` |
+  | variable (namespace, block scope) | after `start_decl`, **before the initializer is parsed** (branch `set-body`; the initializer is scanned for `initializer_tokens_of` and may be replaced by `set_initializer`) | hook before "Parse the initializer" in `cp_parser_init_declarator` |
   | member (function, data member, alias, member template) | after the member-declaration (a member function's body waits for the class anyway) | fallback in `cp_parser_decorated_declaration_1` |
   | alias, class that is only declared, anything else | after the declaration, on what it added to its scope | fallback (`cp_decorated_mark` / `cp_decorated_new_entity`) |
   | function / variable template, decorator after the template-head | on each specialization when it is first used (selected by overload resolution, named, address taken, explicitly instantiated), once per TU, for effects only | `cp_decorated_spec_used` (call.cc, class.cc, pt.cc hooks) |
@@ -6895,8 +6896,8 @@ to and removed from the real entity.
 
 | Point | Choice |
 |---|---|
-| A declaration with several declarators | the first init-declarator gets the decorators (namespace, block scope); a member-declaration: the entity found by the fallback (class, function, alias, variable, in that order) |
-| Variables | after the initializer (the type is deduced; set_initializer will want a hook before it) |
+| A declaration with several declarators | the first init-declarator gets the decorators (namespace, block scope); a member-declaration: the entity found by the fallback (class, function, alias, variable, in that order). **Replaced on branch `set-body`** (owner decision): an error |
+| Variables | after the initializer (the type is deduced). **Changed on branch `set-body`** (owner decision): before the initializer, see "set_body and set_initializer" |
 | Decorator macros | expanded at the time the decorators run, with the **open entity** as target (there is no prototype); now also allowed at block scope; still not after a template-head or in a templated entity; the attributes of an expansion are applied after the fact with `cplus_decl_attributes` |
 | on_class_completing from a class's own decorator | allowed (queues on the class itself) |
 | on_instantiation | runs while the specialization is open, in its work queue (mode 2) |
@@ -7130,6 +7131,139 @@ where that one is special: `compare_reflections`, `display_string_of`,
 `%E`, mangling (`sorry`), visibility (TU-local), the template argument
 hash (the type), `tsubst_expr` (unchanged), `value_dependent_expression_p`
 (never).
+## set_body and set_initializer
+
+Branch `set-body` on `open-entity` (`c501db1d360`). Two operations on the
+open entity (see "Extension points" above), `is_open`,
+`initializer_tokens_of`, decorators of variables before their
+initializer, and one entity per decorated declaration (owner decisions
+of 2026-12-02). Tests: `g++.dg/decorators/set-body-*.C`,
+`set-initializer.C`, `neg-several-declarators.C`, and the ported tests
+listed under "Tests" below.
+
+### What exists (`<meta>`, all `consteval`)
+
+| Function | Effect |
+|---|---|
+| `void set_body(info f, token_sequence body)` | the body of the function `f`, not parsed yet, is `body`: a compound-statement `{ ... }`, a function-try-block `try { ... } catch ...`, or for a constructor either of them preceded by a ctor-initializer `: a(1), B{2}`. The tokens are parsed where the written body would have been (same scope, same parameters, `auto` deduced from them) |
+| `void set_initializer(info v, token_sequence init)` | the initializer of `v`, not parsed yet, is `init` as written after a declarator: `= e`, `{ ... }`, `( ... )` (not for a data member); the empty sequence removes it (or adds none) |
+| `bool is_open(info r)` | a class being defined and not complete; a function whose body can still be set (below); a variable whose decorators run (or a variable template specialization not instantiated); a non-static data member of a class being defined |
+| `token_sequence initializer_tokens_of(info v)` (with `-ftoken-reflections`) | a variable's or data member's initializer as written after the declarator (`= e` with the `=`, `{ ... }`, `( ... )`), what `set_initializer` takes, so `set_initializer(v, initializer_tokens_of(v))` changes nothing; empty when there is none; after a `set_initializer` the new one. Throws for other entities and when the tokens are not recorded (a static data member's in-class initializer) |
+
+`set_body` and `set_initializer` are builtins (`__builtin_set_body`,
+`__builtin_set_initializer`, `cxx_eval_set_body` in `constexpr.cc`) and
+act at the call, like `annotate`: allowed in a decorator, a consteval
+block, a queue metafunction (`on_class_completing`, ...) or a macro
+(`consteval_block` set), not in other constant evaluations ("not
+evaluated from 'consteval' block, decorator or macro"). `is_open` and
+`__initializer_tokens` are metafunctions (`metafns.gperf`, `metafns.h`
+regenerated with the gperf 3.1 command line in its header).
+
+The old body is `body_tokens_of(function_body_of(f))` (the existing
+X1 functions; there is no `body_tokens_of(f)` overload). The wrap idiom:
+
+    consteval decorator_result logged(info f) {
+      auto old = body_tokens_of(function_body_of(f));
+      set_body(f, ^^{ { log(); \tokens(old) } });
+      return keep();
+    }
+
+### Per entity kind
+
+| Function | `set_body` | How (`cp_set_body_kind`) |
+|---|---|---|
+| definition at namespace scope, out-of-class member definition, operator, conversion function, constructor, destructor; function template decorated before its template-head | while its decorators run | kind 1: `cp_parser_function_definition_from_specifiers_and_declarator` scans the body (`cp_parser_function_body_extent`, the token-caching of `cp_parser_save_member_function_body`, then rolled back) and notes its range for `function_body_of` before the decorators run (`open_fn_decl`, `open_fn_first/last`); `set_body` stores the tokens in `set_body_pending`; after the decorators the written body is skipped and the new tokens are parsed from a pushed lexer (`cp_parser_function_definition_after_declarator`, `cp_parser_require_end_of_injection`) |
+| member function defined in its class (also static, operator, constructor, member of a class template pattern) | until its body is parsed at the end of the outermost class (decorators, consteval blocks in the class, `on_class_completing`) | kind 2: the tokens are materialized at the call and replace `DECL_PENDING_INLINE_INFO`; their range is noted for `function_body_of` |
+| member function declared without a definition in a class being defined | idem | kind 3: as kind 2, and the function becomes an in-class definition (`DECL_PENDING_INLINE_P`, `DECL_INITIALIZED_IN_CLASS_P`, inline, comdat, queued in `unparsed_funs_with_definitions`). A later out-of-class definition is a redefinition |
+| specialization of a template not instantiated yet: member of a class template specialization (member decorators run per specialization in `cp_decorated_class_open`), function template or member function template decorated after its template-head (`cp_decorated_spec_used`), any other specialization named in a consteval block | until it is instantiated | kind 4: stored in `set_body_pending`; `instantiate_body` calls `cp_set_body_instantiate`, which parses the tokens as the definition of the specialization (`start_preparsed_function`, `cp_parser_function_definition_after_declarator`) with a parser of its own, in a block scope where the template parameter names are bound to the arguments (`cp_bind_template_parms`, as for M6 lazy bodies). Needs a template definition (`DECL_SAVED_TREE` or pending tokens of the pattern) |
+| declared only at namespace scope; `= delete`, `= default` (also implicit members); lambda call operators; a body already parsed or being parsed | error | |
+
+| Variable | `set_initializer` |
+|---|---|
+| namespace or block scope (also `constexpr`, `auto`, a variable template decorated before its template-head: the pattern) | while its decorators run: `cp_parser_init_declarator` runs them after `start_decl` and before the initializer (`cp_parser_initializer_extent`: parentheses, braces, or `= e` ended as an NSDMI is, `cp_parser_cache_defarg`; rolled back); a replacement skips the written tokens and parses the new ones from a pushed lexer; an empty sequence parses none (`DECL_INITIAL` reset) |
+| variable template specialization at namespace scope (decorated after its template-head: `cp_decorated_spec_used` runs when it is named, before it is instantiated) | until instantiated: `instantiate_body` calls `cp_set_init_instantiate`, which parses the tokens with the template parameter names bound and passes the result to `cp_finish_decl` |
+| non-static data member of a class being defined (not of a class template specialization) | until the class is complete: the tokens are materialized and become the `DEFERRED_PARSE` of the member (queued in `unparsed_nsdmis` if it had none, or if GCC had parsed a literal initializer early, `cp_parser_early_parsing_nsdmi`, which is parsed again); empty: `DECL_INITIAL` cleared and the member taken out of the queue |
+| static data member with an in-class initializer | error ("already parsed": member decorators run after the member-declaration) |
+| function parameter (default argument) | error, not supported (the default argument lives in the shared `TYPE_ARG_TYPES`) |
+
+### Diagnostics
+
+- The new tokens are a buffer of injected tokens (`cp_materialize_injection`)
+  whose `injected_buffer::set_what` is 1 or 2; the injection context
+  prints "body set here" / "initializer set here" at the `set_body` /
+  `set_initializer` call instead of "in token sequence injected here"
+  (`next_token_injection_site` reports a kind instead of the at_runtime
+  flag).
+- At the call: "'set_body' applies to a function", "'set_initializer'
+  applies to a variable or a non-static data member", "the body of 'f' has
+  already been parsed" (note "'f' defined here"), "the initializer of 'v'
+  has already been parsed", "the default member initializer of 'S::m' has
+  already been parsed (its class is complete)", "'f' is defined as
+  deleted/defaulted", "'f' has no definition whose body is still to be
+  parsed" (note on what set_body needs), "the body given to 'set_body'
+  must begin with '{', 'try' or a ctor-initializer", "the initializer
+  given to 'set_initializer' must begin with '=', '(' or '{'",
+  "'set_initializer' on a function parameter (a default argument) is not
+  supported", "... on a member of a class template specialization is not
+  supported", "'v' is not open: ...".
+- Malformed tokens are diagnosed when they are parsed, with the note.
+
+### Token reflections of what is not parsed
+
+- `function_body_of` now works before the body is parsed: in-class bodies
+  note their range when they are cached (the "not parsed at this point"
+  error of `has-definition.C` is gone), a definition whose decorators run
+  notes the scanned range, `set_body` notes the new tokens (kinds 2, 3) or
+  `token_reflection_of` reads `set_body_pending` (kinds 1, 4). A
+  ctor-initializer in such a range has no recorded mem-initializer-list,
+  so `body_tokens_of` finds the compound-statement lexically
+  (`cp_body_compound_start`: at bracket depth 0, the `{` after `)`, `}` or
+  `...`). `member_initializers_of` is empty until the body is parsed.
+- `initializer_tokens_of`: `cp_parser_init_declarator` notes the range of
+  every variable's initializer (with `-ftoken-reflections`; an empty range
+  when `set_initializer` removed it); token kind 11 is the range with the
+  `=`; data members use the NSDMI range X1 already notes.
+- Two decorators that wrap compose: the second reads the body set by the
+  first (`@a @b f`: `b` runs first, `a`'s tokens contain `b`'s).
+
+### Constructors
+
+A new body without a ctor-initializer keeps the written one
+(`cp_keep_ctor_initializer`): the tokens from the `:` to the
+compound-statement of the body that would be parsed (the pending
+replacement, the scanned body, the cached in-class body or, for a
+specialization, the template's mem-initializer-list from the token
+reflection tables, so only with `-ftoken-reflections`) are put in front of
+the new compound-statement (after `try` for a function-try-block). A new
+body with a ctor-initializer replaces both.
+
+### Variables: decorators before the initializer
+
+Owner decision (confirmed 2026-12-02). Consequences: inside a variable's
+decorators `type_of(v)` of an `auto` variable throws "the type of the
+variable is not deduced yet (its initializer has not been parsed)"
+(`eval_type_of`); `declaration_tokens_of(v)` is the declaration through
+the declarator (no initializer); a decorator cannot read the variable's
+value. The fallback for members is unchanged (static data members run
+after their initializer).
+
+### One entity per decorated declaration
+
+Owner decision: a decorated simple-declaration or member-declaration with
+a second declarator is an error at the second declarator, "a decorated
+declaration must declare a single entity; split it into separate
+declarations" (`decorated_decl_first`, the first token of the decorated
+declaration, compared in `cp_parser_simple_declaration` and
+`cp_parser_member_declaration`). `@d struct S { } s;` (one declarator)
+stays valid. Replaces KNOWN_ISSUES 324.
+
+### Reflections are not odr-uses
+
+`instantiate_cx_fn_r` (the P0859 walk that instantiates constexpr functions
+named by an expression before it is evaluated) no longer walks into a
+`REFLECT_EXPR`: the operand of `^^` is unevaluated. Before, the call of a
+decorator `d(^^f<int>)` instantiated the constexpr specialization it was
+about to change.
 
 ### Decisions taken where the brief was silent
 
@@ -7307,3 +7441,44 @@ builtins, implicitly declared members and removed members.
   initialized.
 
 KNOWN_ISSUES 323-333.
+| Constructor body without ctor-initializer | keeps the written ctor-initializer (with: replaces it) |
+| Declared-only functions | supported for member functions of a class being defined (they become in-class definitions); not at namespace scope |
+| Specializations | any specialization not instantiated, also outside decorators (a consteval block naming `f<int>`); requires the template's definition |
+| Variable template specializations | `set_initializer` supported at namespace scope (static data member templates: not supported) |
+| `type_of` of an undeduced `auto` variable | throws (rather than returning the placeholder) |
+| Pending body queries | `function_body_of`/`body_tokens_of` see the newest body set; `is_open` stays true until the body is parsed |
+| `set_body` twice | the last one wins |
+| A data member initializer parsed early by GCC (`int x = 1;`) | parsed again at the end of the class after `set_initializer` |
+| Parentheses for a data member | rejected at the call (an NSDMI cannot be parenthesized) |
+| Builtin vs. result kind | free functions acting at once (no `decorator_result` kinds) |
+
+### Tests
+
+New: `set-body-wrap.C` (logged wrap at namespace scope, out of class, in
+class, static member, operator; nested wraps), `set-body-replace.C` (auto
+return type, function-try-block, declared-only member, consteval block and
+`on_class_completing`, `is_open`), `set-body-ctor.C` (mem-initializers
+kept and replaced, in class and out of class, function-try-block,
+destructor), `set-body-templates.C` (class template member per
+specialization, function template after and before the template-head,
+member function template, per-type bodies), `set-body-errors.C` (every
+error), `set-initializer.C` (variables `= e` / `{}` / `()` / removed /
+added, constexpr, auto, block scope, variable template pattern, NSDMIs
+replaced / added / removed / early-parsed, `initializer_tokens_of`),
+`neg-several-declarators.C`.
+
+Ported from `dg-skip-if "needs std::meta::set_body / set_initializer"`:
+`ctor-member-bodies-set-body.C`, `exit-fn-template.C`,
+`exit-logged-set-body.C`, `exit-member-template.C` (logged part),
+`exit-var-template-set-initializer.C`, `fn-template-template-code-set-body.C`,
+`integration-friend-macros.C`, `member-template-after-head-set-body.C`,
+`merge6-member-forms-set-body.C`, `operator-templates.C` (set_body part),
+`queue-injection-result-set-body.C` (the replaced function now has a
+written definition), `scopes-set-body.C` (class replacement rewritten as
+add_members + set_initializer). Still skipped, since they change a
+signature (remove + define_outside): `exit-fn-template-fallback.C`,
+`exit-fn-template-signature.C`, `exit-member-template-needs-remove.C`
+(also a static data member template), `operator-templates-needs-remove.C`.
+Changed: `class-head-extras.C` (two declarators after a decorated class),
+`declaration-tokens.C` (a variable's tokens while its decorators run),
+`token-reflections/has-definition.C` (in-class bodies are available).

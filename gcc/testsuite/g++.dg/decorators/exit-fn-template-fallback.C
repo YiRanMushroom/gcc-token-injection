@@ -1,6 +1,6 @@
 // X2 decorators round 2 exit — a decorator that makes a specialization unusable for a call: overload resolution with the templates as written selects it, its transformed form does not accept the arguments, the candidate is discarded and another overload is chosen
 // { dg-do run }
-// { dg-skip-if "needs std::meta::set_body (open-entity)" { *-*-* } }
+// { dg-skip-if "needs std::meta::remove and define_outside: a signature change (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>

@@ -7397,6 +7397,8 @@ enum cp_built_in_function {
   CP_BUILT_IN_META_REMOVE,
   CP_BUILT_IN_META_IS_OPEN,
   CP_BUILT_IN_AT_RUNTIME,
+  CP_BUILT_IN_SET_BODY,
+  CP_BUILT_IN_SET_INITIALIZER,
   CP_BUILT_IN_IMMEDIATE_INJECTION,
   CP_BUILT_IN_MACRO_CONTEXT,
   CP_BUILT_IN_MACRO_RECEIVER_ARROW,
@@ -9801,7 +9803,15 @@ extern bool cp_emit_at_runtime (void);
 extern void cp_decorated_complete_args (tree);
 extern void cp_decorated_complete_type (tree);
 extern bool next_token_injection_site (int *, location_t *, tree *,
-				       location_t *, bool * = NULL);
+				       location_t *, int * = NULL);
+/* set_body, set_initializer, is_open (parser.cc).  */
+extern bool cp_set_body (location_t, tree, tree);
+extern bool cp_set_initializer (location_t, tree, tree);
+extern bool cp_entity_open_p (tree);
+extern bool cp_set_body_instantiate (tree, tree, tree);
+extern bool cp_set_init_instantiate (tree, tree, tree, tree *, bool *,
+				     int *);
+extern tree cp_initializer_tokens (location_t, tree);
 extern bool cp_immediate_injection (tree, tree, location_t);
 /* M6: injection during template instantiation.  */
 extern void cp_begin_class_instantiation_injection (tree, tree);

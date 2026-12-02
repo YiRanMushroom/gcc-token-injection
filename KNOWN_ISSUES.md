@@ -2041,16 +2041,13 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      `exit-value-needs-remove.C`, `exit-variable-needs-remove.C`,
      `exit-void-order-needs-remove.C`, `neg-templates-needs-remove.C`,
      `nested-copy-needs-remove.C`;
-   - set_body: `ctor-member-bodies-needs-set_body.C`,
-     `exit-fn-template.C`, `exit-fn-template-fallback.C`,
-     `exit-fn-template-signature.C`, `exit-logged-needs-set_body.C`,
-     `fn-template-template-code-needs-set_body.C`,
-     `integration-friend-macros.C`,
-     `member-template-after-head-needs-set_body.C`,
-     `merge6-member-forms-needs-set_body.C`, `operator-templates.C`,
-     `queue-injection-result-needs-set_body.C`, `scopes-needs-set_body.C`;
-   - set_body and set_initializer: `exit-member-template.C`;
-   - set_initializer: `exit-var-template-needs-set_initializer.C`.
+   - set_body, set_initializer: ported on branch `set-body` (see
+     IMPLEMENTATION_NOTES "set_body and set_initializer"); still skipped
+     because they change a signature (remove + define_outside):
+     `exit-fn-template-fallback.C`, `exit-fn-template-signature.C`,
+     `exit-member-template-needs-remove.C` (also set_initializer on a
+     static data member template specialization),
+     `operator-templates-needs-remove.C`.
    Several of them also renamed or replaced whole declarations
    (redefine), which no planned operation does exactly; they need a new
    formulation, not only the operation. add_base: no test needed it alone
@@ -2062,6 +2059,13 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
    cannot see or change a variable before it is initialized; set_initializer
    will need a hook after `start_decl`.
 357. **A redeclaration that adds nothing to its scope** is not found by
+359. ~~**One declaration, several declarators**~~ Resolved on branch
+   `set-body` (owner decision): a second declarator in a decorated
+   declaration is an error ("a decorated declaration must declare a
+   single entity; split it into separate declarations").
+360. ~~**Variables are decorated after their initializer**~~ Resolved on
+   branch `set-body`: they are decorated before it (set_initializer).
+361. **A redeclaration that adds nothing to its scope** is not found by
    the fallback: `struct S; @d struct S;` and a decorated member
    redeclaration give "a decorator must be followed by a declaration".
    Namespace-scope function and variable redeclarations are found
@@ -2089,7 +2093,8 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
    `push_to_top_level`; `has_definition` is true there although the body
    has not been parsed yet.
 333. **Function template specializations** (decorators after the head)
-   cannot be changed any more (no transformed form until set_body);
+   cannot change their signature (set_body changes the body, branch
+   `set-body`);
    `decorated_operator_used` (operator expressions) has no test since
    `operator-templates.C` is skipped.
 334. **Project files outside the GCC tree** still use the removed forms or
@@ -2186,3 +2191,38 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      of the attribute's TREE_VALUE**, which `unshare_expr` copies when a
      reflection is a call argument: such a reflection may compare unequal
      to itself. Not changed (remove does its own matching).
+
+## set_body and set_initializer (2026-12-02)
+
+Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
+
+362. **set_body needs a definition at namespace scope**: a function only
+   declared at namespace scope cannot get a body (members of a class being
+   defined can). Lambda call operators are not supported.
+363. **set_initializer**: not for static data members with an in-class
+   initializer (member decorators run after it is parsed), not for static
+   data member template specializations, not for members of class template
+   specializations, not for default arguments.
+364. **Specializations need the template's definition**: set_body on a
+   specialization whose template is only declared is an error (the new
+   body is parsed by `instantiate_body`, which is not reached without a
+   pattern). A specialization instantiated before the decorator runs (an
+   explicit instantiation or a use earlier than the one that runs the
+   decorators) is frozen.
+365. **Constructor specializations keep their mem-initializers only with
+   `-ftoken-reflections`** (the template's tokens come from the token
+   reflection tables); otherwise a new body without a ctor-initializer has
+   none.
+366. **member_initializers_of is empty before the body is parsed** (the
+   mem-initializers are recorded by the parser); `body_tokens_of` finds the
+   compound-statement of an unparsed body lexically.
+367. **The initializer of a variable is scanned before its decorators
+   run** with the NSDMI rules (`cp_parser_cache_defarg`): an initializer
+   with a `<` followed by a comma is cut where GCC would cut a default
+   member initializer.
+368. **initializer_tokens_of** records the initializer of every variable
+   (with `-ftoken-reflections`, a hash entry per variable); static data
+   members initialized in the class are not recorded (throws).
+369. **A decorator cannot read the value of the variable it decorates**
+   (decorators run before the initializer) and `type_of` of an `auto`
+   variable throws there.

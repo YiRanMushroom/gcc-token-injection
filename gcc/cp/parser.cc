@@ -898,6 +898,36 @@ struct decorator_pending
    function body that they are not for.  */
 static decorator_pending *decorator_pending_decl;
 
+/* The first token of the decorated declaration being parsed (a
+   simple-declaration or member-declaration that begins there must have a
+   single declarator).  */
+static cp_token *decorated_decl_first;
+
+/* set_body, set_initializer, is_open ("set_body and set_initializer" in
+   IMPLEMENTATION_NOTES.md).  The function definition whose decorators are
+   running, between its declarator and its body, and the tokens
+   [first, last) of its written body, which have not been parsed.  */
+static tree open_fn_decl;
+static cp_token *open_fn_first, *open_fn_last;
+
+/* Likewise a variable whose decorators run before its initializer; the
+   tokens of the written initializer (empty when there is none).  */
+static tree open_var_decl;
+static cp_token *open_var_first, *open_var_last;
+
+/* A new body (set_body of a definition whose decorators run, or of a
+   specialization of a template that has not been instantiated) or a new
+   initializer that waits to be parsed: decl -> TREE_LIST (location of the
+   call, TOKEN_SEQ).  */
+static GTY(()) hash_map<tree, tree> *set_body_pending;
+static GTY(()) hash_map<tree, tree> *set_init_pending;
+
+static const cp_token *cp_body_compound_start (const cp_token *,
+					       const cp_token *,
+					       const cp_token **);
+static cp_token *cp_parser_initializer_extent (cp_parser *);
+static bool cp_var_spec_open_p (tree);
+
 /* Decorators: a decorated entity -> its declaration as written (a
    TOKEN_SEQ), for std::meta::declaration_tokens_of.  The key is the main
    variant of a class, a FUNCTION_DECL or the TYPE_DECL of an alias
@@ -5336,7 +5366,7 @@ cp_current_injection_buffer (void)
 
 bool
 next_token_injection_site (int *it, location_t *loc, tree *macro,
-			   location_t *decl_site, bool *at_runtime_p)
+			   location_t *decl_site, int *at_runtime_p)
 {
   int i = *it;
   if (i == -2)
@@ -5345,8 +5375,11 @@ next_token_injection_site (int *it, location_t *loc, tree *macro,
     return false;
   *loc = (*injected_buffers)[i].site;
   *macro = (*injected_buffers)[i].macro;
+  /* 1 at_runtime, 2 set_body, 3 set_initializer, else 0.  */
   if (at_runtime_p)
-    *at_runtime_p = (*injected_buffers)[i].at_runtime;
+    *at_runtime_p = ((*injected_buffers)[i].at_runtime ? 1
+		     : (*injected_buffers)[i].set_what
+		     ? 1 + (*injected_buffers)[i].set_what : 0);
   *it = (*injected_buffers)[i].parent;
   /* A macro declared by the result of decorators: where they were.  */
   if (decl_site)
@@ -15631,6 +15664,32 @@ token_reflection_of (location_t loc, tree decl, int kind)
 		    (loc, vec_safe_copy (TOKEN_SEQ_TOKENS (*p)))
 	      : NULL_TREE);
     }
+  /* set_body, set_initializer: what waits to be parsed.  */
+  if ((kind == 3 && set_body_pending) || ((kind == 1 || kind == 11)
+					  && set_init_pending))
+    if (tree *p = (kind == 3 ? set_body_pending : set_init_pending)->get (decl))
+      {
+	vec<cp_token, va_gc> *v = TOKEN_SEQ_TOKENS (TREE_VALUE (*p));
+	const cp_token *b = v ? v->address () : NULL;
+	const cp_token *e = b + vec_safe_length (v);
+	const cp_token *c = b;
+	vec<cp_token, va_gc> *out = NULL;
+	if (kind == 3)
+	  {
+	    /* The compound-statement (with `try' and the handlers).  */
+	    const cp_token *init;
+	    c = cp_body_compound_start (b, e, &init);
+	    if (init && b->keyword == RID_TRY)
+	      vec_safe_push (out, *b);
+	    if (!init)
+	      c = b;
+	  }
+	else if (kind == 1 && b != e && b->type == CPP_EQ)
+	  ++c;
+	for (; c < e; ++c)
+	  vec_safe_push (out, *c);
+	return build_token_seq_reflection (loc, out);
+      }
   if (!token_refl_ranges)
     return NULL_TREE;
   tree r = NULL_TREE, where = NULL_TREE;
@@ -15679,7 +15738,7 @@ token_reflection_of (location_t loc, tree decl, int kind)
       return token_refl_build (loc, tree_to_uhwi (TREE_PURPOSE (*b)),
 			       tree_to_uhwi (TREE_VALUE (*b)));
     }
-  if (kind == 0 || kind == 5)
+  if (kind == 0 || kind == 5 || kind == 11)
     return token_refl_build (loc, first, last);
   cp_token *tok = &(*token_refl_pristine)[first];
   if (kind == 1)
@@ -15696,6 +15755,20 @@ token_reflection_of (location_t loc, tree decl, int kind)
      without the ctor-initializer.  */
   else if (m && tok->keyword == RID_TRY)
     return token_refl_build (loc, tree_to_uhwi (TREE_VALUE (*m)), last, tok);
+  else if (!m && (tok->type == CPP_COLON || tok->keyword == RID_TRY))
+    {
+      /* A body that has not been parsed (set_body, a member function
+	 before the end of its class): find the compound-statement
+	 lexically.  */
+      const cp_token *base = token_refl_pristine->address ();
+      const cp_token *init;
+      const cp_token *c = cp_body_compound_start (base + first, base + last,
+						  &init);
+      if (init && tok->keyword == RID_TRY)
+	return token_refl_build (loc, c - base, last, tok);
+      if (init)
+	first = c - base;
+    }
   return token_refl_build (loc, first, last);
 }
 
@@ -28928,6 +29001,7 @@ cp_parser_simple_declaration (cp_parser* parser,
   bool saw_declarator;
   location_t comma_loc = UNKNOWN_LOCATION;
   location_t init_loc = UNKNOWN_LOCATION;
+  cp_token *decl_first = parser->lexer->next_token;
 
   if (maybe_range_for_decl)
     *maybe_range_for_decl = NULL_TREE;
@@ -29063,6 +29137,11 @@ cp_parser_simple_declaration (cp_parser* parser,
 	  token = cp_lexer_peek_token (parser->lexer);
 	  gcc_assert (token->type == CPP_COMMA);
 	  cp_lexer_consume_token (parser->lexer);
+	  if (decorated_decl_first == decl_first
+	      && !cp_parser_uncommitted_to_tentative_parse_p (parser))
+	    error_at (cp_lexer_peek_token (parser->lexer)->location,
+		      "a decorated declaration must declare a single "
+		      "entity; split it into separate declarations");
 	  if (maybe_range_for_decl)
 	    {
 	      *maybe_range_for_decl = error_mark_node;
@@ -37468,6 +37547,55 @@ cp_parser_init_declarator (cp_parser* parser,
 	current_function_decl = saved_current_function_decl;
     }
 
+  /* X2: the decorators of a variable run on it before its initializer is
+     parsed (they may replace it with set_initializer); the initializer is
+     only scanned for initializer_tokens_of.  */
+  bool init_replaced = false;
+  cp_token *init_first = parser->lexer->next_token;
+  if (decorator_pending_decl && !member_p && decl && decl != error_mark_node
+      && VAR_P (decl) && !range_for_decl_p
+      && !cp_parser_uncommitted_to_tentative_parse_p (parser))
+    if (decorator_pending *p = cp_decorated_take (NULL))
+      {
+	cp_token *last = (is_initialized ? cp_parser_initializer_extent (parser)
+			  : init_first);
+	{
+	  temp_override<tree> o1 (open_var_decl, decl);
+	  temp_override<cp_token *> o2 (open_var_first, init_first);
+	  temp_override<cp_token *> o3 (open_var_last, last);
+	  cp_decorators_run (parser, p, decl);
+	}
+	if (tree *e = set_init_pending ? set_init_pending->get (decl) : NULL)
+	  {
+	    tree seq = TREE_VALUE (*e);
+	    location_t site = tree_to_uhwi (TREE_PURPOSE (*e));
+	    set_init_pending->remove (decl);
+	    while (parser->lexer->next_token < last)
+	      cp_lexer_consume_token (parser->lexer);
+	    if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
+	      {
+		is_initialized = SD_UNINITIALIZED;
+		initialization_kind = CPP_EOF;
+		if (DECL_INITIAL (decl) == error_mark_node)
+		  DECL_INITIAL (decl) = NULL_TREE;
+		/* initializer_tokens_of: none.  */
+		cp_parser_note_tokens (decl, parser->lexer->next_token,
+				       parser->lexer->next_token);
+	      }
+	    else if (cp_token_cache *cache
+		     = cp_materialize_injection (seq, site, false))
+	      {
+		injected_buffers->last ().set_what = 2;
+		cp_parser_push_lexer_for_tokens (parser, cache);
+		init_replaced = true;
+		init_first = parser->lexer->next_token;
+		is_initialized = SD_INITIALIZED;
+		initialization_kind = cp_lexer_peek_token (parser->lexer)->type;
+		tmp_init_loc = cp_lexer_peek_token (parser->lexer)->location;
+	      }
+	  }
+      }
+
   /* Parse the initializer.  */
   initializer = NULL_TREE;
   is_direct_init = false;
@@ -37516,6 +37644,14 @@ cp_parser_init_declarator (cp_parser* parser,
 	  if (initializer == error_mark_node)
 	    cp_parser_skip_to_end_of_statement (parser);
 	}
+    }
+  /* For std::meta::initializer_tokens_of.  */
+  if (is_initialized && !member_p && decl && VAR_P (decl))
+    cp_parser_note_tokens (decl, init_first, parser->lexer->next_token);
+  if (init_replaced)
+    {
+      cp_parser_require_end_of_injection (parser);
+      cp_parser_pop_lexer (parser);
     }
 
   /* The old parser allows attributes to appear after a parenthesized
@@ -43287,6 +43423,644 @@ cp_decorated_function_open (cp_parser *parser, decorator_pending *p,
   pop_from_top_level ();
 }
 
+/* set_body, set_initializer, is_open ("set_body and set_initializer" in
+   IMPLEMENTATION_NOTES.md).  */
+
+/* In the tokens [FIRST, LAST) of a function-body as written (`try', a
+   ctor-initializer, the compound-statement, handlers), the first token of
+   the compound-statement; *INIT is set to the `:' of the ctor-initializer,
+   or null.  Lexical: at bracket depth 0 of the ctor-initializer, a `{'
+   after `)', `}' or `...' begins the compound-statement.  */
+
+static const cp_token *
+cp_body_compound_start (const cp_token *first, const cp_token *last,
+			const cp_token **init)
+{
+  const cp_token *t = first;
+  *init = NULL;
+  if (t < last && t->type == CPP_KEYWORD && t->keyword == RID_TRY)
+    ++t;
+  if (t >= last || t->type != CPP_COLON)
+    return t;
+  *init = t;
+  int depth = 0;
+  cpp_ttype prev = CPP_COLON;
+  for (++t; t < last; prev = t->type, ++t)
+    switch (t->type)
+      {
+      case CPP_OPEN_PAREN:
+      case CPP_OPEN_SQUARE:
+	++depth;
+	break;
+      case CPP_CLOSE_PAREN:
+      case CPP_CLOSE_SQUARE:
+      case CPP_CLOSE_BRACE:
+	--depth;
+	break;
+      case CPP_OPEN_BRACE:
+	if (depth == 0
+	    && (prev == CPP_CLOSE_PAREN || prev == CPP_CLOSE_BRACE
+		|| prev == CPP_ELLIPSIS))
+	  return t;
+	++depth;
+	break;
+      default:
+	break;
+      }
+  return last;
+}
+
+/* The function-body that is next (after the declarator), not parsed: the
+   token after it.  As cp_parser_save_member_function_body caches it.  */
+
+static cp_token *
+cp_parser_function_body_extent (cp_parser *parser)
+{
+  cp_lexer_save_tokens (parser->lexer);
+  bool try_p = false;
+  if (cp_lexer_next_token_is_keyword (parser->lexer, RID_TRY))
+    {
+      cp_lexer_consume_token (parser->lexer);
+      try_p = true;
+    }
+  if (cp_lexer_next_token_is (parser->lexer, CPP_COLON))
+    {
+      cp_lexer_consume_token (parser->lexer);
+      while (cp_lexer_next_token_is_not (parser->lexer, CPP_OPEN_BRACE))
+	{
+	  if (cp_parser_cache_group (parser, CPP_CLOSE_PAREN, /*depth=*/0))
+	    break;
+	  if (cp_lexer_next_token_is (parser->lexer, CPP_ELLIPSIS))
+	    cp_lexer_consume_token (parser->lexer);
+	}
+    }
+  cp_parser_cache_group (parser, CPP_CLOSE_BRACE, /*depth=*/0);
+  if (try_p)
+    while (cp_lexer_next_token_is_keyword (parser->lexer, RID_CATCH))
+      cp_parser_cache_group (parser, CPP_CLOSE_BRACE, /*depth=*/0);
+  cp_token *last = parser->lexer->next_token;
+  cp_lexer_rollback_tokens (parser->lexer);
+  return last;
+}
+
+/* The initializer that is next (`= e', `{ ... }' or `( ... )'), not
+   parsed: the token after it.  The end of `= e' is found as for a default
+   member initializer (cp_parser_cache_defarg).  */
+
+static cp_token *
+cp_parser_initializer_extent (cp_parser *parser)
+{
+  cp_lexer_save_tokens (parser->lexer);
+  if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_PAREN))
+    {
+      cp_lexer_consume_token (parser->lexer);
+      cp_parser_skip_to_closing_parenthesis (parser, /*recovering=*/false,
+					     /*or_comma=*/false,
+					     /*consume_paren=*/true);
+    }
+  else if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_BRACE))
+    cp_parser_cache_group (parser, CPP_CLOSE_BRACE, /*depth=*/0);
+  else
+    {
+      cp_lexer_consume_token (parser->lexer);
+      cp_parser_cache_defarg (parser, /*nsdmi=*/true);
+    }
+  cp_token *last = parser->lexer->next_token;
+  cp_lexer_rollback_tokens (parser->lexer);
+  return last;
+}
+
+/* How the body of the function FN can still be set: 1 its definition is
+   being parsed and its decorators run (the body is next), 2 it is a member
+   function defined in a class whose body waits for the end of the class,
+   3 it is a member function declared without a definition in a class
+   being defined (set_body defines it in the class), 4 it is a
+   specialization of a template whose definition has not been instantiated;
+   0 none of these.  */
+
+static int
+cp_set_body_kind (tree fn)
+{
+  if (fn == open_fn_decl)
+    return 1;
+  if (!DECL_LANG_SPECIFIC (fn)
+      || DECL_DELETED_FN (fn) || DECL_DEFAULTED_FN (fn)
+      || LAMBDA_FUNCTION_P (fn))
+    return 0;
+  if (DECL_PENDING_INLINE_P (fn))
+    return (DECL_PENDING_INLINE_INFO (fn)
+	    && !DECL_PENDING_INLINE_INFO (fn)->first->purged_p ? 2 : 0);
+  if (DECL_INITIAL (fn))
+    return 0;
+  if (DECL_TEMPLATE_INFO (fn))
+    {
+      if (DECL_TEMPLATE_INSTANTIATION (fn)
+	  && !DECL_TEMPLATE_INSTANTIATED (fn)
+	  && !uses_template_parms (DECL_TI_ARGS (fn))
+	  && TREE_CODE (DECL_TI_TEMPLATE (fn)) == TEMPLATE_DECL)
+	{
+	  tree pat = (DECL_TEMPLATE_RESULT
+		      (most_general_template (DECL_TI_TEMPLATE (fn))));
+	  if (pat && TREE_CODE (pat) == FUNCTION_DECL
+	      && DECL_LANG_SPECIFIC (pat)
+	      && !DECL_DELETED_FN (pat) && !DECL_DEFAULTED_FN (pat)
+	      && (DECL_SAVED_TREE (pat) || DECL_PENDING_INLINE_P (pat)))
+	    return 4;
+	  return 0;
+	}
+      if (DECL_TEMPLATE_INSTANTIATION (fn))
+	return 0;
+    }
+  if (DECL_CLASS_SCOPE_P (fn)
+      && TYPE_BEING_DEFINED (DECL_CONTEXT (fn))
+      && !DECL_ARTIFICIAL (fn)
+      && !DECL_CLONED_FUNCTION_P (fn)
+      && !injection_parser_frames
+      && the_parser && !vec_safe_is_empty (the_parser->unparsed_queues))
+    return 3;
+  return 0;
+}
+
+/* Whether the non-static data member FIELD can still get a default member
+   initializer: its class is being defined (not instantiated) by the main
+   parser.  */
+
+static bool
+cp_field_open_p (tree field)
+{
+  tree ctx = DECL_CONTEXT (field);
+  return (ctx && CLASS_TYPE_P (ctx) && TYPE_BEING_DEFINED (ctx)
+	  && !CLASSTYPE_TEMPLATE_INSTANTIATION (ctx)
+	  && !injection_parser_frames
+	  && the_parser && !vec_safe_is_empty (the_parser->unparsed_queues));
+}
+
+/* The entity of the reflection handle H for set_body, set_initializer and
+   is_open: a single function of an overload set, the pattern of a function
+   or variable template, the class of a class template or of its implicit
+   typedef.  */
+
+static tree
+cp_open_entity_of (tree h)
+{
+  if (!h || h == error_mark_node)
+    return error_mark_node;
+  h = MAYBE_BASELINK_FUNCTIONS (h);
+  if (TREE_CODE (h) == OVERLOAD)
+    {
+      if (OVL_CHAIN (h))
+	return error_mark_node;
+      h = OVL_FIRST (h);
+    }
+  if (TREE_CODE (h) == TEMPLATE_DECL)
+    h = (DECL_CLASS_TEMPLATE_P (h) ? TREE_TYPE (h)
+	 : DECL_TEMPLATE_RESULT (h));
+  if (TREE_CODE (h) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (h))
+    h = TREE_TYPE (h);
+  return h;
+}
+
+/* std::meta::is_open (H).  */
+
+bool
+cp_entity_open_p (tree h)
+{
+  h = cp_open_entity_of (h);
+  if (h == error_mark_node)
+    return false;
+  if (TYPE_P (h))
+    return (CLASS_TYPE_P (h) && TYPE_BEING_DEFINED (TYPE_MAIN_VARIANT (h))
+	    && !COMPLETE_TYPE_P (h));
+  if (TREE_CODE (h) == FUNCTION_DECL)
+    return cp_set_body_kind (h) != 0;
+  if (VAR_P (h))
+    return h == open_var_decl || cp_var_spec_open_p (h);
+  if (TREE_CODE (h) == FIELD_DECL)
+    return cp_field_open_p (h);
+  return false;
+}
+
+/* For set_body on the constructor FN: when the new body SEQ has no
+   ctor-initializer, the written one (from the body that has not been
+   parsed, or for a specialization from the template's tokens) is put in
+   front of its compound-statement.  Returns the TOKEN_SEQ to parse.  */
+
+static tree
+cp_keep_ctor_initializer (location_t loc, tree fn, int how, tree seq)
+{
+  if (!DECL_CONSTRUCTOR_P (fn))
+    return seq;
+  vec<cp_token, va_gc> *v = TOKEN_SEQ_TOKENS (seq);
+  const cp_token *nb = v->address (), *ne = nb + v->length ();
+  const cp_token *ninit;
+  cp_body_compound_start (nb, ne, &ninit);
+  if (ninit)
+    return seq;
+  /* The body that would be parsed now.  */
+  const cp_token *of = NULL, *ol = NULL;
+  tree *p = set_body_pending ? set_body_pending->get (fn) : NULL;
+  if (p)
+    {
+      vec<cp_token, va_gc> *w = TOKEN_SEQ_TOKENS (TREE_VALUE (*p));
+      of = w->address ();
+      ol = of + w->length ();
+    }
+  else if (how == 1)
+    {
+      of = open_fn_first;
+      ol = open_fn_last;
+    }
+  else if (how == 2)
+    {
+      of = DECL_PENDING_INLINE_INFO (fn)->first;
+      ol = DECL_PENDING_INLINE_INFO (fn)->last;
+    }
+  else if (how == 4 && token_refl_ranges && token_refl_minit_ranges)
+    {
+      /* The template's mem-initializer-list, after its `:'.  */
+      tree where = NULL_TREE;
+      if (token_refl_lookup (token_refl_ranges, fn, &where))
+	if (tree *m = token_refl_minit_ranges->get (where))
+	  {
+	    const cp_token *base = token_refl_pristine->address ();
+	    of = base + tree_to_uhwi (TREE_PURPOSE (*m)) - 1;
+	    ol = base + tree_to_uhwi (TREE_VALUE (*m)) + 1;
+	  }
+    }
+  if (!of)
+    return seq;
+  const cp_token *oinit;
+  const cp_token *oc = cp_body_compound_start (of, ol, &oinit);
+  if (!oinit)
+    return seq;
+  vec<cp_token, va_gc> *out = NULL;
+  const cp_token *n = nb;
+  if (n < ne && n->keyword == RID_TRY)
+    vec_safe_push (out, *n++);
+  for (const cp_token *t = oinit; t < oc; ++t)
+    vec_safe_push (out, *t);
+  for (; n < ne; ++n)
+    vec_safe_push (out, *n);
+  return REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, out));
+}
+
+/* std::meta::set_body (H, SEQ), called at LOC.  */
+
+bool
+cp_set_body (location_t loc, tree h, tree seq)
+{
+  tree fn = cp_open_entity_of (h);
+  if (fn == error_mark_node || TREE_CODE (fn) != FUNCTION_DECL)
+    {
+      error_at (loc, "%<set_body%> applies to a function");
+      return false;
+    }
+  if (DECL_CLONED_FUNCTION_P (fn))
+    fn = DECL_CLONED_FUNCTION (fn);
+  if (DECL_LANG_SPECIFIC (fn) && (DECL_DELETED_FN (fn)
+				  || DECL_DEFAULTED_FN (fn)))
+    {
+      auto_diagnostic_group d;
+      error_at (loc, "%qD is defined as %s; %<set_body%> cannot give it a "
+		"body", fn, DECL_DELETED_FN (fn) ? "deleted" : "defaulted");
+      inform (DECL_SOURCE_LOCATION (fn), "declared here");
+      return false;
+    }
+  int how = cp_set_body_kind (fn);
+  if (!how)
+    {
+      auto_diagnostic_group d;
+      if (DECL_INITIAL (fn) || (DECL_LANG_SPECIFIC (fn)
+				&& (DECL_PENDING_INLINE_P (fn)
+				    || (DECL_TEMPLATE_INFO (fn)
+					&& DECL_TEMPLATE_INSTANTIATED (fn)))))
+	{
+	  error_at (loc, "the body of %qD has already been parsed", fn);
+	  inform (DECL_SOURCE_LOCATION (fn), "%qD defined here", fn);
+	}
+      else if (LAMBDA_FUNCTION_P (fn))
+	error_at (loc, "%<set_body%> on the call operator of a lambda is "
+		  "not supported");
+      else if (DECL_LANG_SPECIFIC (fn) && DECL_TEMPLATE_INFO (fn)
+	       && DECL_TEMPLATE_INSTANTIATION (fn))
+	error_at (loc, "%<set_body%> on %qD: the template has no "
+		  "definition to instantiate", fn);
+      else
+	{
+	  error_at (loc, "%qD has no definition whose body is still to be "
+		    "parsed", fn);
+	  inform (DECL_SOURCE_LOCATION (fn), "%<set_body%> needs a function "
+		  "definition while its decorators run, a member function of "
+		  "a class being defined, or a specialization that has not been "
+		  "instantiated");
+	}
+      return false;
+    }
+  vec<cp_token, va_gc> *v = TOKEN_SEQ_TOKENS (seq);
+  const cp_token *t0 = v && !v->is_empty () ? &(*v)[0] : NULL;
+  if (!t0 || !(t0->type == CPP_OPEN_BRACE
+	       || (t0->type == CPP_KEYWORD && t0->keyword == RID_TRY)
+	       || (t0->type == CPP_COLON && DECL_CONSTRUCTOR_P (fn))))
+    {
+      error_at (loc, "the body given to %<set_body%> must begin with "
+		"%<{%>, %<try%>%s", DECL_CONSTRUCTOR_P (fn)
+		? " or a ctor-initializer" : "");
+      return false;
+    }
+  seq = cp_keep_ctor_initializer (loc, fn, how, seq);
+  tree e = build_tree_list (size_int (loc), seq);
+  if (how == 1 || how == 4)
+    {
+      if (!set_body_pending)
+	set_body_pending = hash_map<tree, tree>::create_ggc (16);
+      set_body_pending->put (fn, e);
+      return true;
+    }
+  /* A member function whose body is parsed at the end of its class: its
+     saved tokens are replaced now.  */
+  cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+  if (!cache)
+    return false;
+  injected_buffers->last ().set_what = 1;
+  cp_parser_note_tokens (fn, cache->first, cache->last);
+  DECL_PENDING_INLINE_INFO (fn) = cache;
+  if (how == 3)
+    {
+      /* Defined in the class from now on.  */
+      cp_parser *parser = the_parser;
+      DECL_PENDING_INLINE_P (fn) = 1;
+      DECL_INITIALIZED_IN_CLASS_P (fn) = 1;
+      DECL_DECLARED_INLINE_P (fn) = 1;
+      DECL_NO_INLINE_WARNING_P (fn) = 1;
+      if (TREE_PUBLIC (fn))
+	DECL_COMDAT (fn) = 1;
+      vec_safe_push (unparsed_funs_with_definitions, fn);
+    }
+  return true;
+}
+
+/* A specialization D of the template TMPL with the arguments ARGS is
+   instantiated (instantiate_body): if set_body gave it a body, parse that
+   body as its definition, with the names of the template parameters bound
+   to the arguments, and return true.  */
+
+bool
+cp_set_body_instantiate (tree d, tree tmpl, tree args)
+{
+  tree *e = set_body_pending ? set_body_pending->get (d) : NULL;
+  if (!e)
+    return false;
+  tree seq = TREE_VALUE (*e);
+  location_t site = tree_to_uhwi (TREE_PURPOSE (*e));
+  set_body_pending->remove (d);
+
+  /* No garbage collection under our callers.  */
+  ++function_depth;
+  push_deferring_access_checks (dk_no_deferred);
+  tree ns = decl_namespace_context (d);
+  push_nested_namespace (ns);
+  begin_scope (sk_block, NULL_TREE);
+  cp_bind_template_parms (DECL_TEMPLATE_PARMS (tmpl), args);
+
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  vec_safe_grow_cleared (f->base, 1);
+  cp_token *eof = &(*f->base)[0];
+  eof->type = CPP_EOF;
+  eof->keyword = RID_MAX;
+  eof->location = DECL_SOURCE_LOCATION (d);
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cp_token_cache_new (eof, eof));
+  cp_parser *p = cp_parser_new (lexer);
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+
+  if (cp_token_cache *cache = cp_materialize_injection (seq, site, false))
+    {
+      injected_buffers->last ().set_what = 1;
+      cp_parser_push_lexer_for_tokens (p, cache);
+      start_preparsed_function (d, NULL_TREE, SF_PRE_PARSED);
+      cp_parser_function_definition_after_declarator (p, /*inline_p=*/false);
+      cp_parser_require_end_of_injection (p);
+      cp_parser_pop_lexer (p);
+    }
+
+  pop_unparsed_function_queues (p);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+
+  poplevel (0, 0, 0);
+  pop_nested_namespace (ns);
+  pop_deferring_access_checks ();
+  --function_depth;
+  return true;
+}
+
+/* Whether V is a specialization of a variable template at namespace scope
+   whose definition has not been instantiated (set_initializer gives the
+   initializer it will be instantiated with).  */
+
+static bool
+cp_var_spec_open_p (tree v)
+{
+  return (DECL_LANG_SPECIFIC (v) && DECL_TEMPLATE_INFO (v)
+	  && DECL_TEMPLATE_INSTANTIATION (v)
+	  && !DECL_TEMPLATE_INSTANTIATED (v)
+	  && DECL_NAMESPACE_SCOPE_P (v)
+	  && !uses_template_parms (DECL_TI_ARGS (v)));
+}
+
+/* The specialization D of the variable template TMPL with the arguments
+   ARGS is instantiated (instantiate_body): if set_initializer gave it an
+   initializer, parse it (the names of the template parameters bound to
+   the arguments), set *INIT, *CONST_INIT and *FLAGS for cp_finish_decl and
+   return true.  */
+
+bool
+cp_set_init_instantiate (tree d, tree tmpl, tree args, tree *init,
+			 bool *const_init, int *flags)
+{
+  tree *e = set_init_pending ? set_init_pending->get (d) : NULL;
+  if (!e)
+    return false;
+  tree seq = TREE_VALUE (*e);
+  location_t site = tree_to_uhwi (TREE_PURPOSE (*e));
+  set_init_pending->remove (d);
+  *init = NULL_TREE;
+  *const_init = false;
+  *flags = LOOKUP_NORMAL;
+  if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
+    return true;
+
+  ++function_depth;
+  push_deferring_access_checks (dk_no_deferred);
+  tree ns = decl_namespace_context (d);
+  push_nested_namespace (ns);
+  begin_scope (sk_block, NULL_TREE);
+  cp_bind_template_parms (DECL_TEMPLATE_PARMS (tmpl), args);
+
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  vec_safe_grow_cleared (f->base, 1);
+  cp_token *eof = &(*f->base)[0];
+  eof->type = CPP_EOF;
+  eof->keyword = RID_MAX;
+  eof->location = DECL_SOURCE_LOCATION (d);
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cp_token_cache_new (eof, eof));
+  cp_parser *p = cp_parser_new (lexer);
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+
+  if (cp_token_cache *cache = cp_materialize_injection (seq, site, false))
+    {
+      injected_buffers->last ().set_what = 2;
+      cp_parser_push_lexer_for_tokens (p, cache);
+      bool direct = false, non_constant = true;
+      start_lambda_scope (d);
+      *init = cp_parser_initializer (p, &direct, &non_constant);
+      finish_lambda_scope ();
+      cp_parser_require_end_of_injection (p);
+      cp_parser_pop_lexer (p);
+      *const_init = !non_constant;
+      *flags = direct ? LOOKUP_NORMAL : LOOKUP_IMPLICIT;
+    }
+
+  pop_unparsed_function_queues (p);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+
+  poplevel (0, 0, 0);
+  pop_nested_namespace (ns);
+  pop_deferring_access_checks ();
+  --function_depth;
+  return true;
+}
+
+/* std::meta::set_initializer (H, SEQ), called at LOC.  */
+
+bool
+cp_set_initializer (location_t loc, tree h, tree seq)
+{
+  tree v = cp_open_entity_of (h);
+  vec<cp_token, va_gc> *toks = TOKEN_SEQ_TOKENS (seq);
+  const cp_token *t0 = vec_safe_is_empty (toks) ? NULL : &(*toks)[0];
+  if (v != error_mark_node && TREE_CODE (v) == PARM_DECL)
+    {
+      error_at (loc, "%<set_initializer%> on a function parameter (a "
+		"default argument) is not supported");
+      return false;
+    }
+  if (v == error_mark_node || (!VAR_P (v) && TREE_CODE (v) != FIELD_DECL))
+    {
+      error_at (loc, "%<set_initializer%> applies to a variable or a "
+		"non-static data member");
+      return false;
+    }
+  if (t0 && t0->type != CPP_EQ && t0->type != CPP_OPEN_BRACE
+      && (t0->type != CPP_OPEN_PAREN || TREE_CODE (v) == FIELD_DECL))
+    {
+      error_at (loc, "the initializer given to %<set_initializer%> must "
+		"begin with %<=%>%s or %<{%>",
+		TREE_CODE (v) == FIELD_DECL ? "" : ", %<(%>");
+      return false;
+    }
+  if (VAR_P (v))
+    {
+      if (v != open_var_decl && !cp_var_spec_open_p (v))
+	{
+	  auto_diagnostic_group d;
+	  if (DECL_INITIAL (v) || DECL_INITIALIZED_P (v))
+	    error_at (loc, "the initializer of %qD has already been parsed",
+		      v);
+	  else
+	    error_at (loc, "%qD is not open: %<set_initializer%> applies to a "
+		      "variable while its decorators run", v);
+	  inform (DECL_SOURCE_LOCATION (v), "%qD declared here", v);
+	  return false;
+	}
+      if (!set_init_pending)
+	set_init_pending = hash_map<tree, tree>::create_ggc (16);
+      set_init_pending->put (v, build_tree_list (size_int (loc), seq));
+      return true;
+    }
+  if (!cp_field_open_p (v))
+    {
+      auto_diagnostic_group d;
+      tree ctx = DECL_CONTEXT (v);
+      if (CLASS_TYPE_P (ctx) && CLASSTYPE_TEMPLATE_INSTANTIATION (ctx)
+	  && TYPE_BEING_DEFINED (ctx))
+	error_at (loc, "%<set_initializer%> on a member of a class template "
+		  "specialization is not supported");
+      else
+	error_at (loc, "the default member initializer of %qD has already "
+		  "been parsed (its class is complete)", v);
+      inform (DECL_SOURCE_LOCATION (v), "%qD declared here", v);
+      return false;
+    }
+  cp_parser *parser = the_parser;
+  tree init = DECL_INITIAL (v);
+  bool queued = init && TREE_CODE (init) == DEFERRED_PARSE;
+  if (!t0)
+    {
+      /* Removed: out of the queue of initializers to parse.  */
+      DECL_INITIAL (v) = NULL_TREE;
+      if (token_refl_ranges)
+	token_refl_ranges->remove (v);
+      if (queued)
+	{
+	  vec<tree, va_gc> *q = unparsed_nsdmis;
+	  unsigned n = 0;
+	  for (unsigned i = 0; i < vec_safe_length (q); ++i)
+	    if ((*q)[i] != v)
+	      (*q)[n++] = (*q)[i];
+	  if (q)
+	    q->truncate (n);
+	}
+      return true;
+    }
+  cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+  if (!cache)
+    return false;
+  injected_buffers->last ().set_what = 2;
+  cp_parser_note_tokens (v, cache->first, cache->last);
+  if (!queued)
+    {
+      /* Not parsed yet from now on (an initializer parsed early by
+	 cp_parser_early_parsing_nsdmi is parsed again).  */
+      init = make_node (DEFERRED_PARSE);
+      DEFPARSE_INSTANTIATIONS (init) = NULL;
+      DECL_INITIAL (v) = init;
+      vec_safe_push (unparsed_nsdmis, v);
+    }
+  DEFPARSE_TOKENS (init) = cache;
+  return true;
+}
+
+/* std::meta::initializer_tokens_of (V): a reflection of kind
+   REFLECT_TOKENS, or null when the initializer is not known.  */
+
+tree
+cp_initializer_tokens (location_t loc, tree v)
+{
+  if (set_init_pending)
+    if (set_init_pending->get (v))
+      return token_reflection_of (loc, v, 11);
+  if (v == open_var_decl)
+    {
+      vec<cp_token, va_gc> *out = NULL;
+      for (cp_token *t = open_var_first; t < open_var_last; ++t)
+	if (!t->purged_p)
+	  vec_safe_push (out, *t);
+      return build_token_seq_reflection (loc, out);
+    }
+  if (tree t = token_reflection_of (loc, v, 11))
+    return t;
+  if (!DECL_INITIAL (v) && !(VAR_P (v) && DECL_INITIALIZED_P (v)))
+    return build_token_seq_reflection (loc, NULL);
+  return NULL_TREE;
+}
+
 /* Whether the member-declaration that is next is a friend declaration (a
    lexical scan of its decl-specifiers).  */
 
@@ -43329,6 +44103,8 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
 {
   vec_safe_push (decorator_roots, exprs);
   unsigned roots = decorator_roots->length () - 1;
+  temp_override<cp_token *> odf (decorated_decl_first,
+				 parser->lexer->next_token);
   auto plain = [&] ()
     {
       if (where == 0)
@@ -44939,6 +45715,7 @@ cp_parser_member_declaration (cp_parser* parser)
       cp_parser_decorated_declaration (parser, 1);
       return;
     }
+  cp_token *member_first = parser->lexer->next_token;
 
   /* Check for the `__extension__' keyword.  */
   if (cp_parser_extension_opt (parser, &saved_pedantic, &saved_long_long))
@@ -45662,6 +46439,11 @@ cp_parser_member_declaration (cp_parser* parser)
 	  if (cp_lexer_next_token_is (parser->lexer, CPP_COMMA))
 	    {
 	      cp_lexer_consume_token (parser->lexer);
+	      if (decorated_decl_first == member_first
+		  && cp_lexer_next_token_is_not (parser->lexer, CPP_SEMICOLON))
+		error_at (cp_lexer_peek_token (parser->lexer)->location,
+			  "a decorated declaration must declare a single "
+			  "entity; split it into separate declarations");
 	      if (cp_lexer_next_token_is (parser->lexer, CPP_SEMICOLON))
 		{
 		  cp_token *token = cp_lexer_previous_token (parser->lexer);
@@ -50164,15 +50946,55 @@ cp_parser_function_definition_from_specifiers_and_declarator
     {
       /* X2: the decorators of the function run now, before its body is
 	 parsed; none that wait are for the declarations in the body.  */
+      tree new_body = NULL_TREE;
+      location_t new_body_site = UNKNOWN_LOCATION;
+      cp_token *body_last = NULL;
       if (decorator_pending_decl)
 	if (decorator_pending *p = cp_decorated_take (NULL))
-	  cp_decorated_function_open (parser, p, current_function_decl);
+	  {
+	    /* The written body is scanned, not parsed: function_body_of
+	       and set_body see it.  */
+	    tree f = current_function_decl;
+	    cp_token *body_first = parser->lexer->next_token;
+	    body_last = cp_parser_function_body_extent (parser);
+	    cp_parser_note_tokens (f, body_first, body_last);
+	    {
+	      temp_override<tree> o1 (open_fn_decl, f);
+	      temp_override<cp_token *> o2 (open_fn_first, body_first);
+	      temp_override<cp_token *> o3 (open_fn_last, body_last);
+	      cp_decorated_function_open (parser, p, f);
+	    }
+	    if (tree *e = set_body_pending ? set_body_pending->get (f) : NULL)
+	      {
+		new_body = TREE_VALUE (*e);
+		new_body_site = tree_to_uhwi (TREE_PURPOSE (*e));
+		set_body_pending->remove (f);
+	      }
+	  }
       temp_override<decorator_pending *> no_decorators (decorator_pending_decl,
 							NULL);
       auto_timevar tv (DECL_DECLARED_INLINE_P (current_function_decl)
 		       ? TV_PARSE_INLINE : TV_PARSE_FUNC);
-      fn = cp_parser_function_definition_after_declarator (parser,
-							 /*inline_p=*/false);
+      cp_token_cache *cache = NULL;
+      if (new_body)
+	{
+	  /* set_body: the new body is parsed instead of the written one.  */
+	  while (parser->lexer->next_token < body_last)
+	    cp_lexer_consume_token (parser->lexer);
+	  cache = cp_materialize_injection (new_body, new_body_site, false);
+	}
+      if (cache)
+	{
+	  injected_buffers->last ().set_what = 1;
+	  cp_parser_push_lexer_for_tokens (parser, cache);
+	  fn = cp_parser_function_definition_after_declarator (parser,
+							     /*inline_p=*/false);
+	  cp_parser_require_end_of_injection (parser);
+	  cp_parser_pop_lexer (parser);
+	}
+      else
+	fn = cp_parser_function_definition_after_declarator (parser,
+							   /*inline_p=*/false);
     }
 
   /* X2: on_definition metafunctions waiting for this function (declared
@@ -51022,6 +51844,8 @@ cp_parser_save_member_function_body (cp_parser* parser,
     while (cp_lexer_next_token_is_keyword (parser->lexer, RID_CATCH))
       cp_parser_cache_group (parser, CPP_CLOSE_BRACE, /*depth=*/0);
   last = parser->lexer->next_token;
+  /* For std::meta::function_body_of before the body is parsed.  */
+  cp_parser_note_tokens (fn, first, last);
 
   /* Save away the inline definition; we will process it when the
      class is complete.  */

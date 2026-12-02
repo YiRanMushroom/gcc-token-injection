@@ -1,6 +1,6 @@
 // X2 decorators round 2 exit — a decorator that changes the signature of a function template's specializations (T -> const T&, an added defaulted parameter): calls resolved with the template as written still work, since the transformed function accepts the same arguments; taking its address is an error (neg-templates.C)
 // { dg-do run }
-// { dg-skip-if "needs std::meta::set_body (open-entity)" { *-*-* } }
+// { dg-skip-if "needs std::meta::remove and define_outside: a signature change (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass -ftoken-reflections" }
 
 #include <meta>
