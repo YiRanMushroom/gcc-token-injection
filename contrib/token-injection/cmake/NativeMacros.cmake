@@ -6,8 +6,18 @@
 #
 # target_native_macros(<target> <PRIVATE|PUBLIC|INTERFACE> <macro-lib>...)
 #
-# Every <macro-lib> is a MODULE (or SHARED) library target built with the
-# same compiler (host == target).  The call
+# Every <macro-lib> is a MODULE (or SHARED) library target (host ==
+# target).  A native metafunction has the signature
+#   std::meta::native_result fn(const char *arg);
+# where native_result is  struct { bool ok; const char *text; }  (the
+# library may declare a struct with these two members itself instead of
+# including <meta>).  arg is the source text of the argument of
+# native_call; { true, text } gives the tokens of text, { false, message }
+# makes the call fail with that message.  A function declared extern "C" is
+# looked up by its plain name, so its library can be built by any compiler
+# or language; a function with C++ linkage is looked up by its Itanium
+# mangled name and needs a library built by g++ (or a compatible one).
+# The call
 #   - adds -fnative-macro-lib=$<TARGET_FILE:lib> to the compile options of
 #     <target> (and of its consumers for PUBLIC and INTERFACE),
 #   - makes <target> build after the libraries,
@@ -16,7 +26,8 @@
 #     the dependency).
 #
 # Windows (MinGW g++): the compiler finds the functions with GetProcAddress,
-# so their mangled names must be exported from the DLL.  GNU ld exports all
+# so their names (plain for extern "C", mangled otherwise) must be exported
+# from the DLL.  GNU ld exports all
 # global symbols of a DLL when none is marked __declspec(dllexport) (and no
 # .def file is given), which is the default here; if a library marks some
 # symbols dllexport, it must mark its native metafunctions too.  The

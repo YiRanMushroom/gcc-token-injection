@@ -21,5 +21,12 @@ target_native_macros(app PRIVATE example_macros)
 
 enable_testing()
 add_test(NAME app COMMAND app)
+# A native function that reports a failure: its message is a compile error.
+separate_arguments(cxx_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
+add_test(NAME missing_file COMMAND ${CMAKE_CXX_COMPILER} ${cxx_flags}
+  -std=c++26 -ftoken-injection "-fnative-macro-lib=$<TARGET_FILE:example_macros>"
+  -fsyntax-only "${CMAKE_CURRENT_SOURCE_DIR}/missing.cpp")
+set_tests_properties(missing_file PROPERTIES PASS_REGULAR_EXPRESSION
+  "embed_file: cannot open no-such-file.glsl")
 set_tests_properties(app PROPERTIES PASS_REGULAR_EXPRESSION
   "void main\\(\\) { gl_FragColor = vec4\\(1\\.0\\); }\n.*point: 1 2 3\n")

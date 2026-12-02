@@ -4,9 +4,8 @@
 // { dg-additional-options "-fnative-call" }
 
 #include <meta>
-#include <string_view>
 
-std::string_view f (std::string_view);
+std::meta::native_result f (const char *);
 
 constexpr auto t = std::meta::native_call (^^f, ^^{ a b }); // { dg-error "no native macro library is loaded" }
 

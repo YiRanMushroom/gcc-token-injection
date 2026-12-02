@@ -4,15 +4,26 @@
 #include <sstream>
 #include <string>
 
-// The compiler reads the result right after the call returns, so one
+// The compiler copies the result right after the call returns, so one
 // buffer per function is enough.
-std::string_view
-embed_file (std::string_view tokens_text)
+native_result
+embed_file (const char *tokens_text)
 {
   static std::string out;
   // The argument is one string literal token: strip the quotes.
-  std::string path (tokens_text.substr (1, tokens_text.size () - 2));
+  std::string text (tokens_text);
+  if (text.size () < 2 || text.front () != '"' || text.back () != '"')
+    {
+      out = "embed_file: expected one string literal, got: " + text;
+      return { false, out.c_str () };
+    }
+  std::string path = text.substr (1, text.size () - 2);
   std::ifstream in (path, std::ios::binary);
+  if (!in)
+    {
+      out = "embed_file: cannot open " + path;
+      return { false, out.c_str () };
+    }
   std::stringstream content;
   content << in.rdbuf ();
   out = "\"";
@@ -26,16 +37,16 @@ embed_file (std::string_view tokens_text)
       default: out += c;
       }
   out += '"';
-  return out;
+  return { true, out.c_str () };
 }
 
-std::string_view
-make_getters (std::string_view tokens_text)
+native_result
+make_getters (const char *tokens_text)
 {
   static std::string out;
   out.clear ();
   std::istringstream names {std::string (tokens_text)};
   for (std::string name; names >> name;)
     out += "int get_" + name + "() const { return " + name + "; }\n";
-  return out;
+  return { true, out.c_str () };
 }
