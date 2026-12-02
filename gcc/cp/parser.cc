@@ -926,6 +926,31 @@ cp_metaclass_note_decl (tree proto, tree seq)
   metaclass_decl_tokens->put (cp_metaclass_decl_key (proto), seq);
 }
 
+/* Delegating constructor -> the constructor it delegates to, recorded by
+   perform_target_ctor.  */
+static GTY (()) hash_map<tree, tree> *token_refl_delegation_targets;
+
+/* Record that the constructor FN delegates to TARGET.  */
+
+void
+note_delegation_target (tree fn, tree target)
+{
+  if (!token_refl_delegation_targets)
+    token_refl_delegation_targets = hash_map<tree, tree>::create_ggc (16);
+  token_refl_delegation_targets->put (fn, target);
+}
+
+/* The constructor FN delegates to, if that is known.  */
+
+tree
+delegation_target (tree fn)
+{
+  if (token_refl_delegation_targets)
+    if (tree *t = token_refl_delegation_targets->get (fn))
+      return *t;
+  return NULL_TREE;
+}
+
 /* Record that the tokens [FIRST, LAST) of the pristine copy belong to
    DECL.  */
 

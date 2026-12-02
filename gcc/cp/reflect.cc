@@ -3401,9 +3401,28 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
 	      if (m && TREE_CODE (m) == FIELD_DECL)
 		who = m;
 	    }
-	  /* A delegation: the class.  */
+	  /* A delegation: the target constructor.  It is known once the
+	     definition of R has been processed; a specialization is
+	     instantiated for that.  */
 	  if (who && TREE_CODE (who) == FUNCTION_DECL)
-	    who = ctx_type;
+	    {
+	      who = delegation_target (r);
+	      if (!who
+		  && DECL_LANG_SPECIFIC (r)
+		  && DECL_TEMPLATE_INFO (r)
+		  && !uses_template_parms (DECL_TI_ARGS (r)))
+		{
+		  instantiate_decl (r, /*defer_ok=*/false,
+				    /*expl_inst_class_mem_p=*/false);
+		  who = delegation_target (r);
+		}
+	      if (!who)
+		return throw_exception (loc, ctx,
+					"the target of a delegating "
+					"constructor of a class template is "
+					"known only at instantiation",
+					fun, non_constant_p, jump_target);
+	    }
 	  CONSTRUCTOR_APPEND_ELT (elts, NULL_TREE,
 				  who ? get_reflection_raw (loc, who)
 				  : get_null_reflection ());
