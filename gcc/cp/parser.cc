@@ -13698,6 +13698,13 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 
             is_member_access = false;
 
+	    /* [: r :](args), obj.[: r :](args): the function designated by
+	       a splice-expression is not access-checked
+	       ([class.access.base]/5), as a spliced data member is not.  */
+	    const bool splice_callee_p
+	      = (cp_lexer_previous_token (parser->lexer)->type
+		 == CPP_CLOSE_SPLICE);
+
 	    tree stripped_expression
 	      = tree_strip_any_location_wrapper (postfix_expression);
 	    is_builtin_constant_p
@@ -13886,11 +13893,22 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 		{
 		  temp_override<tree *> ovs (macro_expr_op_slot,
 					     obj_p ? &macro_fn : NULL);
+		  if (splice_callee_p)
+		    push_deferring_access_checks (dk_no_check);
 		  postfix_expression
 		    = finish_call_expr (postfix_expression, &args,
 					disallow_virtual,
 					koenig_p,
 					complain);
+		  if (splice_callee_p)
+		    {
+		      pop_deferring_access_checks ();
+		      tree c = tree_strip_any_location_wrapper
+				 (postfix_expression.get_value ());
+		      if (processing_template_decl
+			  && TREE_CODE (c) == CALL_EXPR)
+			CALL_EXPR_SPLICE_P (c) = true;
+		    }
 		}
 		if (obj_p && !macro_fn)
 		  macro_fn = cp_region_probe_operator (postfix_expression);
