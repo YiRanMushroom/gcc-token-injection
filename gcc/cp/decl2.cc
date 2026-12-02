@@ -6700,6 +6700,12 @@ mark_used (tree decl, tsubst_flags_t complain /* = tf_warning_or_error */)
   if (!DECL_P (decl))
     return true;
 
+  /* A member removed from its class by std::meta::remove.  */
+  if (VAR_OR_FUNCTION_DECL_P (decl)
+      && cp_removed_member_p (decl)
+      && !cp_check_removed_use (decl, input_location, complain))
+    return false;
+
   /* Set TREE_USED for the benefit of -Wunused.  */
   TREE_USED (decl) = true;
 

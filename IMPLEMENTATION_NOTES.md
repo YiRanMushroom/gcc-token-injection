@@ -6786,3 +6786,164 @@ hash (the type), `tsubst_expr` (unchanged), `value_dependent_expression_p`
 | Queries on a description | only `==` and `display_string_of` |
 
 KNOWN_ISSUES 323-330.
+
+
+## std::meta::remove and std::meta::is_open
+
+Branch `meta-remove` on `cf2879792a2`. Tests:
+`token-injection/remove-members.C`, `remove-visibility.C`,
+`remove-template.C`, `remove-hook.C`, `remove-annotation.C`,
+`remove-neg.C`, `remove-use-neg.C`.
+
+`<meta>`: `consteval void remove(info r)` (`__builtin_meta_remove`,
+`CP_BUILT_IN_META_REMOVE`) and `consteval bool is_open(info r)`
+(`__builtin_meta_is_open`, `CP_BUILT_IN_META_IS_OPEN`), evaluated by
+`cxx_eval_meta_remove` (constexpr.cc); the work is `cp_meta_remove` and
+`cp_meta_is_open` in reflect.cc. Both mark the evaluation state-dependent
+(the caller is not cached). `remove` is allowed where annotate is (a
+consteval block, a decorator or hook metafunction, a macro), never in a
+speculative evaluation; `is_open` anywhere.
+
+### What can be removed
+
+| `r` reflects | Result |
+|---|---|
+| an annotation (from `annotations_of`) | that annotation is removed from its entity (below) |
+| a non-static or static data member, a member function (also a constructor, the destructor, an operator, a conversion function, a virtual function), a typedef or alias, a nested class or enumeration, a member function / class / alias / variable template, of a class that is being defined | removed from the class |
+| an unscoped member enumeration | removed with its enumerators |
+| a member of a complete class (also of a specialization) | error "cannot remove a member of a class that is already complete", note "'C' completed here" at the closing brace (the point of instantiation for a specialization) |
+| a member removed before | error "'C::m' was already removed from 'C'", note "removed here" |
+| a direct base relationship, a namespace, an enumerator, a value, the null reflection, a class that is not a member (also the class being defined itself), a member of an anonymous union | error |
+| a nested class that is being defined | error "cannot remove 'C::N' while it is being defined" |
+| a namespace-scope function (also a friend) | error "removing a namespace-scope function (...) is not supported yet" |
+
+"Being defined" is `TYPE_BEING_DEFINED && !COMPLETE_TYPE_P`: inside the
+class body (consteval blocks; also from a nested class for the enclosing
+class), in `on_class_completing` / `on_derived` metafunctions (they run
+before the closing brace), in consteval blocks of a class template while a
+specialization is instantiated (members declared before the block).
+Hooks that run on a completed specialization (on_class_completing of
+members of class templates, decorators after the template-head) get the
+"already complete" error.
+
+### How a member is removed (`remove_class_member`, reflect.cc)
+
+- Unlinked from `TYPE_FIELDS` (variants made while the class is being
+  defined that share the old head get the new one) and from
+  `CLASSTYPE_DECL_LIST` (specializations).
+- A function: removed from its overload set in `CLASSTYPE_MEMBER_VEC`
+  (unsorted while the class is being defined; conversion functions after
+  the marker; an empty slot is removed). The flags that
+  `grok_special_member_properties` / `grok_op_properties` set for that
+  name are cleared and recomputed from the functions left
+  (`TYPE_HAS_USER_CONSTRUCTOR`, copy / default / list / constexpr
+  constructor, copy assignment, conversion, operator new / delete), so the
+  implicit members are declared again at completion: a removed copy
+  constructor gives back the implicit default and copy constructors, a
+  removed destructor makes the class trivially destructible, removing the
+  last virtual function makes it non-polymorphic. Everything else
+  (layout, vtables, aggregate, triviality) is computed at completion from
+  what is left.
+- Name lookup: `forget_class_binding` (name-lookup.cc) unlinks the
+  bindings of the name in the active scopes of the class from
+  `IDENTIFIER_BINDING` and `class_shadowed`. Class bindings are made
+  lazily by `outer_binding`, so the next lookup sees the class as it is
+  now (e.g. finds again a base member the removed one hid). The cached
+  scope of the class (`previous_class_level`) is dropped unless active.
+- A static data member: its dynamic initialization (`static_aggregates`,
+  `tls_aggregates`) is dropped.
+- Late parsing: `cp_parser_late_parse_class_members` skips removed members
+  (`cp_removed_member_p`): their default arguments, noexcept-specifiers,
+  NSDMIs, contracts and bodies are not parsed.
+- Recorded in `removed_entities`: the declaration (for a template also its
+  DECL_TEMPLATE_RESULT) -> the class and the location of the call of
+  remove.
+
+Changes are visible at once: `members_of` reads `TYPE_FIELDS`, qualified
+lookup searches the class, unqualified lookup recomputes the bindings. A
+later declaration of the same name (a member written after the block,
+`queue_injection`, `add_members` from a hook) is an ordinary new member:
+remove + add replaces a member (changes its type or signature).
+
+### Deferred consistency check
+
+Nothing is checked at the removal. A use of a removed member:
+
+- a splice of a reflection formed before (`splice`, reflect.cc): in an
+  NSDMI, a member function body, at namespace scope, in injected tokens
+  (entity tokens become splices); a type entity token (`CPP_DECLTYPE` in
+  `cp_materialize_injection`) is checked there;
+- an odr-use reached any other way (`mark_used`: variables, functions)
+
+is the error "'C::m' was removed from 'C'" with the note "removed here".
+A spliced removed type gives the error and is still used as the type (no
+follow-on errors). Names in late-parsed bodies and NSDMIs simply find
+nothing; the ordinary lookup errors ("was not declared in this scope",
+"is not a member of", "has no member named") get a note "'C::m' was
+removed from 'C' here" (`cp_note_removed_name`: a member of that name
+removed from the class looked in, or from a class being defined that
+encloses the current scope). Queries on a reflection of a removed member
+(`identifier_of`, `parent_of`, `type_of`, ...) still answer.
+
+### Annotations
+
+`remove(a)` removes exactly one annotation from the entity
+`annotations_of` found it on, written or added by annotate. The chain
+surgery is shared with deannotate (`remove_annotations_if`: the chain
+after the last match is kept, the part before it copied, variants that
+shared the chain updated); deannotate is `remove_annotations_if` with the
+value comparison. Removing an annotation twice: "the annotation was
+already removed" with a note.
+
+Identification: the reflection holds the attribute TREE_LIST, but a
+reflection passed as a call argument is unshared
+(`unshare_expr_without_location`, generic walk_tree without the C++ hook:
+it copies the TREE_LISTs and stops at a TARGET_EXPR), and one inlined from
+a constexpr variable into a function body is copied completely
+(`copy_fn`). So `eval_annotations_of` records, for each annotation it
+reflects (keyed by the attribute's TREE_VALUE), the entities whose chain
+held it (`annotation_owners`), and `remove_annotation` matches first by
+identity (the same TREE_VALUE or the same value expression), then by value
+(same type and value, as deannotate): among equal annotations of one
+entity the first in `annotations_of` order goes; equal annotations on
+several entities are an error ("cannot tell which entity this annotation
+belongs to; use 'std::meta::deannotate'"). Annotations of base
+relationships are not recorded (not supported).
+
+**deannotate can be dropped from `<meta>`**: `for (info a :
+annotations_of(e)) if (/* value matches */) remove(a);` does the same.
+The C++ function `cp_deannotate_entity` stays (the decorator pipeline in
+parser.cc re-applies removals to the final entity with it).
+
+### is_open
+
+True for a class that is being defined and not complete (the class
+itself, an enclosing class from a nested class, at `on_class_completing`
+time, a specialization while it is instantiated); false for complete
+classes, other types and other entities. For a function or function
+template: true while it is not defined (only declared, or its in-class
+body not parsed yet; not deleted or defaulted), false once defined, for
+builtins, implicitly declared members and removed members.
+
+### Decisions (the brief was silent)
+
+- `remove` of a member of an enclosing class from a nested class body is
+  allowed (the outer class is still being defined).
+- Removing an unscoped member enumeration removes its enumerators from
+  the class scope too; an enumerator alone cannot be removed.
+- A nested class cannot be removed while it is being defined; the class
+  being defined itself is "not a member of a class".
+- Queries on reflections of removed members keep working; only uses
+  (splice, entity token, odr-use) are errors.
+- Namespace-scope functions: "not supported yet". The namespace binding
+  table (`named_decl_hash`) cannot delete an entry, so a function that is
+  the only binding of its name would need a placeholder; copies of the
+  overload made by using-declarations and hidden friends would go stale;
+  a later declaration with the same signature would be merged into the
+  removed one by duplicate_decls.
+- Annotations whose reflections were copied: matched by value, the first
+  equal one in `annotations_of` order goes (above).
+- A removed `static inline` member with a dynamic initializer is not
+  initialized.
+
+KNOWN_ISSUES 323-333.

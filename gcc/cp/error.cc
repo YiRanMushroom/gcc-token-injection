@@ -5458,6 +5458,8 @@ qualified_name_lookup_error (tree scope, tree name,
 	    }
 	  else
 	    error_at (location, "%qD is not a member of %qT", name, scope);
+	  /* A member removed by std::meta::remove.  */
+	  cp_note_removed_name (scope, name);
 	}
     }
   else if (scope != global_namespace)

@@ -2097,3 +2097,50 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 342. **add_base from an on_derived or on_class_completing metafunction
      of a class template specialization** fails ("class is already
      complete"): those run after the specialization is completed.
+
+## std::meta::remove and std::meta::is_open (2026-12-02)
+
+343. **Namespace-scope functions cannot be removed** ("not supported yet"),
+     so the "change the signature" idiom (remove + define_outside) works
+     only for members. Friends declared in a class are namespace-scope
+     functions too.
+344. **Using-declarations and inheriting constructors**: a member function
+     that hid a function brought in by `using Base::f;` took its place in
+     the overload set (`add_method` drops the using one); removing the
+     member does not bring the using one back. `using` members themselves
+     are not reflectable, so they cannot be removed.
+345. **Equal annotations** whose reflections were copied (scalars;
+     reflections kept in constexpr variables and used in a function body)
+     are matched by value: the first equal one in `annotations_of` order
+     of the entity goes, not necessarily the one reflected; equal
+     annotations on two entities are an error (use deannotate).
+     Annotations of base class relationships cannot be removed.
+346. **Removed annotations and decorators**: the decorator pipeline notes
+     annotations removed from a prototype by value
+     (`cp_note_removed_annotations`); removing one of two equal
+     annotations is not noticed there, removing a unique one is (the final
+     entity loses every equal annotation).
+347. **Decorated members**: removing a member whose decorators queued
+     on_finalize / on_definition work does not cancel it; that work runs
+     with a reflection of the removed member.
+348. **A removed nested class keeps its members' queued bodies**: the
+     bodies of its member functions are still parsed at the end of the
+     outermost class (harmless, they are not emitted unless used).
+349. **Out-of-class definitions of a removed member function** get the
+     ordinary "no declaration matches" error without a note about the
+     removal; so do qualified names in contexts that do not go through
+     `qualified_name_lookup_error`.
+350. **Uses through other routes** are diagnosed only where they pass
+     `splice`, an entity token or `mark_used`; a removed FIELD_DECL reached
+     by other means (none is known) would not be.
+351. **The note "'C' completed here"** comes from a map of completion
+     locations filled for every class completed with `-ftoken-injection`
+     (`cp_note_class_completion`: closing brace, point of instantiation);
+     classes completed in other ways (modules) give "declared here".
+352. **is_open on functions** is a plain "not defined yet" test; it does not
+     say whether the function could still be removed (it cannot at
+     namespace scope).
+353. **Upstream `compare_reflections` compares annotations by the identity
+     of the attribute's TREE_VALUE**, which `unshare_expr` copies when a
+     reflection is a call argument: such a reflection may compare unequal
+     to itself. Not changed (remove does its own matching).

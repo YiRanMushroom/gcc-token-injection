@@ -5983,6 +5983,24 @@ cxx_init_decl_processing (void)
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      /* consteval void __builtin_meta_remove (info r);
+	 consteval bool __builtin_meta_is_open (info r);  */
+      fn = add_builtin_function ("__builtin_meta_remove",
+				 build_function_type_list (void_type_node,
+							   meta_info_type_node,
+							   NULL_TREE),
+				 CP_BUILT_IN_META_REMOVE,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      fn = add_builtin_function ("__builtin_meta_is_open",
+				 build_function_type_list (boolean_type_node,
+							   meta_info_type_node,
+							   NULL_TREE),
+				 CP_BUILT_IN_META_IS_OPEN,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
       fn = add_builtin_function ("__builtin_at_runtime",
 				 build_function_type_list (void_type_node,
 							   meta_info_type_node,

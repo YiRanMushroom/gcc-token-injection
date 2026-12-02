@@ -5789,6 +5789,9 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 	      vec_safe_push (buf, nt);
 	      continue;
 	    }
+	  /* A nested class or alias removed by std::meta::remove (the
+	     other entity tokens become splices, which check it).  */
+	  cp_check_removed_use (h, tok.location, tf_warning_or_error);
 	  /* struct \(T), enum \(T), typename \(T): the type is known.  */
 	  if (prev == CPP_KEYWORD)
 	    {
@@ -42980,7 +42983,11 @@ cp_parser_class_specifier (cp_parser* parser)
   if (cp_parser_allow_gnu_extensions_p (parser))
     attributes = cp_parser_gnu_attributes_opt (parser);
   if (type != error_mark_node)
-    type = finish_struct (type, attributes);
+    {
+      type = finish_struct (type, attributes);
+      cp_note_class_completion (type, closing_brace
+				? closing_brace->location : input_location);
+    }
   /* X2: on_definition metafunctions waiting for this class.  */
   if (type != error_mark_node && decorated_on_definition)
     cp_decorated_defined (parser, type);
@@ -43219,6 +43226,9 @@ cp_parser_late_parse_class_members (cp_parser *parser)
   FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_default_args, ix, e)
     {
       decl = e->decl;
+      /* A member removed by std::meta::remove is not parsed.  */
+      if (cp_removed_member_p (decl))
+	continue;
       /* If there are default arguments that have not yet been processed,
 	 take care of them now.  */
       switch_to_class (e->class_type);
@@ -43237,6 +43247,8 @@ cp_parser_late_parse_class_members (cp_parser *parser)
   FOR_EACH_VEC_SAFE_ELT (unparsed_noexcepts, ix, e)
     {
       decl = e->decl;
+      if (cp_removed_member_p (decl))
+	continue;
       tree ctx = e->class_type;
       switch_to_class (ctx);
 
@@ -43297,6 +43309,8 @@ cp_parser_late_parse_class_members (cp_parser *parser)
   /* Now parse any NSDMIs.  */
   FOR_EACH_VEC_SAFE_ELT (unparsed_nsdmis, ix, decl)
     {
+      if (cp_removed_member_p (decl))
+	continue;
       tree ctx = type_context_for_name_lookup (decl);
       switch_to_class (ctx);
       inject_this_parameter (class_type, TYPE_UNQUALIFIED);
@@ -43307,6 +43321,8 @@ cp_parser_late_parse_class_members (cp_parser *parser)
   /* Now contract specifiers.  */
   FOR_EACH_VEC_SAFE_ELT (unparsed_contracts, ix, decl)
     {
+      if (cp_removed_member_p (decl))
+	continue;
       tree ctx = DECL_CONTEXT (decl);
       switch_to_class (ctx);
 
@@ -43352,12 +43368,14 @@ cp_parser_late_parse_class_members (cp_parser *parser)
 	if (DECL_OMP_DECLARE_REDUCTION_P (decl))
 	  cp_parser_late_parsing_for_member (parser, decl);
       FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_definitions, ix, decl)
-	if (!DECL_OMP_DECLARE_REDUCTION_P (decl))
+	if (!DECL_OMP_DECLARE_REDUCTION_P (decl)
+	    && !cp_removed_member_p (decl))
 	  cp_parser_late_parsing_for_member (parser, decl);
     }
   else
     FOR_EACH_VEC_SAFE_ELT (unparsed_funs_with_definitions, ix, decl)
-      cp_parser_late_parsing_for_member (parser, decl);
+      if (!cp_removed_member_p (decl))
+	cp_parser_late_parsing_for_member (parser, decl);
   vec_safe_truncate (unparsed_funs_with_definitions, 0);
 }
 

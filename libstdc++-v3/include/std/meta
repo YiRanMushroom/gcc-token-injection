@@ -1290,6 +1290,17 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     consteval info
     add_base(info __cls, info __base, token_sequence __init = token_sequence())
     { return __builtin_add_base(__cls, __base, __init._M_info()); }
+    // Remove the annotation or the member of a class that is being defined
+    // that __r reflects.
+    consteval void
+    remove(info __r)
+    { __builtin_meta_remove(__r); }
+
+    // Whether __r reflects a class that is being defined and not complete
+    // yet, or a function that is not defined yet.
+    consteval bool
+    is_open(info __r)
+    { return __builtin_meta_is_open(__r); }
 
     // Run the statements __stmts during the dynamic initialization of the
     // translation unit (in no guaranteed order).  Without

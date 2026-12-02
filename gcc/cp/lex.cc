@@ -829,6 +829,8 @@ unqualified_name_lookup_error (tree name, location_t loc)
 	    }
 	  else
 	    error_at (loc, "%qD was not declared in this scope", name);
+	  /* A member removed by std::meta::remove.  */
+	  cp_note_removed_name (NULL_TREE, name);
 	}
       /* Prevent repeated error messages by creating a VAR_DECL with
 	 this NAME in the innermost block scope.  */
