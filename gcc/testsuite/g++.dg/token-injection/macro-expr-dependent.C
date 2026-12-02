@@ -141,17 +141,16 @@ struct H { int v; [[=std::meta::macro_expr(^^get_impl)]] friend decltype(auto) g
 template <class T> constexpr int a5(T t) { t.get!(); return t.get!() + 1; }
 static_assert(a5(H{4}) == 5);
 
-// Not working: a function parameter pack named in the tokens is not visible
-// when they are parsed at instantiation.
+// A function parameter pack in the arguments: they are the substituted
+// elements, not tokens parsed again (macro-expr-pack-args.C).
 template <class... Ts> constexpr int cnt_helper(Ts...) { return sizeof...(Ts); }
 consteval auto cnt_impl(seq, seq args) -> seq { return ^^{ ::cnt_helper(\(args)) }; }
 template <class... Ts> [[=std::meta::macro_expr(^^cnt_impl)]] decltype(auto) cnt(Ts...) = default;
 static_assert(cnt!(1, 2, 3) == 3);
 template <class... Ts> constexpr int a4(Ts... ts) { return cnt!(ts...); }
 constexpr int packed = a4(1, 2, 3);
+static_assert(packed == 3);
 
 // { dg-error "macro 'no_such' has not been declared" "" { target *-*-* } 85 }
 // { dg-message "in token sequence injected here" "" { target *-*-* } 92 }
 // { dg-error "macro 'debug' has not been declared" "" { target *-*-* } 92 }
-// { dg-message "in expansion of macro 'cnt'" "" { target *-*-* } 150 }
-// { dg-error "'ts' was not declared in this scope; did you mean 'tm'." "" { target *-*-* } 150 }
