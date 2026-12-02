@@ -15,8 +15,9 @@ follow-up and the rounds 2026-12-01 b and 2026-12-02 of the mainline, then
 the branches merged into the integration tree in merge order (M6, X5,
 M10, X4), the integration notes, the mainline round 2026-12-02 b, and
 X2 (class(metafn), flag
-`-fmetaclass`) and last X2 round 1, decorators, which replace the
-class(metafn) syntax. The X1 section was written
+`-fmetaclass`) and X2 round 1, decorators, which replace the
+class(metafn) syntax, the later mainline rounds, and last the lexical
+macro lookup mode (`-fmacro-lookup=lexical`). The X1 section was written
 on a tree without injection; see "After the integration merge" at its end.
 
 ## X1: token reflections (project extension)
@@ -4022,3 +4023,65 @@ macro is evaluated, which is the template at the definition and the
 specialization for everything that waits for the instantiation (the
 dependent call and the rest of its block).  Test
 expansion-context-deferral.C.
+
+## Lexical macro lookup mode (`-fmacro-lookup=lexical`)
+
+User decision 2026-12-02 (`recon/milestones-r1.md`, "纯词法宏的编译选项";
+paper section "An alternative: purely lexical macros").  Option
+`-fmacro-lookup=[full|lexical]` (`flag_macro_lookup`, `c.opt`; 0 = full,
+the default, 1 = lexical).  Default mode unchanged.  Tests:
+`lexical-two-phase.C`, `lexical-template.C`, `lexical-friend.C`,
+`lexical-expr-macro-neg.C`.
+
+### What the option changes
+
+- **Lookup** (`cp_parser_macro_call`): the step that collects the friend
+  macros of the class of the object and of its bases
+  (`cp_macro_object_macros`) is skipped.  `expr.name!(...)` and
+  `expr.name!` find what `cp_parser_macro_lookup_name` finds for `name`
+  (ordinary lookup, inner scopes hide outer ones, using-declarations
+  count); `expr.ns::name!()` the macro of that namespace.  No
+  argument-dependent lookup: a name that finds no raw-token macro is
+  "macro %qE has not been declared" (also for the plain form, where full
+  mode would try an expression macro found by ADL).
+- **Expression macros and operator macros**: a `macro_expr` annotation is
+  an error, "expression macros are not available with
+  `-fmacro-lookup=lexical`" (`handle_annotation_attribute`, `tree.cc`; for
+  a function template, whose annotation is not handled at the
+  declaration, in `cp_finish_decl` where `= default` is accepted).  The
+  selection of an expression macro is never entered
+  (`expr_macro_p` stays false).
+- **No deferral**: with the friend step gone nothing sets `defer_p`, so
+  the receiver form never makes a `MACRO_EXPR_CALL` placeholder;
+  `cp_parser_statement_or_defer` does not probe (no rest-of-block region);
+  `cp_note_dependent_operator` records nothing (no operator marks, no
+  statement re-parse at instantiation).  Every call is evaluated and
+  spliced where it is written, also in a template with a type-dependent
+  receiver, and the expansion is parsed as template code by the ordinary
+  parser: dependent names wait for the instantiation, the rest is bound
+  and checked at the definition, `typename`/`template` are needed where
+  C++ needs them ("need 'typename' before ..." at the definition).
+- **`obj.name!` fallback off**: the fallback of the bracketless form to a
+  static data member `name` of the object's class that holds a token
+  sequence depends on the type of the object, so it is not done; without a
+  macro `name` the call is an error.
+- **`macro_expansion_context()`**: no change in the compiler; since
+  nothing waits, it is always the function where the call is written, the
+  template in a template (`lexical-template.C`: `has_template_arguments`
+  is false after a dependent call, and the display string has no "with").
+
+### Decisions
+
+- `t.decl!(k); return k;` with `decl` -> `int \(a) = \(r).v;` in a
+  template **works** under lexical: the expansion is parsed at the
+  definition as `int k = t.v;`, which declares `k` for the rest of the
+  block.  The task description expected an error ("k not declared"); that
+  is not what expanding at the definition gives, so the test checks that
+  it works (`lexical-template.C`, `g`).  What lexical mode costs at the
+  definition is shown instead by an expansion that needs `typename`
+  (`lexical-two-phase.C`, `g2`) and by undeclared names in the expansion
+  and after the call (diagnosed although the template is never
+  instantiated).
+- A macro declared after the template is not found (ordinary lookup at
+  the definition): "macro %qE has not been declared" at the definition.
+- The option does not imply `-fproc-macro`; without it nothing changes.
