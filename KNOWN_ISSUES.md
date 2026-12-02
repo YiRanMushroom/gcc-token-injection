@@ -1403,3 +1403,66 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     available in them; a void-only decorator on a redeclaration that adds
     nothing to its scope is not found; void decorators on a class nested in
     another class run before the member function bodies are parsed.
+
+## Design round on mainline (2026-12-02 e)
+
+Items 18, 105-107 and 146 are changed by this round: macros are not
+members any more (the receiver form looks at friends), and the
+interpolators of a nested literal have levels.  Item 111 (packs) no longer
+applies to the part of a block that waits for the instantiation; it still
+applies to tokens that a consteval block injects at instantiation and to
+the arguments of an expression macro call that waits (223).
+
+221. **The part of a block that waits is parsed as template code; a macro
+    call whose receiver or arguments name a pack, or are an error with the
+    known arguments, stays an expression.**  Such a call cannot be expanded
+    while the region is parsed (which element, or the error may be in a
+    discarded branch), so it is a placeholder that is expanded when the
+    region is substituted, as one expression: a raw-token macro whose
+    expansion is a statement or a declaration is an error there.
+222. **Diagnostics in a region lose the macro notes.**  The expansion of a
+    macro in a region is parsed as template code; an error that is found
+    when the region is substituted has the location of the tokens but no
+    "in expansion of macro" note (receiver-in-template.C).
+223. **Arguments of an expression macro call that name a pack**
+    (`cnt!(ts...)`) are still parsed by name at the substitution, where
+    the pack is not visible (macro-expr-dependent.C).  Only a one-token
+    receiver that names a pack is kept as the element.
+224. **typename is optional in a region, template is not.**  A qualified
+    name with a dependent scope is looked up with the known arguments to
+    see whether it is a type.  A member template (`T::tmpl<int>`,
+    `t.f<int>()`) still needs `template`; before this round the region
+    was parsed with the arguments bound and neither was needed.
+225. **Declarations that are in scope of a region without a template
+    pattern** (variables that a consteval block injected earlier into the
+    same instantiation) are seen as themselves, with their real types:
+    code that uses them is checked when the region is parsed.
+226. **Lambdas, local classes and labels in a region** are created as
+    template code inside a function that is not a template pattern; only
+    simple lambdas were tried.
+227. **Known-argument probes instantiate.**  To see which macro a call or
+    an operator in a region selects, the receiver, the arguments or the
+    operator expression are substituted once more with the arguments in an
+    unevaluated context; what that instantiates (class templates, lambdas
+    in the operands) stays.
+228. **operator() and operator-> cannot be expression macros**: macros are
+    not members and these operators cannot be non-members.  With the
+    annotation, operator= and operator[] may be non-member friends.
+229. **A friend expression macro declared without `= default`** gets the
+    P2996 error "annotation applied to non-defining friend declaration"
+    and not the macro error.
+230. **`d.Base::g!()` where g is an ordinary member function** says that
+    g is a member function and macros are declared at namespace scope;
+    `p.f!()` in the same situation says that macro f has not been
+    declared.
+231. **A raw-token macro reached by a using-directive wins over an
+    expression macro found by argument-dependent lookup** in the receiver
+    form (scratch/combo/r_lookup.C, last case): not in the list of
+    decisions, unchanged.
+232. **Without -fproc-macro a macro_expr declaration cannot be written**:
+    `= default` is then an error ("cannot be defaulted").
+233. **Interpolation levels are counted from the literal the tokens are
+    written in.**  A `\^(e)` that reaches the literal it belongs to
+    through a sequence built by other means (concatenation, tokenize) is
+    counted where it is finally parsed; the diagnostic for a level that
+    does not exist names the macro expansion when there is one.

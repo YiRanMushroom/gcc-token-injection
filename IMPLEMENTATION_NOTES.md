@@ -3882,3 +3882,143 @@ No code conflicts. Checked by `decorators/integration-round-d.C`:
   re-emits the declaration as written, and the re-parse gives the same
   types as the prototype (declared type without parentheses, a reference
   with them).
+
+## Design round on mainline (2026-12-02 e)
+
+User decisions: `recon/milestones-r1.md`, sections from "组合测试发现的设计问题" on.
+
+### 1. The part of a block that waits is template code
+
+Before: when a statement of a function template has a macro call that
+depends on a template parameter, the statement and the rest of its block
+are saved as tokens and, at the instantiation, parsed as ordinary code
+with the names of the template parameters bound to the arguments ("bind").
+Consequences: both branches of `if constexpr` were checked, a
+requires-expression that does not hold was a hard error, packs were not
+there.
+
+Now (`cp_late_parse_cache` mode 1 under `cp_in_deferred_block`, and the
+functions `cp_region_*` in `pt.cc`):
+
+- `cp_region_begin`: `push_inline_template_parms_recursive` puts the
+  template parameters back in scope (`processing_template_decl` > 0); two
+  block scopes are opened (a declaration in a block directly inside a
+  template parameter scope would be taken for a parameter); every
+  parameter and variable of the instantiation that is visible is bound, by
+  name, to the declaration of the template it was instantiated from (found
+  by reading `local_specializations` backwards), so `t` has type `T` again;
+  function parameter packs of the template are bound from
+  `DECL_ARGUMENTS` of the pattern.  A visible declaration that has no
+  pattern is its own local specialization.
+- the statements are parsed into a statement list of their own, as code of
+  the template; `cp_region_args` holds the arguments meanwhile.
+- `cp_region_end` leaves the scopes; `cp_region_tsubst` substitutes the
+  statements at once into the block that is being instantiated.
+
+`current_function_decl` stays the specialization (`at_function_scope_p`
+compares it with `cfun`).  Two predicates make the template's declarations
+behave: `cp_region_decl_p` (a declaration of the pattern bound by
+`cp_region_begin`: not a variable of an enclosing function for
+`outer_var_p`) and `cp_region_local_p` (a variable declared in the region:
+dependent for `decl_dependent_p`, so `auto u = ...; u.v` does not ask for
+the deduced type).
+
+Macro calls in the region are not deferred again
+(`cp_parser_statement_or_defer` does not probe when `cp_region_args` is
+set).  Where the parser needs to know something that depends on a template
+parameter, it substitutes the known arguments:
+
+- `cp_region_known_expr (expr)`: `tsubst_expr` in an unevaluated context
+  with `processing_template_decl` 0; variables declared in the region get a
+  stand-in declaration with the substituted type (`auto` deduced from the
+  substituted initializer) in a copy of the local specializations.
+  `error_mark_node` if the expression names a pack or the substitution
+  fails (tf_none).
+- receiver form (`cp_parser_macro_call`): the friend macros are looked up
+  in the class of the known object; the expansion is spliced where the
+  call stands and parsed as template code, with the receiver tokens as
+  written.
+- expression macros (`cp_macro_expr_select`): the declaration is selected
+  with the known object and arguments.
+- operator form (`cp_region_probe_operator`, called at the six operator
+  sites when the operator expression is type-dependent): the expression is
+  substituted; `cp_operator_macro_instantiate` records the selected macro
+  instead of expanding; if there is one, the expansion is spliced as in
+  code outside of a template.  The statement re-parse after a mark
+  (`cp_operator_mark_end`) goes through the same region parse.
+- typename (`cp_parser_lookup_name`): a qualified name with a dependent
+  scope is looked up in the known scope; if it is a type, the name is
+  treated as if `typename` had been written.
+
+When the known expression is `error_mark_node` (pack, or an error that only
+counts if the code is instantiated), the call stays a `MACRO_EXPR_CALL`
+placeholder that is expanded during the substitution, as an expression.  A
+one-token receiver that names a pack is then kept as the parsed element
+(`cp_macro_note_one_token`), so `(ts.getv!() + ...)` works.
+
+DECISION (implementation): "expanded during that parse using the known
+arguments" is implemented by substituting what the parser asks about, not
+by parsing the region with the arguments bound: only so are discarded
+branches not instantiated.  Calls on packs wait for the substitution
+because the element is not known before.
+
+### 2. Interpolation levels
+
+`cp_parser_token_sequence` keeps a stack of the nested literals it is
+copying.  After the backslash of an interpolator, each `^` counts one level
+and each `^^` (one token) two (`cp_parser_token_interpolator_level`).  An
+interpolator is evaluated when its level equals the nesting depth at that
+point; with a lower level it belongs to an inner literal and is copied as
+tokens; a higher level is an error ("belongs to the literal N levels
+outward, but only M literals enclose the one it is in", with a note naming
+the macro expansion the tokens came from).  `$name`/`${}` are level 0 of the
+outermost literal only.  When an error occurs inside an interpolator with a
+level, a note says that the tokens may have been put into a further
+literal.
+
+### 3. Macros at namespace scope, friends
+
+- A static consteval member with the macro signature and an annotated
+  member function are errors (`cp_parser_macro_call`: "is a member
+  function: macros are declared at namespace scope"; the annotation
+  handler in `tree.cc`: "is declared as a member").  A static member
+  function can still be the implementation that `macro_expr(^^C::impl)`
+  names.
+- `cp_macro_friend_macros` collects, from `DECL_FRIENDLIST` of the class
+  of the object and of its bases, the friends named like the call:
+  annotated functions (expression macros) and consteval functions with
+  the macro signature (raw-token macros).  `cp_macro_object_macros` is
+  the first step of the receiver form.  With friend expression macros the
+  object is the first argument and nothing else is looked up (no ADL).
+- `obj.Class::name!()` means the friends of `Class`, which must be a base
+  of the class of the object.  `Class::name!()` without a receiver finds
+  nothing (a class has no macros of its own).
+- A friend declaration does not make the name visible to the plain form;
+  the macro is defined at namespace scope before the class (or the
+  expression macro is a hidden friend and found through the receiver).
+
+### 4. `= default`
+
+`grokfield` (friends) and `cp_finish_decl` (namespace scope) accept
+`= default` on a declaration with the `macro_expr` annotation: no body is
+made, the declaration is marked with an internal attribute
+(`macro_expr_set_defaulted`, appended at the end of the attributes).  A
+missing `= default` is an error ("must be declared `= default`"), a body
+too.  `grok_op_properties` allows non-member `operator=` and `operator[]`
+with the annotation; `build_new_op` and `build_op_subscript` then also
+look for non-member candidates when an expression macro can be selected.
+
+### 5. Plain form
+
+`cp_parser_macro_lookup_name`: ordinary lookup; if the result is not a
+function (or only member functions), the namespaces enclosing the scope
+are searched outward for functions of that name.  A function that is not
+a macro still hides (error as before).
+
+### 6. `macro_expansion_context()`
+
+No change in the compiler: the context is `current_function_decl` when the
+macro is evaluated, which is the template at the definition and the
+specialization for everything that waits for the instantiation (the
+dependent call and the rest of its block).  Test
+expansion-context-deferral.C.
