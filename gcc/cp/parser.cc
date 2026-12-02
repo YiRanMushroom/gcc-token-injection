@@ -935,6 +935,8 @@ static bool open_var_in_class;
    initializer that waits to be parsed: decl -> TREE_LIST (location of the
    call, TOKEN_SEQ).  */
 static GTY(()) hash_map<tree, tree> *set_body_pending;
+/* Where set_body gave each function its body (cp_set_body_site).  */
+static GTY(()) hash_map<tree, tree> *set_body_sites;
 static GTY(()) hash_map<tree, tree> *set_init_pending;
 
 /* set_initializer on function parameters (default arguments).  The
@@ -6216,6 +6218,8 @@ cp_class_injection_error (location_t loc, tree cls)
    just been evaluated queued, as if they followed the block.  MEMBER_P is
    true if the block is a member-declaration.  */
 
+static void cp_inject_into_named_class (tree, tree, location_t);
+
 static void
 cp_parser_drain_injections (cp_parser *parser, tree queue, bool member_p)
 {
@@ -6229,7 +6233,7 @@ cp_parser_drain_injections (cp_parser *parser, tree queue, bool member_p)
 	continue;
       if (ns && TYPE_P (ns))
 	{
-	  cp_class_injection_error (EXPR_LOCATION (e), ns);
+	  cp_inject_into_named_class (ns, seq, EXPR_LOCATION (e));
 	  continue;
 	}
       cp_token_cache *cache;
@@ -6684,7 +6688,7 @@ cp_inject_at_instantiation (tree queue, bool member_p, tree args)
 	continue;
       if (ns && TYPE_P (ns))
 	{
-	  cp_class_injection_error (EXPR_LOCATION (e), ns);
+	  cp_inject_into_named_class (ns, seq, EXPR_LOCATION (e));
 	  continue;
 	}
       cp_token_cache *cache;
@@ -43885,17 +43889,11 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 	  case 9:
 	    if (!class_p)
 	      goto bad;
-	    {
-	      auto_diagnostic_group d;
-	      error_at (op.where != UNKNOWN_LOCATION ? op.where : loc,
-			"class %qT is already complete: %<%s%> after its "
-			"work queue", cls,
-			op.kind == 2 ? "add_members" : "queue_injection");
-	      inform (loc, "members can be added by the decorators of the "
-		      "class and by %<on_class_completing%> and "
-		      "%<on_derived%> metafunctions, which run before the "
-		      "class is completed");
-	    }
+	    /* Members added to the complete class (what may be added:
+	       cp_complete_class_addition_ok).  */
+	    cp_inject_into_named_class (cls, op.tokens,
+					op.where != UNKNOWN_LOCATION
+					? op.where : loc);
 	    break;
 	  default:
 	  bad:
@@ -43989,6 +43987,11 @@ cp_decorator_apply_open (cp_parser *parser, int where, tree entity,
 	if (!cls)
 	  error_at (op.where != UNKNOWN_LOCATION ? op.where : loc,
 		    "%<add_members%> applies to the definition of a class");
+	else if (!open_p && COMPLETE_TYPE_P (cls))
+	  /* Members added to the complete class.  */
+	  cp_inject_into_named_class (cls, op.tokens,
+				      op.where != UNKNOWN_LOCATION
+				      ? op.where : loc);
 	else if (!open_p)
 	  error_at (op.where != UNKNOWN_LOCATION ? op.where : loc,
 		    "class %qT is already complete: %<add_members%> after "
@@ -45260,6 +45263,10 @@ cp_set_body (location_t loc, tree h, tree seq)
       return false;
     }
   seq = cp_keep_ctor_initializer (loc, fn, how, seq);
+  /* For the note on a later redefinition.  */
+  if (!set_body_sites)
+    set_body_sites = hash_map<tree, tree>::create_ggc (16);
+  set_body_sites->put (fn, size_int (loc));
   tree e = build_tree_list (size_int (loc), seq);
   if (how == 1 || how == 4)
     {
@@ -45289,6 +45296,17 @@ cp_set_body (location_t loc, tree h, tree seq)
       vec_safe_push (unparsed_funs_with_definitions, fn);
     }
   return true;
+}
+
+/* Where set_body gave FN its body, or UNKNOWN_LOCATION.  */
+
+location_t
+cp_set_body_site (tree fn)
+{
+  if (!set_body_sites || !fn || TREE_CODE (fn) != FUNCTION_DECL)
+    return UNKNOWN_LOCATION;
+  tree *l = set_body_sites->get (fn);
+  return l ? (location_t) tree_to_uhwi (*l) : UNKNOWN_LOCATION;
 }
 
 /* A specialization D of the template TMPL with the arguments ARGS is
@@ -46417,6 +46435,240 @@ cp_decorator_expand (cp_parser *parser, tree item, tree target,
 						   parser->lexer->next_token));
     }
   cp_parser_pop_lexer (parser);
+}
+
+/* Members added to a complete class (user decisions of 2026-12-02; see
+   "Additions to a complete class" in IMPLEMENTATION_NOTES.md).  A class is
+   complete at its closing brace, as in standard C++; afterwards
+   queue_injection (^^C, seq) from a consteval block, and add_members or
+   queue_injection (cls, ...) from a metafunction run on the complete class
+   (on_finalize, on_definition), may still add what does not change it:
+   non-virtual member functions and member function templates, static
+   member functions, static data members, nested types, aliases,
+   enumerators and friends.  They are added the way GCC adds lazily
+   declared members (add_method, the sorted member vector).  */
+
+/* The complete class members are being added to
+   (cp_inject_into_named_class), for cp_complete_class_addition_ok.  */
+static GTY(()) tree complete_addition_target;
+
+/* Whether members may be added to the complete class TYPE: with
+   -ftoken-injection a named class that is not a closure, an anonymous
+   aggregate or a template, and is not local; a class template
+   specialization if it is not dependent.  */
+
+static bool
+cp_complete_class_addable_p (tree type)
+{
+  if (!flag_token_injection
+      || !CLASS_TYPE_P (type)
+      || !COMPLETE_TYPE_P (type)
+      || TYPE_BEING_DEFINED (type)
+      || TYPE_UNNAMED_P (type)
+      || LAMBDA_TYPE_P (type)
+      || ANON_AGGR_TYPE_P (type)
+      || dependent_type_p (type))
+    return false;
+  tree decl = TYPE_MAIN_DECL (type);
+  if (decl_function_context (decl))
+    return false;
+  if (CLASSTYPE_USE_TEMPLATE (type))
+    return true;
+  if (CLASSTYPE_TEMPLATE_INFO (type))
+    return false;
+  for (tree ctx = CP_DECL_CONTEXT (decl); TYPE_P (ctx);
+       ctx = CP_TYPE_CONTEXT (ctx))
+    if (!CLASS_TYPE_P (ctx) || dependent_type_p (ctx))
+      return false;
+  return true;
+}
+
+/* The note after an error about something that cannot be added to the
+   complete class TYPE.  */
+
+void
+cp_note_class_completion_site (tree type)
+{
+  if (CLASSTYPE_IMPLICIT_INSTANTIATION (type))
+    inform (DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (type)),
+	    "%qT is complete since it was instantiated", type);
+  else
+    inform (DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (type)),
+	    "%qT is complete since its definition", type);
+}
+
+/* DECL is about to be declared a member of the current class: false (after
+   an error) if that class is a complete class members are being added to
+   and DECL would change its layout, its special member functions or its
+   virtual functions.  */
+
+bool
+cp_complete_class_addition_ok (tree decl)
+{
+  if (!complete_addition_target
+      || current_class_type != complete_addition_target)
+    return true;
+  tree cls = complete_addition_target;
+  tree fn = STRIP_TEMPLATE (decl);
+  const char *what = NULL;
+  if (TREE_CODE (decl) == FIELD_DECL)
+    what = G_("cannot add a non-static data member to the complete class "
+	      "%qT");
+  else if (TREE_CODE (decl) == USING_DECL)
+    what = G_("cannot add a using-declaration to the complete class %qT");
+  else if (TREE_CODE (fn) == FUNCTION_DECL)
+    {
+      if (DECL_CONSTRUCTOR_P (fn))
+	what = G_("cannot add a constructor to the complete class %qT");
+      else if (DECL_DESTRUCTOR_P (fn))
+	what = G_("cannot add a destructor to the complete class %qT");
+      else if (DECL_OVERLOADED_OPERATOR_IS (fn, NOP_EXPR) && copy_fn_p (fn))
+	what = G_("cannot add a copy assignment operator to the complete "
+		  "class %qT");
+      else if (DECL_OVERLOADED_OPERATOR_IS (fn, NOP_EXPR) && move_fn_p (fn))
+	what = G_("cannot add a move assignment operator to the complete "
+		  "class %qT");
+      else if (DECL_VIRTUAL_P (fn))
+	what = G_("cannot add a virtual function to the complete class %qT");
+      else if (DECL_IOBJ_MEMBER_FUNCTION_P (fn)
+	       && TREE_CODE (decl) == FUNCTION_DECL
+	       && look_for_overrides (cls, fn))
+	what = G_("cannot add a function that overrides a virtual function "
+		  "to the complete class %qT");
+      else if (DECL_CONV_FN_P (fn)
+	       && !get_class_binding_direct (cls, conv_op_identifier))
+	what = G_("cannot add the first conversion function to the complete "
+		  "class %qT");
+    }
+  if (!what)
+    return true;
+  auto_diagnostic_group d;
+  error_at (DECL_SOURCE_LOCATION (decl), what, cls);
+  cp_note_class_completion_site (cls);
+  return false;
+}
+
+/* The members declared in the complete class CLS since its member chain
+   was SAVED_FIELDS ... SAVED_LAST (finish_member_declaration puts them in
+   front of it, type declarations after it): put them at the end of the
+   chain and enter those that are not functions (add_method has done that)
+   in its sorted member vector.  */
+
+static void
+cp_finish_complete_class_addition (tree cls, tree saved_fields,
+				   tree saved_last)
+{
+  tree added = NULL_TREE;
+  for (tree d = TYPE_FIELDS (cls), next; d && d != saved_fields; d = next)
+    {
+      next = DECL_CHAIN (d);
+      DECL_CHAIN (d) = added;
+      added = d;
+    }
+  if (saved_last && DECL_CHAIN (saved_last))
+    {
+      added = chainon (added, DECL_CHAIN (saved_last));
+      DECL_CHAIN (saved_last) = NULL_TREE;
+    }
+  if (!added)
+    return;
+  TYPE_FIELDS (cls) = saved_fields;
+  for (tree d = added; d; d = DECL_CHAIN (d))
+    if (!DECL_DECLARES_FUNCTION_P (d)
+	&& DECL_NAME (d)
+	&& !(TREE_CODE (d) == TYPE_DECL && DECL_SELF_REFERENCE_P (d))
+	&& !get_class_binding_direct (cls, DECL_NAME (d)))
+      if (tree *slot = find_member_slot (cls, DECL_NAME (d)))
+	if (!*slot)
+	  *slot = d;
+  if (saved_fields)
+    {
+      tree last = saved_fields;
+      while (DECL_CHAIN (last))
+	last = DECL_CHAIN (last);
+      DECL_CHAIN (last) = added;
+    }
+  else
+    {
+      TYPE_FIELDS (cls) = added;
+      for (tree v = TYPE_NEXT_VARIANT (cls); v; v = TYPE_NEXT_VARIANT (v))
+	TYPE_FIELDS (v) = added;
+    }
+}
+
+/* queue_injection (^^CLS, SEQ) from a consteval block (LOC: the call), or
+   add_members / queue_injection (cls, ...) from a metafunction run on the
+   complete class CLS: parse SEQ as members added to CLS
+   (cp_complete_class_addition_ok says what may be added; function bodies
+   are parsed at once).  A class that is not complete, or not a kind of
+   class members may be added to, gets the old error.  */
+
+static void
+cp_inject_into_named_class (tree cls, tree seq, location_t loc)
+{
+  cls = TYPE_MAIN_VARIANT (cls);
+  if (!cp_complete_class_addable_p (cls))
+    {
+      cp_class_injection_error (loc, cls);
+      return;
+    }
+
+  location_t saved_loc = input_location;
+  ++function_depth;
+  push_to_top_level ();
+  push_deferring_access_checks (dk_no_deferred);
+  tree ns = decl_namespace_context (cls);
+  push_nested_namespace (ns);
+  push_nested_class (cls);
+  TYPE_BEING_DEFINED (cls) = 1;
+  tree saved_fields = TYPE_FIELDS (cls);
+  tree saved_last = saved_fields ? tree_last (saved_fields) : NULL_TREE;
+
+  cp_token_cache *cache = cp_materialize_injection (seq, loc, true);
+  cp_lexer *lexer = NULL;
+  cp_parser *p = NULL;
+  injection_parser_frame *f = NULL;
+  void *saved_obstack = obstack_alloc (&declarator_obstack, 0);
+  if (cache)
+    {
+      lexer = cp_lexer_new_from_tokens (cache);
+      cp_lexer_note_injection (lexer);
+      p = cp_parser_new (lexer);
+      p->num_classes_being_defined = 1;
+      f = ggc_cleared_alloc<injection_parser_frame> ();
+      f->parser = p;
+      f->prev = injection_parser_frames;
+      injection_parser_frames = f;
+      tree saved_target = complete_addition_target;
+      complete_addition_target = cls;
+      cp_lexer_set_source_position_from_token (lexer->next_token);
+      cp_parser_member_specification_opt (p);
+      cp_parser_require_end_of_injection (p);
+      complete_addition_target = saved_target;
+      cp_finish_complete_class_addition (cls, saved_fields, saved_last);
+    }
+
+  TYPE_BEING_DEFINED (cls) = 0;
+  pop_nested_class ();
+  if (p)
+    {
+      p->num_classes_being_defined = 0;
+      cp_parser_late_parse_class_members (p);
+      pop_unparsed_function_queues (p);
+      cp_lexer_forget_injection (lexer);
+      p->lexer = NULL;
+      cp_lexer_destroy (lexer);
+      injection_parser_frames = f->prev;
+    }
+  obstack_free (&declarator_obstack, saved_obstack);
+  pop_nested_namespace (ns);
+  pop_deferring_access_checks ();
+  pop_from_top_level ();
+  /* The cached bindings of the scope of CLS do not have the new members.  */
+  if (previous_class_level && previous_class_level->this_entity == cls)
+    invalidate_class_lookup_cache ();
+  --function_depth;
+  input_location = saved_loc;
 }
 
 /* Parse a class-specifier.

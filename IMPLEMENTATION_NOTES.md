@@ -8128,3 +8128,107 @@ initializer, annotations, a written macro call, an explicit
 specialization, an implicit instantiation, a consteval block, an untouched
 class not printed). `native_call` was checked by hand (it needs a
 library).
+KNOWN_ISSUES 370-377.
+
+
+## Additions to a complete class
+
+Branch `lazy-complete` (user decisions of 2026-12-02: "members can be
+added to a completed class"; deferred completion dropped, see the end of
+this section). Tests: `token-injection/complete-class-add-*.C` (members,
+neg, friends, finalize, base-neg), `token-injection/add-base-spec-hooks.C`,
+`decorators/set-body-redefinition.C`.
+
+A class is complete at its closing brace, as in standard C++ (and as
+before: its decorators and its work queue run at `}` on the open class,
+then `finish_struct`). Layout edits (`add_base`, data members, virtual
+functions, ...) are possible only while it is open: from its own
+decorators, its work queue (`on_class_completing`, `on_derived`) and
+consteval blocks in its body. `is_open (^^C)` is false after `}`.
+
+### What may be added afterwards
+
+`queue_injection (^^C, seq)` from a consteval block (wherever its queue is
+drained: namespace scope, a class body, a function body, a consteval block
+evaluated at instantiation), and `add_members` / `queue_injection (cls,
+...)` results of metafunctions run on the complete class (`on_finalize`,
+`on_definition`; `cp_metaclass_run_thens` kinds 2 and 9, and
+`cp_decorator_apply_open` for a class that is complete rather than open),
+go to `cp_inject_into_named_class`. It replaces mainline's blanket error
+"class 'C' is already complete: 'add_members' after its work queue"
+(which remains for a class that is only declared).
+
+Which classes (`cp_complete_class_addable_p`): with `-ftoken-injection`, a
+complete named class that is not a closure, an anonymous aggregate, a
+template or a member of a dependent class, and not local; a class template
+specialization (implicit or explicit) if it is not dependent. Anything
+else: the old "'queue_injection' into the class 'C' is allowed only from a
+decorator of that class".
+
+How: the class is reopened like the lazily declared special members are
+added (`push_to_top_level`, `push_nested_class`, `TYPE_BEING_DEFINED` for
+the duration, a parser of its own over the materialized tokens with
+`num_classes_being_defined = 1`, `cp_parser_member_specification_opt`).
+`finish_member_declaration` adds functions with `add_method` (which
+updates the sorted member vector of a complete class);
+`cp_finish_complete_class_addition` moves the new declarations to the end
+of `TYPE_FIELDS` and enters the non-functions (static data members, nested
+types, aliases, enumerators) in the member vector. Function bodies are
+parsed at once (in-class definitions are inline with the class's linkage);
+the class lookup cache is invalidated. Lookups made before are not
+revisited.
+
+Allowed: non-virtual member functions and member function templates,
+static member functions, static data members (also `inline`, `constexpr`,
+templates), nested classes and enumerations, aliases and typedefs, friend
+declarations (hidden friends, found by ADL from then on; friend classes).
+
+Rejected by `cp_complete_class_addition_ok` (called from
+`finish_member_declaration` while members are added to a complete class),
+each with "cannot add a ... to the complete class 'C'" and the note "'C' is
+complete since its definition" ("since it was instantiated" for an
+implicit instantiation): non-static data members (also anonymous unions),
+virtual functions, functions that override a virtual function of a base
+(`look_for_overrides`; they would silently not be virtual), constructors
+(also templates), destructors, copy and move assignment operators,
+using-declarations, the first conversion function of the class
+(`find_member_slot` cannot add the conversion slot to a complete class).
+`add_base` on a complete class keeps its error and gets the same note.
+
+### set_body and redefinitions
+
+`cp_set_body` records where it gave each function its body
+(`set_body_sites`, `cp_set_body_site`); `duplicate_decls` adds "body given
+by 'set_body' here" after "previously defined here" when a later
+definition redefines such a function (`decorators/set-body-redefinition.C`:
+a member declared only and given a body by its decorator, then defined out
+of class; a namespace-scope definition whose decorator replaced the body,
+then defined again).
+
+### Deferred class completion (dropped)
+
+Branch `lazy-complete-full` (tag `lazy-complete-full-2026-12-02`) keeps an
+implementation in which, with `-ftoken-injection`, a named non-template
+class was not completed at `}` but at the first use that needed it
+complete (`complete_type`, `lookup_member`, `push_nested_class`), or at the
+end of the translation unit, so that it could still be modified from
+outside until then. The user dropped it: it changes the meaning of valid
+standard programs that use none of the extensions, because late-parsed
+member function bodies, default arguments, NSDMIs and noexcept-specifiers
+are parsed at the completion point and see the declarations made after
+`}`; and layout changes after `}` are not wanted. Compiled on that
+branch's build:
+
+    int h (long) { return 0; }
+    struct C { int f () { return h (0); } };
+    int h (int) { return 1; }
+    int main () { return C ().f (); }   // exit 0; with deferral 1
+
+Other differences found: a later `using namespace N;` made a name in a
+body ambiguous (valid program rejected); a later overload with a default
+argument made a call ambiguous; a class template instantiated from a body
+saw overloads declared after `}` (its point of instantiation moved); an
+explicit specialization declared after `}` and before the first use was
+accepted instead of "specialization after instantiation".
+
+KNOWN_ISSUES 394-395.

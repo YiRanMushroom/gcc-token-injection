@@ -3295,8 +3295,12 @@ cxx_eval_add_base (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
   if (COMPLETE_TYPE_P (cls))
     {
       if (!quiet)
-	error_at (loc, "cannot add a base to %qT: class is already complete",
-		  cls);
+	{
+	  auto_diagnostic_group d;
+	  error_at (loc, "cannot add a base to %qT: class is already "
+		    "complete", cls);
+	  cp_note_class_completion_site (cls);
+	}
       return fail ();
     }
   if (!TYPE_BEING_DEFINED (cls) || !TYPE_BINFO (cls))

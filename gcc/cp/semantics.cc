@@ -4334,6 +4334,10 @@ finish_member_declaration (tree decl)
   /* We should see only one DECL at a time.  */
   gcc_assert (DECL_CHAIN (decl) == NULL_TREE);
 
+  /* What may be added to a complete class (cp_inject_into_named_class).  */
+  if (!cp_complete_class_addition_ok (decl))
+    return;
+
   if (cp_class_final_dump_p)
     cp_dump_class_member (decl);
 

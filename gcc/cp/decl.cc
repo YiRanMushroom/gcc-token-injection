@@ -2405,6 +2405,9 @@ duplicate_decls (tree newdecl, tree olddecl, bool hiding, bool was_hidden)
 		    (DECL_INITIAL (olddecl) && namespace_bindings_p ())
 		    ? G_("%q#D previously defined here")
 		    : G_("%q#D previously declared here"), olddecl);
+	  /* The body of OLDDECL came from std::meta::set_body.  */
+	  if (location_t sb = cp_set_body_site (olddecl))
+	    inform (sb, "body given by %<set_body%> here");
 	  if (cxx_dialect >= cxx26
 	      && DECL_NAME (newdecl)
 	      && id_equal (DECL_NAME (newdecl), "_")

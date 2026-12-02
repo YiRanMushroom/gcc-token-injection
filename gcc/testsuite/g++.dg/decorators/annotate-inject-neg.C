@@ -1,4 +1,4 @@
-// An on_finalize metafunction of a per-instantiation decorator may only change its own class: injecting into a namespace is an error (without -fdecorator-eager-instantiation); queue_injection (cls, ...) is an error, the class is complete once its work queue is done; injecting into another class, or into a class from a consteval block, is an error
+// An on_finalize metafunction of a per-instantiation decorator may only change its own class: injecting into a namespace is an error (without -fdecorator-eager-instantiation); queue_injection (cls, ...) adds only members that do not change the complete class (deferred class completion); injecting into another class is an error
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -14,10 +14,10 @@ template <class T> @to_namespace struct A { T v; };
 A<int> a;
 
 consteval void member_fin(info cls) {
-  queue_injection(cls, ^^{ int extra; });  // { dg-error "class .B<int>. is already complete: .queue_injection. after its work queue" }
+  queue_injection(cls, ^^{ int extra; });  // { dg-error "cannot add a non-static data member to the complete class .B<int>." }
 }
 consteval std::meta::decorator_result member(std::meta::info) { return std::meta::on_finalize(^^member_fin); }
-template <class T> @member struct B { T v; };
+template <class T> @member struct B { T v; };  // { dg-message "complete since it was instantiated" }
 B<int> b;
 
 struct Other { };
@@ -27,7 +27,8 @@ consteval void other_fin(info cls) {
 consteval std::meta::decorator_result other(std::meta::info) { return std::meta::on_finalize(^^other_fin); }
 @other struct C { };
 
-consteval { queue_injection(^^Other, ^^{ friend void g(Other); }); }  // { dg-error "allowed only from a decorator of that class" }
+// Deferred class completion: a consteval block may add a friend to a complete class.
+consteval { queue_injection(^^Other, ^^{ friend void g(Other); }); }
 
 // { dg-prune-output "injects into the class" }
 // { dg-prune-output "in token sequence injected here" }
