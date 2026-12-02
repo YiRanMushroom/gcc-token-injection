@@ -4313,3 +4313,170 @@ the default, 1 = lexical).  Default mode unchanged.  Tests:
 - A macro declared after the template is not found (ordinary lookup at
   the definition): "macro %qE has not been declared" at the definition.
 - The option does not imply `-fproc-macro`; without it nothing changes.
+
+## Pack arguments of waiting expression-macro calls
+
+User decision 2026-12-02: "after instantiation everything is a concrete
+entity; use entities, not text".  Resolves KNOWN_ISSUES 223 (`cnt!(ts...)`
+in a function template: "'ts' was not declared").  The same round added
+operator macros in fold expressions and the comma and call operators as
+operator macros (sections below).
+
+### Element tokens
+
+`cp_macro_element_token (expr, loc)` (`parser.cc`) makes one
+`CPP_PREPARSED_EXPR` token that stands for an expression that exists only
+as a tree: the parse cache's marker (`TREE_VEC`: tokens, expression,
+`current_function_decl`, context key), with the expression set, so every
+occurrence in the expansion uses it (the parse cache's "first occurrence
+only" rule does not apply: the marker is in the macro's input, not made by
+`cp_materialize_injection`), and with tokens that are one
+`CPP_PREPARSED_EXPR` token holding the expression itself (what a lambda,
+`sizeof` or `noexcept` in the expansion parses, where the context key
+differs).  `cp_macro_element_tokens (argv, loc)` makes `E1 , E2 , ...`.
+
+Consequences for the macro: such a sequence is ordinary tokens for size,
+indexing, `subseq`, `split_commas` (each piece is one element) and
+interpolation; `source_text_of` throws (a `CPP_PREPARSED_EXPR` has no
+source text); `display_string_of` shows the element's tokens, i.e. the
+expression (`ts#0,ts#1` for the instantiated pack parameters):
+`print_token` prints a marker as its tokens (before it printed the
+`TREE_VEC` with `dump_expr`; markers were never visible to a macro
+before).  An element used several times is the same tree each time: an
+operand with side effects is evaluated once per occurrence, like pasted
+text (macro-expr-operator-fold.C, the `+=` impl uses each operand once).
+
+### Expression-macro calls
+
+Nothing changed at the definition: the arguments of a waiting call were
+already parsed as template code (`ts...` is a pack expansion there) and
+kept in operand 2 of the `MACRO_EXPR_CALL`; `tsubst_expr` already expanded
+pack expansions among them for the selection.  What changed:
+
+- `cp_macro_call_pack_args_p (t)`: an argument is a pack expansion, or the
+  count differs from `late_macro_entry::arg_toks` (a partial instantiation
+  expanded one already).
+- `tsubst_expr`, `MACRO_EXPR_CALL`: with pack arguments the arguments and
+  the object are substituted in an evaluated context (they are the
+  arguments of the expansion now), otherwise unevaluated as before.
+- `cp_macro_expr_instantiate`: with pack arguments, `args` is
+  `cp_macro_element_tokens` of the substituted arguments, one element per
+  argument, pack or not (`cnt!(1, ts..., 2)` is 1 element, N elements, 1
+  element); nothing is noted for the parse cache.  Without packs nothing
+  changed: the tokens as written, the cache from the substituted
+  arguments, `source_text_of` works.
+- A receiver whose object expression names a pack (`(ts).dbl!()` inside a
+  fold or expansion) is one element token, for raw-token and expression
+  macros (also the type-dependent receiver path, `raw_args_p`).  This
+  replaces `cp_macro_note_one_token`, which kept a one-token receiver
+  `ts` as the cached element and failed when the receiver was longer or
+  the expansion used it twice.
+- The expansion is parsed as before (`cp_late_parse_expression`, one
+  expression).  In a deferred region the call is the placeholder that is
+  expanded at the substitution (unchanged): the elements do not exist
+  while the region is parsed.
+
+### Operator macros whose operands name a pack (item 5 of the task)
+
+`cp_operator_macro_instantiate`: if the operator expression of the
+template names a pack (`(ts + V{1})...`, `(0 + ... + (ts + V{1}))`; the
+expression is substituted once per element), the receiver and args are
+element tokens of the substituted operands.  Before, a one-token operand
+`ts` was not cached and was parsed again by name: "'ts' was not
+declared", in and outside of deferred regions.  In a region this is the
+placeholder path ("expanded as one expression at substitution"); that
+stays: the element is not known while the region is parsed, so splicing
+into the region's tokens is not possible.  The same holds for a raw-token
+receiver macro on a pack in a region (`(ts).dbl!()`): the element token
+fixes the name lookup, the "one expression" rule remains (a statement or
+declaration expansion of such a call is still an error, KNOWN_ISSUES 221).
+
+### Operator macros in fold expressions
+
+User decision 2026-12-02.  `fold_expression` (`pt.cc`), which builds one
+step `left @ right` while a fold is expanded at the instantiation, arms
+`macro_expr_op_slot`; if the step selects an operator macro,
+`cp_fold_operator_macro (fn, loc, left, right)` evaluates its impl with
+receiver = an element token of the left operand and args = an element
+token of the right one (an element of the pack, the init operand or the
+result of the inner step) and parses the expansion as one expression
+(`cp_late_parse_expression` without template parameter binding; the
+names in the expansion are looked up in the instantiation).  The implicit
+parentheses of a fold make that the same as splicing.  Steps whose
+operator is not a macro are ordinary (`(W{5} + ... + ts)` with W + W
+ordinary and W + V a macro).  Compound assignment folds (`(acc += ... +=
+ts)`) and comma folds go through the same path.  An empty unary fold is
+what C++ says (only `&&`, `||`, `,`).  Test macro-expr-operator-fold.C
+(right, left, binary folds, grouping shown with a non-commutative macro,
+mixed, `+=`, one element, in a deferred region).
+
+### Comma operator macros
+
+`cp_parser_expression`: the comma loop arms the slot around
+`build_x_compound_expr`; a selected macro gets receiver = the tokens from
+the start of the expression to the comma (`a , b` for the second comma of
+`a , b , c`), args = the right operand, and the expansion is spliced over
+`[start, end of right operand)`; the loop then starts again at the first
+token of the expansion.  Only this loop: the commas of argument lists,
+template arguments, initializer lists, declarations and the comma before
+`...` of a fold are not operators.  In templates: `cp_note_dependent_
+operator` and the region probe as for the other operators, and
+`tsubst_expr` `COMPOUND_EXPR` arms the slot for noted expressions.
+
+### Call operator macros
+
+- `grok_op_properties`: `operator()` may be a non-member (friend or
+  namespace scope) when it is an annotated `= default` declaration (as
+  `operator=` and `operator[]` already could).
+- `build_op_call` (`call.cc`): when the slot is armed, the non-member
+  `operator()` found by ordinary lookup and ADL on (object, args...) are
+  candidates next to the class's member `operator()` and the surrogate
+  calls; a selected annotated declaration is handed back through the
+  slot; a selected ordinary member is an ordinary call.
+- `cp_parser_postfix_expression`, `(`: the slot is armed when the callee
+  is an expression (not a name or overload set) of class type or
+  type-dependent; a selected macro gets receiver = the tokens of the
+  postfix expression so far (the callee), args = the tokens between the
+  parentheses, and the expansion replaces `[callee start, ')']`
+  (`cp_splice_restart_at`, as for the subscript).  Dependent calls are
+  noted and the region probe asked, as for the other operators; at the
+  instantiation `tsubst_expr` `CALL_EXPR` arms the slot around
+  `finish_call_expr` for noted calls; if an argument was a pack
+  expansion, args are element tokens of the substituted arguments.  In a
+  function body that path is rarely reached: the operator mark makes the
+  statement a region at the instantiation, the region probe selects the
+  macro with the known arguments, and the expansion is spliced with the
+  argument tokens as written (`a...`; KNOWN_ISSUES 248).  A callee that
+  names a pack (`(fs(1) + ...)`) fails the probe and is expanded at the
+  substitution with element tokens.
+- The call form `f!(...)` is unchanged; `->` and `->*` stay unsupported.
+
+### Annotation of an abbreviated function template
+
+`[[=std::meta::macro_expr(^^impl)]] decltype(auto) cnt(auto&&...) =
+default;` (the example of the task) gave an ICE when it was selected:
+the annotation is evaluated before the declaration becomes a template
+(the `auto` parameters make it one), so its value is a `TARGET_EXPR`, and
+`tsubst_attribute` substituted it.  `tsubst_attribute` now keeps an
+annotation whose value is a `TARGET_EXPR` as it is.
+
+### Tests
+
+- `macro-expr-pack-args.C` (run): the example (3), empty pack, mixed pack
+  and non-pack arguments, a fold built by the macro from `split_commas`
+  pieces each used twice, pattern `(ts * 2)...`, selection by element
+  types, `source_text_of` throws / `display_string_of` shows `ts#0`,
+  receiver pack used twice, a deferred region, operator macro operands
+  naming a pack outside and inside a region, raw-token receiver pack in
+  a region.
+- `macro-expr-operator-fold.C` (run), `macro-expr-operator-comma-call.C`
+  (run: comma outside and inside templates, declarators/arguments/
+  initializers untouched, comma folds both ways, `int` commas ordinary,
+  call operator with one and two arguments, on a prvalue, ordinary
+  member and macro overloads in one class, in templates, with a pack
+  expansion as arguments).
+- `macro-expr-dependent.C` re-blessed: `a4(1, 2, 3)` is 3 (was the "'ts'
+  was not declared" error).
+- `macro-expr-operator-forms.C` re-blessed: the friend `operator()(const
+  C&, int)` macro is valid and `c(1)` is 11 (were "must be a member
+  function" and "no match for call").

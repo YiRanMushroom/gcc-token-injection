@@ -77,18 +77,16 @@ struct B { int v; };
 constexpr int operator%(B b, int k) { return b.v % k; }
 static_assert(B{7} % 4 == 3 and 7 % 4 == 3);
 
-// Not supported forms.  operator() cannot be a non-member, so it cannot be
-// an expression macro (macros are not members).
+// Not supported forms (an annotated non-member operator() is supported since
+// 2026-12-02: c(1) has receiver c, args 1; macro-expr-operator-comma-call.C).
 int e1 = operator%(a, 1);
 struct C {
   [[=std::meta::macro_expr(^^count_impl)]] friend decltype(auto) operator()(const C&, int) = default;
   [[=std::meta::macro_expr(^^count_impl)]] friend decltype(auto) operator==(const C&, const C&) = default;
 };
 constexpr C c{};
-int e2 = c(1);
+static_assert(c(1) == 11);
 bool e3 = c != c;                               // rewritten from operator==
 
 // { dg-error "expression macro 'decltype.auto. operator..A, int.' is selected by a c" "" { target *-*-* } 82 }
-// { dg-error "'decltype.auto. operator...const C., int.' must be a member function" "" { target *-*-* } 84 }
-// { dg-error "no match for call to '.const C. .int.'" "" { target *-*-* } 88 }
 // { dg-error "expression macro 'decltype.auto. operator==.const C., const C..' is se" "" { target *-*-* } 89 }

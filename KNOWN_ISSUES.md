@@ -478,9 +478,11 @@ above.
     is not implemented" error. Not observed in the tests.
 75. **Operator form: what expands.** Binary operators, compound
     assignment and `=`, prefix unary operators including `*`, `&`, `++`,
-    `--`, postfix `++`/`--`, subscript. NOT: `operator()`, `operator->`,
-    `->*` via the member-pointer path, the comma operator, operators
-    reached through fold-expressions or range-for desugaring, `new` /
+    `--`, postfix `++`/`--`, subscript; since 2026-12-02 also the comma
+    operator, `operator()` on an object, and each step of a fold
+    expression. NOT: `operator->`,
+    `->*` via the member-pointer path, operators
+    reached through range-for desugaring, `new` /
     `delete`, conversion functions, literal operators, rewritten
     candidates (`!=` from `==`, reversed, `<=>`), and the call spelling
     `operator+(a, b)` (also no `operator+!(a, b)`). All of these give the
@@ -494,9 +496,11 @@ above.
 77. **`macro_expr_op_slot` is a global.** It is saved and restored around
     every armed build, but an instantiation triggered from inside an
     armed `build_new_op` that reaches an operator expression through a
-    path that does not arm or clear the slot (comma operator, fold
-    expression) would hand its annotated operator to the outer
-    expression. Not observed.
+    path that does not arm or clear the slot would hand its annotated
+    operator to the outer expression. Not observed.  (The comma operator
+    and fold steps arm the slot since 2026-12-02; the call operator arms
+    it around the whole `finish_call_expr`, argument conversions
+    included.)
 78. **`a < b > !(c)`**: fixed 2026-12-01 for an unqualified name that
     lookup finds as a variable, parameter, data member or enumerator
     (then it is the comparison). Still taken for a template-id macro
@@ -1425,8 +1429,8 @@ Items 18, 105-107 and 146 are changed by this round: macros are not
 members any more (the receiver form looks at friends), and the
 interpolators of a nested literal have levels.  Item 111 (packs) no longer
 applies to the part of a block that waits for the instantiation; it still
-applies to tokens that a consteval block injects at instantiation and to
-the arguments of an expression macro call that waits (223).
+applies to tokens that a consteval block injects at instantiation (the
+arguments of an expression macro call that waits: resolved, 223).
 
 221. **The part of a block that waits is parsed as template code; a macro
     call whose receiver or arguments name a pack, or are an error with the
@@ -1439,10 +1443,13 @@ the arguments of an expression macro call that waits (223).
     macro in a region is parsed as template code; an error that is found
     when the region is substituted has the location of the tokens but no
     "in expansion of macro" note (receiver-in-template.C).
-223. **Arguments of an expression macro call that name a pack**
-    (`cnt!(ts...)`) are still parsed by name at the substitution, where
-    the pack is not visible (macro-expr-dependent.C).  Only a one-token
-    receiver that names a pack is kept as the element.
+223. RESOLVED 2026-12-02 (IMPLEMENTATION_NOTES "Pack arguments of
+    waiting expression-macro calls"): **Arguments of an expression macro
+    call that name a pack** (`cnt!(ts...)`) were parsed by name at the
+    substitution, where the pack is not visible.  Now `args` is assembled
+    from the substituted arguments (element tokens); a receiver, or an
+    operand of an operator macro, that names a pack is an element token
+    too.  See 245-250 for what remains.
 224. **typename is optional in a region, template is not.**  A qualified
     name with a dependent scope is looked up with the known arguments to
     see whether it is a type.  A member template (`T::tmpl<int>`,
@@ -1460,9 +1467,10 @@ the arguments of an expression macro call that waits (223).
     operator expression are substituted once more with the arguments in an
     unevaluated context; what that instantiates (class templates, lambdas
     in the operands) stays.
-228. **operator() and operator-> cannot be expression macros**: macros are
-    not members and these operators cannot be non-members.  With the
-    annotation, operator= and operator[] may be non-member friends.
+228. **operator-> cannot be an expression macro**: macros are not members
+    and this operator cannot be a non-member.  With the annotation,
+    operator=, operator[] and (since 2026-12-02) operator() may be
+    non-member friends or namespace-scope declarations.
 229. **A friend expression macro declared without `= default`** gets the
     P2996 error "annotation applied to non-defining friend declaration"
     and not the macro error.
@@ -1543,3 +1551,36 @@ the arguments of an expression macro call that waits (223).
      friend step is off.
 244. **`cp_parser_macro_call_expr_macro_p`** (parser.cc) has no caller
      (older than this mode).
+
+## Pack arguments, operator macros in folds, comma and call operators (2026-12-02)
+
+245. **An element token is the same tree at every occurrence.**  An
+     argument or operand that exists only as an entity (pack element, fold
+     operand, result of an inner fold step) is evaluated once per place
+     where the expansion uses it, like pasted text, and is not cached
+     "first occurrence only" as tokens are.  An impl that uses the
+     receiver of a fold step twice evaluates the inner step twice.
+246. **An element in a lambda of the expansion** is the tree of the
+     enclosing function (a parameter `ts#0`), not a name: it is not
+     captured, and using it in the lambda body is an error.  Not tried.
+247. **`source_text_of(args)` throws whenever an argument is a pack
+     expansion**, also for the non-pack arguments of that call (all
+     arguments are elements, user decision: one element per argument).
+248. **Call operator macros in function templates get the arguments as
+     written** (`a...` for `f(a...)`): the statement is parsed again as a
+     region at the instantiation (operator marks), where the expansion is
+     spliced into template code.  Element tokens are used only when the
+     call expands at the substitution (a callee that names a pack,
+     `(fs(1) + ...)`, or a call outside of a function body), as for the
+     operands of the other operator macros that name a pack.
+249. **Every call on an object of class type under `-fproc-macro`** looks
+     up non-member `operator()` by ordinary lookup and ADL (the call
+     operator macro candidates), and every call with a type-dependent
+     callee expression in a template is noted as an operator site (an
+     operator mark before its statement).
+250. **Fold steps left dependent by a partial instantiation** (a fold in a
+     generic lambda whose pack is expanded before the element types are
+     known) are not noted as operator sites: an operator macro selected
+     when they are finally substituted gives the "operator form is not
+     implemented" error.  Not tried.  A subscript with several indices
+     whose expression names a pack keeps its index tokens as written.

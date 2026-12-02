@@ -12943,6 +12943,11 @@ tsubst_attribute (tree t, tree *decl_p, tree args,
 	}
       return list;
     }
+  else if (annotation_p (t)
+	   && TREE_CODE (val) == TREE_LIST
+	   && TREE_CODE (TREE_VALUE (val)) == TARGET_EXPR)
+    /* An annotation of an abbreviated function template was evaluated
+       before the declaration became a template: it is a value already.  */;
   else
     val = tsubst_expr (val, args, complain, in_decl);
 
@@ -14081,24 +14086,40 @@ fold_expression (tree t, tree left, tree right, tsubst_flags_t complain)
 
   tree lookups = templated_operator_saved_lookups (t);
 
-  // Handle compound assignment operators.
-  if (FOLD_EXPR_MODIFY_P (t))
-    return build_x_modify_expr (input_location, left, code, right,
-				lookups, complain);
+  /* Operator macros in folds: a step that selects an operator macro is
+     replaced by its expansion, the operands being the receiver and args.  */
+  tree m8fn = NULL_TREE;
+  tree r;
+  {
+    temp_override<tree *> m8slot (macro_expr_op_slot,
+				  flag_proc_macro ? &m8fn : NULL);
 
-  warning_sentinel s(warn_parentheses);
-  switch (code)
-    {
-    case COMPOUND_EXPR:
-      return build_x_compound_expr (input_location, left, right,
-				    lookups, complain);
-    default:
-      return build_x_binary_op (input_location, code,
-                                left, TREE_CODE (left),
-                                right, TREE_CODE (right),
-				lookups, /*overload=*/NULL,
-                                complain);
-    }
+    // Handle compound assignment operators.
+    if (FOLD_EXPR_MODIFY_P (t))
+      r = build_x_modify_expr (input_location, left, code, right,
+			       lookups, complain);
+    else
+      {
+	warning_sentinel s(warn_parentheses);
+	switch (code)
+	  {
+	  case COMPOUND_EXPR:
+	    r = build_x_compound_expr (input_location, left, right,
+				       lookups, complain);
+	    break;
+	  default:
+	    r = build_x_binary_op (input_location, code,
+				   left, TREE_CODE (left),
+				   right, TREE_CODE (right),
+				   lookups, /*overload=*/NULL,
+				   complain);
+	  }
+      }
+  }
+  if (m8fn)
+    return cp_fold_operator_macro (m8fn, cp_expr_loc_or_input_loc (t),
+				   left, right);
+  return r;
 }
 
 /* Substitute ARGS into the pack of a fold expression T. */
@@ -22318,11 +22339,18 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 
     case MACRO_EXPR_CALL:
       {
-	/* M8: the object and the arguments only select the declaration.  */
+	/* M8: the object and the arguments only select the declaration.
+	   Pack arguments: if an argument is a pack expansion, the
+	   substituted arguments are the arguments of the expansion
+	   (evaluated).  */
 	tree obj = TREE_OPERAND (t, 1);
 	releasing_vec argv;
 	{
-	  cp_unevaluated u;
+	  bool packs_p = cp_macro_call_pack_args_p (t);
+	  temp_override<int> u (cp_unevaluated_operand,
+				cp_unevaluated_operand + !packs_p);
+	  temp_override<int> u2 (c_inhibit_evaluation_warnings,
+				 c_inhibit_evaluation_warnings + !packs_p);
 	  if (obj)
 	    obj = RECUR (obj);
 	  tree v = TREE_OPERAND (t, 2);
@@ -22960,11 +22988,23 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
       {
 	tree op0 = tsubst_expr (TREE_OPERAND (t, 0), args,
 				complain & ~tf_decltype, in_decl);
-	RETURN (build_x_compound_expr (EXPR_LOCATION (t),
-				       op0,
-				       RECUR (TREE_OPERAND (t, 1)),
-				       templated_operator_saved_lookups (t),
-				       complain|decltype_flag));
+	tree op1 = RECUR (TREE_OPERAND (t, 1));
+	/* M8: comma operator macros.  */
+	tree m8fn = NULL_TREE;
+	bool m8site = flag_proc_macro && cp_dependent_operator_site_p (t);
+	tree r;
+	{
+	  temp_override<tree *> m8slot (macro_expr_op_slot,
+					m8site ? &m8fn : NULL);
+	  r = build_x_compound_expr (EXPR_LOCATION (t), op0, op1,
+				     templated_operator_saved_lookups (t),
+				     complain|decltype_flag);
+	}
+	if (m8fn)
+	  RETURN (cp_operator_macro_instantiate (t, m8fn, args, op0, op1));
+	if (m8site && processing_template_decl)
+	  cp_dependent_operator_copy (t, r);
+	RETURN (r);
       }
 
     case CALL_EXPR:
@@ -23343,10 +23383,34 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	  /* Calls to concepts should have been previously diagnosed.  */
 	  gcc_unreachable ();
 	else
-	  ret = finish_call_expr (function, &call_args,
-				  /*disallow_virtual=*/qualified_p,
-				  koenig_p,
-				  complain);
+	  {
+	    /* M8: call operator macros.  */
+	    tree m8fn = NULL_TREE;
+	    bool m8site = flag_proc_macro && cp_dependent_operator_site_p (t);
+	    {
+	      temp_override<tree *> m8slot (macro_expr_op_slot,
+					    m8site ? &m8fn : NULL);
+	      ret = finish_call_expr (function, &call_args,
+				      /*disallow_virtual=*/qualified_p,
+				      koenig_p,
+				      complain);
+	    }
+	    if (m8fn)
+	      {
+		/* Pack arguments: a pack expansion among the arguments.  */
+		bool packs_p = false;
+		for (int i = 0; i < call_expr_nargs (t); ++i)
+		  if (PACK_EXPANSION_P (CALL_EXPR_ARG (t, i)))
+		    packs_p = true;
+		RETURN (cp_operator_macro_instantiate
+			(t, m8fn, args, function,
+			 vec_safe_length (call_args) == 1
+			 ? call_args[0] : NULL_TREE,
+			 packs_p ? call_args.get () : NULL));
+	      }
+	    if (m8site && processing_template_decl)
+	      cp_dependent_operator_copy (t, ret);
+	  }
 
 	if (ret != error_mark_node)
 	  {

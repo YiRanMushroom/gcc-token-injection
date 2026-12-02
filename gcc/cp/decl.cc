@@ -18263,9 +18263,10 @@ grok_op_properties (tree decl, bool complain)
   if (!DECL_OBJECT_MEMBER_FUNCTION_P (decl)
       && (cp_declaring_macro_expr_p || macro_expr_annotation (decl))
       && !DECL_STATIC_FUNCTION_P (decl)
-      && (operator_code == NOP_EXPR || operator_code == ARRAY_REF))
-    /* An expression macro is not a member: `=` and `[]` are declared with
-       the object as first parameter.  */
+      && (operator_code == NOP_EXPR || operator_code == ARRAY_REF
+	  || operator_code == CALL_EXPR))
+    /* An expression macro is not a member: `=`, `[]` and `()` are declared
+       with the object as first parameter.  */
     return true;
 
   if (!DECL_OBJECT_MEMBER_FUNCTION_P (decl))
