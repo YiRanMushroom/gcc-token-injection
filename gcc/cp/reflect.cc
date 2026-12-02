@@ -3365,6 +3365,12 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
       ok = kind == REFLECT_CLASS_DEFINITION;
       msg = "reflection does not represent a class definition";
       break;
+    case 9:
+      /* __declaration_tokens (decorators).  */
+      ok = kind == REFLECT_UNDEF;
+      msg = ("reflection does not represent a declaration whose tokens are "
+	     "recorded (a decorated prototype)");
+      break;
     default:
       ok = kind == REFLECT_FUNCTION_BODY;
       msg = "reflection does not represent a function body";
@@ -8593,6 +8599,9 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 				    jump_target, fun);
     case METAFN_BASE_CLAUSE_TOKENS:
       return eval_token_reflection (loc, ctx, h, kind, 7, non_constant_p,
+				    jump_target, fun);
+    case METAFN_DECLARATION_TOKENS:
+      return eval_token_reflection (loc, ctx, h, kind, 9, non_constant_p,
 				    jump_target, fun);
     case METAFN_CLASS_KEY:
       {

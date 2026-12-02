@@ -20,27 +20,27 @@ consteval seq forward(std::meta::info proto) {
 	static int* \(std::meta::id(identifier_of(m), "_proto"))() { return &\(m); }
       };
   }
-  return body;
+  return ^^{ struct \(std::meta::id(identifier_of(proto))) { \(body) }; };
 }
 
 namespace geo {
-  struct(forward) Point {
+  @forward struct Point {
     static int f() { return 1; }
     static inline int count = 7;
   };
 }
 // Two prototypes and the real class, all named Chained.
-struct(forward, forward) Chained {
+@forward @forward struct Chained {
   static int f() { return 2; }
 };
 // One prototype per specialization, all named Box.
 template <class T>
-struct(forward) Box {
+@forward struct Box {
   static int f() { return sizeof(T); }
 };
 // A nested class: the prototype is in a hidden nested class of Outer.
 struct Outer {
-  struct(forward) Inner {
+  @forward struct Inner {
     static int f() { return 3; }
   };
 };

@@ -14,15 +14,21 @@
 
 using seq = std::meta::token_sequence;
 
+// Decorators return declarations: the class definition with the
+// prototype's name around BODY.
+consteval std::meta::token_sequence as_class(std::meta::info p, std::meta::token_sequence body) {
+  return ^^{ struct \(std::meta::id(identifier_of(p))) { \(body) }; };
+}
+
 // Copies data members by type reflection: types that mention the prototype
 // keep meaning the prototype.
 consteval auto by_reflection(std::meta::info proto) -> seq {
   seq body = ^^{ using proto_type = \(proto); };
   for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked()))
     body += ^^{ \(type_of(m)) \(std::meta::id(identifier_of(m))) {}; };
-  return body;
+  return as_class(proto, body);
 }
-struct(by_reflection) Node {
+@by_reflection struct Node {
   Node* next;                           // written inside the prototype: the prototype's Node
   int value;
 };
@@ -42,9 +48,9 @@ consteval auto fns_by_reflection(std::meta::info proto) -> seq {
     if (not is_function(m) or is_special_member_function(m) or not has_identifier(m)) continue;
     body += ^^{ \(return_type_of(m)) \(std::meta::id(identifier_of(m)))(); };
   }
-  return body;
+  return as_class(proto, body);
 }
-struct(fns_by_reflection) Shape {
+@fns_by_reflection struct Shape {
   Shape* clone();
 };
 static_assert(std::is_same_v<decltype(std::declval<Shape&>().clone()), Shape::proto_type*>);
@@ -52,15 +58,15 @@ static_assert(std::is_same_v<decltype(std::declval<Shape&>().clone()), Shape::pr
 // To mean the final class, write its name.
 consteval auto by_name(std::meta::info proto) -> seq {
   auto name = std::meta::id(identifier_of(proto));
-  return ^^{
+  return ^^{ struct \(name) {
     \(name)* next = nullptr;
     \(name)* clone();
     static \(name) make();
     \(name)(int) {}                     // a constructor needs the name anyway
     \(name)() = default;
-  };
+  }; };
 }
-struct(by_name) Shape2 { };
+@by_name struct Shape2 { };
 static_assert(std::is_same_v<decltype(Shape2::next), Shape2*>);
 static_assert(std::is_same_v<decltype(std::declval<Shape2&>().clone()), Shape2*>);
 static_assert(std::is_same_v<decltype(Shape2::make()), Shape2>);
@@ -77,9 +83,9 @@ consteval auto remapped(std::meta::info proto) -> seq {
   seq body = ^^{ };
   for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked()))
     body += ^^{ \(name_or_type(proto, type_of(m))) \(std::meta::id(identifier_of(m))) {}; };
-  return body;
+  return as_class(proto, body);
 }
-struct(remapped) List { List* next; List** back; int v; };
+@remapped struct List { List* next; List** back; int v; };
 static_assert(std::is_same_v<decltype(List::next), List*>);
 static_assert(std::is_same_v<decltype(List::back), List**>);
 
@@ -92,9 +98,9 @@ consteval auto cloned(std::meta::info proto) -> seq {
     auto d = std::meta::declaration_of(m);
     body += ^^{ \(d); };
   }
-  return body;
+  return as_class(proto, body);
 }
-struct(cloned) Tree {
+@cloned struct Tree {
   Tree* parent() const;
   void attach(Tree& child);
 };

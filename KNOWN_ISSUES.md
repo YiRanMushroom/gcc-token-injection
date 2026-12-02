@@ -1304,3 +1304,23 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     cannot be (the mangled name has no return type, an `extern "C"` name
     has nothing). A library still returning `std::string_view` is called
     wrongly without a diagnostic.
+
+## Decorators (X2 round 1, 2026-12-02)
+
+204. **A member function prototype has no body when the decorator runs**:
+    member function bodies wait for the outermost class, so a decorator on
+    a member function sees its declaration only (`function_body_of`
+    throws).
+205. **At block scope and in class templates, intermediate results must
+    be one class definition**; base-clauses in decorator results of class
+    templates are ignored (the bases come from the template-head).
+206. **Templated entities**: decorators inside a class template body or a
+    function template body are a `sorry`; function templates, variable
+    templates, concepts, variables, enumerations and namespaces are "not
+    implemented yet"; `@m template <...>` (transforming a template) is
+    reserved.
+207. **The prototype's declarators and side effects stay in the reserved
+    scope**: `@m struct S { } s;` declares a hidden `s` of the prototype
+    type unless the decorator re-emits it; a friend declared in the
+    prototype befriends the prototype; argument-dependent lookup for a
+    prototype type looks in its reserved namespace.

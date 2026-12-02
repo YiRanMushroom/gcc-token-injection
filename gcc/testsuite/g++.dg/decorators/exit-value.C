@@ -1,4 +1,4 @@
-// X2 exit — `value`: from the prototype's data members, private members, a constructor from all of them, getters and defaulted comparisons
+// X2 decorators exit — @value: from the prototype's data members, private members, a constructor from all of them, getters and defaulted comparisons
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -21,7 +21,7 @@ consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
     params += ^^{ \(type_of(m)) \(id) };
     inits += ^^{ \(member)(\(id)) };
   }
-  return ^^{
+  return ^^{ struct \(name) {
   private:
     \(data)
   public:
@@ -29,10 +29,10 @@ consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
     \(getters)
     constexpr bool operator==(const \(name)&) const = default;
     constexpr auto operator<=>(const \(name)&) const = default;
-  };
+  }; };
 }
 
-struct(value) Point {
+@value struct Point {
   int x;
   int y;
 };
@@ -48,7 +48,7 @@ constexpr Point a(1, 2), b(1, 3);
 static_assert(a.x() == 1 and a.y() == 2);
 static_assert(a == Point(1, 2) and a != b and a < b);
 
-struct(value) Person {
+@value struct Person {
   const char* name;
   int age;
 };

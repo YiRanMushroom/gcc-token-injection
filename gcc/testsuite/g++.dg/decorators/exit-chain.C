@@ -1,4 +1,4 @@
-// X2 exit — a chain class(value, value_check): the second metafunction checks the output of the first and passes its members on unchanged (member_specification_tokens_of of the intermediate prototype)
+// X2 decorators exit — @value_check @value: value runs first; value_check checks its output and re-emits it unchanged (declaration_tokens_of of the intermediate prototype)
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass -ftoken-reflections" }
 
@@ -21,7 +21,7 @@ consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
     params += ^^{ \(type_of(m)) \(id) };
     inits += ^^{ \(member)(\(id)) };
   }
-  return ^^{
+  return ^^{ struct \(name) {
   private:
     \(data)
   public:
@@ -29,11 +29,11 @@ consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
     \(getters)
     constexpr bool operator==(const \(name)&) const = default;
     constexpr auto operator<=>(const \(name)&) const = default;
-  };
+  }; };
 }
 
 // Asserts that its input is a value class (comparable, every data member
-// private) and returns the input's member-specification unchanged.
+// private) and re-emits the input unchanged.
 consteval auto value_check(std::meta::info proto) -> std::meta::token_sequence {
   auto ctx = std::meta::access_context::unchecked();
   bool eq = false;
@@ -45,10 +45,10 @@ consteval auto value_check(std::meta::info proto) -> std::meta::token_sequence {
   for (auto m : nonstatic_data_members_of(proto, ctx))
     if (not is_private(m))
       throw "value_check: public data member";
-  return member_specification_tokens_of(class_definition_of(proto));
+  return declaration_tokens_of(proto);
 }
 
-struct(value, value_check) Money {
+@value_check @value struct Money {
   long cents;
   int currency;
 };

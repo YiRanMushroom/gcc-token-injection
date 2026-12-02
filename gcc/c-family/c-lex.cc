@@ -661,6 +661,9 @@ c_lex_with_flags (tree *value, location_t *loc, unsigned char *cpp_flags,
       break;
 
     case CPP_ATSIGN:
+      /* X2: with -fmetaclass, @ introduces a decorator in C++.  */
+      if (flag_metaclass && !c_dialect_objc ())
+	break;
       /* An @ may give the next token special significance in Objective-C.  */
       if (c_dialect_objc ())
 	{

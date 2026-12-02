@@ -7,6 +7,12 @@
 
 using seq = std::meta::token_sequence;
 
+// Decorators return declarations: the class definition with the
+// prototype's name around BODY.
+consteval std::meta::token_sequence as_class(std::meta::info p, std::meta::token_sequence body) {
+  return ^^{ struct \(std::meta::id(identifier_of(p))) { \(body) }; };
+}
+
 // Fails the compilation (uncaught exception) unless the prototype looks right.
 consteval auto checked(std::meta::info proto) -> seq {
   auto ctx = std::meta::access_context::unchecked();
@@ -18,12 +24,12 @@ consteval auto checked(std::meta::info proto) -> seq {
   for (auto m : members_of(proto, ctx))
     if (is_function(m) and has_identifier(m)) ++functions;
   if (functions != 2) throw "member functions missing";
-  return ^^{ };
+  return as_class(proto, ^^{ });
 }
 
 int helper_seen_by_body() { return 1; }
 
-struct(checked) P {
+@checked struct P {
   int a;
   int b = helper_seen_by_body();
   int f() { return a + later(); }       // bodies are checked as part of the prototype
@@ -36,23 +42,23 @@ static_assert(std::is_empty_v<P>);
 // class (proto-is-separate.C, exit-interface.C).
 consteval auto name_check(std::meta::info proto) -> seq {
   if (not has_identifier(proto) or identifier_of(proto) != "Named") throw "unexpected prototype name";
-  return ^^{ };
+  return as_class(proto, ^^{ });
 }
-struct(name_check) Named {};
+@name_check struct Named {};
 
 // The prototype lives in the scope where the definition was written.
 namespace N {
   consteval auto in_n(std::meta::info proto) -> seq {
     if (parent_of(parent_of(parent_of(proto))) != ^^N) throw "unexpected parent";
-    return ^^{ };
+    return as_class(proto, ^^{ });
   }
-  struct(in_n) Q {};
+  @in_n struct Q {};
 }
 
 // The prototype is not a member of its scope as far as anyone can tell.
 namespace M {
-  consteval auto keep(std::meta::info) -> seq { return ^^{ int v; }; }
-  struct(keep) Only {};
+  consteval auto keep(std::meta::info p) -> seq { return as_class(p, ^^{ int v; }); }
+  @keep struct Only {};
   consteval int count_types() {
     int n = 0;
     for (auto m : members_of(^^M, std::meta::access_context::unchecked()))
@@ -68,8 +74,8 @@ namespace M {
 // they are not repeated or undone; a friend function defined in the
 // written body is a friend of the prototype only, exists, and takes the
 // prototype.
-consteval auto drop(std::meta::info) -> seq { return ^^{ }; }
-struct(drop) Effects {
+consteval auto drop(std::meta::info p) -> seq { return as_class(p, ^^{ }); }
+@drop struct Effects {
   static_assert(sizeof(int) >= 2);
   friend constexpr int befriended(Effects*) { return 1; }
   using proto_alias = Effects;
@@ -79,8 +85,8 @@ int e1 = befriended(static_cast<Effects*>(nullptr));   // { dg-error "" }  the f
 // The returned body is parsed where the written body was: same lookup
 // context, with the class's own members.
 constexpr int at_namespace_scope = 5;
-consteval auto uses_context(std::meta::info) -> seq {
-  return ^^{ int v = at_namespace_scope; int w = v; };
+consteval auto uses_context(std::meta::info p) -> seq {
+  return as_class(p, ^^{ int v = at_namespace_scope; int w = v; });
 }
-struct(uses_context) Ctx {};
+@uses_context struct Ctx {};
 static_assert(Ctx{}.w == 5);

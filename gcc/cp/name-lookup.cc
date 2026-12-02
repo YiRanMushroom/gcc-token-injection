@@ -7329,7 +7329,12 @@ namespace_hints::namespace_hints (location_t loc, tree name)
 	    {
 	      if (TREE_CODE (decl) == NAMESPACE_DECL
 		  && !DECL_NAMESPACE_ALIAS (decl)
-		  && !DECL_NAMESPACE_INLINE_P (decl))
+		  && !DECL_NAMESPACE_INLINE_P (decl)
+		  /* X2: not the reserved namespace of decorated
+		     prototypes.  */
+		  && !(DECL_NAME (decl)
+		       && id_equal (DECL_NAME (decl),
+				    "__details_metafunction_generated")))
 		children.safe_push (decl);
 
 	      /* Look for exact matches for NAME within scoped enums.

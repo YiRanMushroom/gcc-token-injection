@@ -8,8 +8,14 @@
 using seq = std::meta::token_sequence;
 constexpr auto ctx = std::meta::access_context::unchecked();
 
+// Decorators return declarations: the class definition with the
+// prototype's name around BODY.
+consteval std::meta::token_sequence as_class(std::meta::info p, std::meta::token_sequence body) {
+  return ^^{ struct \(std::meta::id(identifier_of(p))) { \(body) }; };
+}
+
 consteval seq keep_proto(std::meta::info proto) {
-  return ^^{ using proto_type = \(proto); int v; };
+  return as_class(proto, ^^{ using proto_type = \(proto); int v; });
 }
 
 consteval bool lists_reserved(std::meta::info scope) {
@@ -21,8 +27,8 @@ consteval bool lists_reserved(std::meta::info scope) {
 }
 
 namespace ns {
-  struct(keep_proto) Point { int x; };
-  struct(keep_proto, keep_proto) Twice { };
+  @keep_proto struct Point { int x; };
+  @keep_proto @keep_proto struct Twice { };
 }
 
 // Namespace scope: ns::__details_metafunction_generated::__N::Point.
@@ -49,7 +55,7 @@ static_assert(parent_of(parent_of(stage1)) == parent_of(parent_of(stage2)));
 struct Outer {
   static constexpr int k = 3;
   int data;
-  struct(keep_proto) Inner { int a[k]; };
+  @keep_proto struct Inner { int a[k]; };
 };
 constexpr auto iproto = dealias(^^Outer::Inner::proto_type);
 static_assert(identifier_of(iproto) == "Inner");
@@ -64,7 +70,7 @@ static_assert(sizeof(Outer) == sizeof(int));
 // Block scope: local classes keep the function as their scope (their
 // discriminators make the manglings differ).
 int local() {
-  struct(keep_proto) Local { int z; };
+  @keep_proto struct Local { int z; };
   static_assert(parent_of(dealias(^^Local::proto_type)) == parent_of(^^Local));
   static_assert(dealias(^^Local::proto_type) != ^^Local);
   return 0;

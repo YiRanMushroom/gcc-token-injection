@@ -14,8 +14,9 @@ Sections: X1 (token reflections, a project extension with its own flag
 follow-up and the rounds 2026-12-01 b and 2026-12-02 of the mainline, then
 the branches merged into the integration tree in merge order (M6, X5,
 M10, X4), the integration notes, the mainline round 2026-12-02 b, and
-last X2 (class(metafn), flag
-`-fmetaclass`). The X1 section was written
+X2 (class(metafn), flag
+`-fmetaclass`) and last X2 round 1, decorators, which replace the
+class(metafn) syntax. The X1 section was written
 on a tree without injection; see "After the integration merge" at its end.
 
 ## X1: token reflections (project extension)
@@ -3201,6 +3202,10 @@ could only replace the `a++` node: `(a.v + 1) * 2` instead of
 
 ## X2: `class(metafn) Name { ... }` (project extension)
 
+**Superseded syntax**: `class(metafn)` was replaced by decorators
+(`@metafn struct Name`), section "X2 round 1" at the end. The
+machinery below is what decorators use for classes.
+
 Branch `x2-metaclass` on the integration tip `222ff182686`. Plan §3.4,
 milestones row X2, with the user decisions of 2026-12-02 (any callable
 constant expression, chains, class templates per instantiation, no
@@ -3384,3 +3389,116 @@ splicing needed nothing in X2. Checked by `metaclass/integration-macros.C`:
   template is rejected at its instantiation, as in an ordinary template.
   The prototype's member templates are never instantiated, so the error
   appears once.
+
+## X2 round 1: decorators `@E declaration` (replace `class(metafn)`)
+
+Branch `decorators` on the mainline tip `453c07dc650`, user decisions of
+2026-12-02. **The `class(metafn)` / `struct(...)` / `union(...)` syntax
+is removed**; everything the X2 section above describes is reached with
+decorators now, with the changes listed here. Where this section and the
+X2 section disagree, this section is current. Tests: `g++.dg/decorators/`
+(the former `metaclass/` directory, every test migrated).
+
+Flag: still `-fmetaclass` (implies `-ftoken-injection`); it now means
+decorators, and also makes the main buffer's pristine copy that
+`declaration_tokens_of` reads. Macro `__cpp_impl_metaclass` unchanged.
+
+### What exists
+
+| Construct | Status |
+|---|---|
+| `@E1 @E2 ... declaration` | `E` is a postfix-expression (`@f`, `@ns::f`, `@with_mixins<A, B>`, `@make(1, 2)`; anything else in parentheses: `@(&f)`, `@(c ? f : g)`) called with one `std::meta::info`, giving a `token_sequence`, as for `class(metafn)` |
+| order | `@a @b decl` is `a(b(decl))`: the decorator nearest the declaration runs first (Python) |
+| replace | the written declaration is a hidden prototype; the last result is parsed where the declaration was written and may declare zero, one or several things (the decorator writes the class-key, the base-clause, the name) |
+| classes, structs, unions | at namespace scope, class scope (nested classes) and block scope (local classes) |
+| class templates | `template <class T> @value struct Box { ... };` (decorator after the template-head): transformed once per instantiation, as before |
+| `@value template <class T> struct Box` | decorator before the template-head = transform the template itself: reserved, error "decorators that transform a template are not implemented yet" (the template is then declared without the decorators) |
+| non-template functions | declarations and definitions at namespace scope; member functions at class scope (`scopes.C`); a decorator applies only to the declaration it follows, not to other overloads |
+| alias-declarations | `@m using T = ...;` at namespace and class scope |
+| `std::meta::declaration_tokens_of(info)` (with `-fmetaclass`) | the declaration of a decorated prototype as written after its decorators: a class with its head, body, declarators and `;`; a function declaration with `;` or a definition with its body; an alias-declaration with `;`. For an intermediate prototype, the previous decorator's whole result. Throws `std::meta::exception` for anything else |
+| not implemented (error "decorators on X are not implemented yet") | variables, enumerations, namespaces; templates other than class templates (function and variable templates after the template-head; concepts and everything before a template-head); at block scope anything but a class |
+| `sorry` | decorators inside a templated entity (a member of a class template, a local class of a function template) |
+
+Exit examples (run tests): `exit-interface.C`, `exit-logged.C` (wraps a
+function: re-emits its body with `function_body_of`/`body_tokens_of`
+under `__logged_compute` and defines `compute` as a logging wrapper),
+`exit-derive.C` (`@with_eq`: `declaration_tokens_of` + an `operator==`),
+`exit-order.C` (`@append(1) @append(2)`), `exit-alias.C`,
+`exit-template.C` (`template <class T> @value struct Box`), and the
+migrated `exit-value.C`, `exit-mixins.C`, `exit-chain.C`.
+
+### How it works (`cp/parser.cc`)
+
+- **Lexing**: libcpp always made `@` a `CPP_ATSIGN`; `c_lex_with_flags`
+  reported it as a stray character in C++. With `-fmetaclass` (and not
+  Objective-C++, where `@` keeps its meaning) it is passed to the parser.
+  Without the flag nothing changes ("stray '@' in program").
+- **Where**: `cp_parser_declaration` (namespace scope),
+  `cp_parser_member_declaration` (class scope) and `cp_parser_statement`
+  (block scope) start `cp_parser_decorated_declaration` when the next
+  token is `@`; `cp_parser_single_declaration` (the declaration after a
+  template-head) takes decorators before a class-key and leaves them in
+  `metaclass_pending` for the class-head.
+- **The prototype is parsed in place** from the written tokens, inside a
+  reserved scope that is entered around one ordinary declaration parse:
+  at namespace scope `push_namespace` of the reserved namespace and a new
+  `__N` (`cp_metaclass_push_reserved_namespace`), then
+  `cp_parser_declaration`; at class scope a new reserved nested class is
+  begun (`cp_metaclass_begin_reserved_class`), then
+  `cp_parser_member_declaration`, then `finish_struct`. So the
+  prototype is an ordinary class, function or alias of that scope, with
+  its name; lookup from it reaches the enclosing scopes because the
+  reserved scopes are nested in them; X1 records its parts (main buffer).
+  `cp_metaclass_find_prototype` then picks what the declaration declared
+  (a class before a function before an alias) and gives the "not
+  implemented" errors for other kinds. At block scope a namespace cannot
+  be entered: there the class-head makes a hidden class as before
+  (`metaclass_pending`, `metaclass_hidden_next`).
+- **The chain** (`cp_metaclass_chain`): each result but the last is
+  parsed in a new reserved scope of the same kind
+  (`cp_parser_metaclass_stage`) and the entity there with the
+  prototype's name is the next prototype (error "the result of the
+  decorator does not declare 'N'" if none). At block scope and in class
+  templates every result but the last must be one class definition; its
+  member-specification is parsed with the copied class-head as before
+  (`cp_metaclass_run`, `cp_metaclass_class_body`).
+- **The final result** (`cp_parser_metaclass_final`) is materialized like
+  an injection and parsed with the loop of the scope: declaration-seq,
+  member-specification or statement-seq. Diagnostics in it have "in token
+  sequence injected here" at the first `@`.
+- **Class templates** (decorator after the template-head): as before;
+  each decorator's result must be one class definition, whose
+  member-specification becomes the specialization's members (bases come
+  from the template's head).
+- **Declaration tokens**: `cp_pristine_tokens (first, last)` over the
+  written declaration (pristine copies of the main buffer and of injected
+  buffers are now made with `-fmetaclass` too), recorded in
+  `metaclass_decl_tokens`; an intermediate prototype records the result it
+  came from; a hidden prototype parsed from a copied head and body
+  (template, block scope) records those tokens. Query: metafunction
+  `__declaration_tokens`, `token_reflection_of` kind 9.
+- **Errors**: a decorator that throws, does not give a `token_sequence`,
+  or whose intermediate result fails stops the chain with the error at the
+  first `@`; the declaration is then parsed **as written** (its recorded
+  tokens) so that later uses do not cascade. Class templates get no
+  members as before.
+- `members_of` of a namespace and the "did you mean" suggestions skip the
+  reserved namespace.
+
+### Decisions
+
+| Point | Choice |
+|---|---|
+| Grammar of `E` | postfix-expression (so `@f struct S`, `@f(1) int g()`, `@a<b> using T = ...` read naturally); other expressions in parentheses |
+| `@` before or after the template-head | after: per instantiation (round 1); before: transform the template, reserved (user decision) |
+| Result of the last decorator | declarations parsed at the place of the declaration; nothing is added implicitly (the decorator writes class-key, bases, attributes; `declaration_tokens_of` gives the original for re-emission) |
+| Intermediate prototypes | the entity of the same name in the parsed result; other declarations of the result stay in its reserved scope |
+| Declarators after a decorated class (`@m struct S { } s;`) | part of the written declaration: they declare an object of the prototype in the reserved scope; re-emitted with `declaration_tokens_of` they declare it for the real class (`class-head-extras.C`) |
+| Member functions | supported as prototypes in a reserved nested class (their bodies wait for the outermost class, so the decorator sees declarations only) |
+| Prototype of a function | a function in a reserved namespace with internal linkage; it can be called (`[: proto :](...)`); `function_body_of` works with `-ftoken-reflections` |
+| `declaration_tokens_of` availability | with `-fmetaclass` (the only flag that makes prototypes) |
+| ObjC++ | decorators are not available (`@` keeps its Objective-C meaning) |
+
+### Known limits
+
+KNOWN_ISSUES 204-207.

@@ -1,4 +1,4 @@
-// X2 exit — a class template with class(value): at each instantiation the written body is parsed as a prototype for the specialization and value's tokens become its members
+// X2 decorators exit — template <class T> @value struct Box (decorator after the template-head): at each instantiation the written body is parsed as a prototype for the specialization and value's tokens become its members
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -21,7 +21,7 @@ consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
     params += ^^{ \(type_of(m)) \(id) };
     inits += ^^{ \(member)(\(id)) };
   }
-  return ^^{
+  return ^^{ struct \(name) {
   private:
     \(data)
   public:
@@ -29,11 +29,11 @@ consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
     \(getters)
     constexpr bool operator==(const \(name)&) const = default;
     constexpr auto operator<=>(const \(name)&) const = default;
-  };
+  }; };
 }
 
 template <class T>
-struct(value) Box {
+@value struct Box {
   T v;
   int tag;
 };
@@ -49,7 +49,7 @@ static_assert(template_of(^^Box<int>) == ^^Box);
 template <class... Ts>
 struct Tuple;
 template <class A, class B>
-struct(value) Pair {
+@value struct Pair {
   A first;
   B second;
 };

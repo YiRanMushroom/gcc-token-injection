@@ -1,44 +1,49 @@
-// project extension (milestones-r1.md X2) — class(metafn) Name { }: the written body is parsed as a hidden prototype class, metafn(^^prototype) returns tokens, and those tokens are parsed as the body of the real class Name
-// The metafunction decides everything that is in Name: a member of the
-// prototype that it does not write out again is not there.
+// X2 decorators — @m struct Name { }: the written class is a hidden prototype, m(^^prototype) returns tokens, and those tokens are parsed where the class was written; they may declare zero, one or several things
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 #include <type_traits>
 
+using seq = std::meta::token_sequence;
+
+// `struct Name { BODY };` for the prototype's name.
+consteval seq as_class(std::meta::info proto, seq body) {
+  return ^^{ struct \(std::meta::id(identifier_of(proto))) { \(body) }; };
+}
+
 // Ignores the prototype.
-consteval auto fixed(std::meta::info) -> std::meta::token_sequence {
-  return ^^{
+consteval auto fixed(std::meta::info proto) -> seq {
+  return as_class(proto, ^^{
     int x = 1;
     int y = 2;
     constexpr int sum() const { return x + y; }
     static constexpr int dims = 2;
-  };
+  });
 }
 
 // Writes the prototype's data members out again and adds a member function.
-consteval auto with_count(std::meta::info proto) -> std::meta::token_sequence {
-  std::meta::token_sequence body = ^^{ };
+consteval auto with_count(std::meta::info proto) -> seq {
+  seq body = ^^{ };
   int n = 0;
   for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked())) {
     body += ^^{ \(type_of(m)) \(std::meta::id(identifier_of(m))) {}; };
     ++n;
   }
   body += ^^{ static constexpr int member_count() { return \(n); } };
-  return body;
+  return as_class(proto, body);
 }
 
-// An empty result: an empty class.
-consteval auto drop(std::meta::info) -> std::meta::token_sequence { return ^^{ }; }
+// An empty class of the same name.
+consteval auto empty(std::meta::info proto) -> seq { return as_class(proto, ^^{ }); }
 
-struct(fixed) Point { };
-struct(with_count) Pair {
+@fixed struct Point { };
+@with_count struct Pair {
   int first;
   double second;
   void not_copied() {}
 };
-struct(drop) Nothing { int ignored; };
+@empty struct Nothing { int ignored; };
 
 // Name is an ordinary class: not an alias, not a specialization of anything.
 static_assert(std::is_class_v<Point> and std::is_aggregate_v<Point>);
@@ -51,27 +56,38 @@ static_assert(p.sum() == 7);
 static_assert(std::is_same_v<decltype(Pair::first), int>);
 static_assert(std::is_same_v<decltype(Pair::second), double>);
 static_assert(Pair::member_count() == 2);
-static_assert(members_of(^^Pair, std::meta::access_context::unchecked()).size() >= 3);
 template <class T> concept has_not_copied = requires (T t) { t.not_copied(); };
 static_assert(not has_not_copied<Pair>);
 static_assert(std::is_empty_v<Nothing>);
 
-// The class-key of the head is the class-key of Name: default access of the
-// returned body follows it.
-// Decided: access in the returned body starts at the default of the class-key;
-// the prototype access specifiers are not carried over. The metafunction
-// writes `public:` itself, or asks
-// is_public(m) and so on.
-consteval auto counter(std::meta::info) -> std::meta::token_sequence {
+// The decorator writes the class-key: class gives private by default.
+consteval auto counter(std::meta::info proto) -> seq {
   return ^^{
-    int n = 0;
-  public:
-    void bump() { ++n; }
-    int value() const { return n; }
+    class \(std::meta::id(identifier_of(proto))) {
+      int n = 0;
+    public:
+      void bump() { ++n; }
+      int value() const { return n; }
+    };
   };
 }
-class(counter) Counter { };
+@counter class Counter { };
 static_assert(not std::is_aggregate_v<Counter>);
+
+// Zero declarations: the name is not declared at all.
+consteval auto erase(std::meta::info) -> seq { return ^^{ }; }
+@erase struct Gone { };
+
+// Several declarations.
+consteval auto with_factory(std::meta::info proto) -> seq {
+  auto name = std::meta::id(identifier_of(proto));
+  return ^^{
+    \(as_class(proto, ^^{ int v = 7; }))
+    constexpr \(name) \(std::meta::id("make_", identifier_of(proto)))() { return {}; }
+  };
+}
+@with_factory struct Widget { };
+static_assert(make_Widget().v == 7);
 
 // Usable like any class afterwards.
 struct Derived : Point { int z = 3; };

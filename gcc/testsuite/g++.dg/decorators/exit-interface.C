@@ -1,4 +1,4 @@
-// X2 exit — P0707's `interface`: every member function of the prototype becomes pure virtual and a virtual destructor is added
+// X2 decorators exit — P0707's interface as @interface: every member function of the prototype becomes pure virtual and a virtual destructor is added
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -26,10 +26,10 @@ consteval auto interface(std::meta::info proto) -> std::meta::token_sequence {
   }
   // The class's own name is written as a name: identifier_of(proto) is `Shape`.
   body += ^^{ virtual ~\(std::meta::id(identifier_of(proto)))() = default; };
-  return body;
+  return ^^{ struct \(std::meta::id(identifier_of(proto))) { \(body) }; };
 }
 
-class(interface) Shape {
+@interface class Shape {
   int area() const;
   void scale_by(double factor);
 };

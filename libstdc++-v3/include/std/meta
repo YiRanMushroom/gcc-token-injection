@@ -1273,6 +1273,18 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 						__receiver._M_info()));
     }
 
+#ifdef __cpp_impl_metaclass
+    // Decorators (project extension, -fmetaclass).
+    consteval info __declaration_tokens(info);
+
+    /// The declaration of a decorated prototype as written (after its
+    /// decorators): a class definition, a function declaration or
+    /// definition, an alias-declaration.
+    consteval token_sequence
+    declaration_tokens_of(info __r)
+    { return token_sequence(__token_tag(), __declaration_tokens(__r)); }
+#endif
+
 #ifdef __cpp_impl_token_reflections
     // Token reflections (project extension, -ftoken-reflections): parts of
     // a declaration as the tokens that were written.
