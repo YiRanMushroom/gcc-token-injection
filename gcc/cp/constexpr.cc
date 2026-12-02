@@ -3050,6 +3050,11 @@ static GTY(()) tree pending_injections;
    queue injections.  */
 int cxx_decorator_evaluation;
 
+/* While a void decorator is evaluated: the namespace enclosing the
+   decorated declaration (for a member, the outermost class), where the
+   statements queued by at_runtime are parsed.  */
+tree cxx_at_runtime_namespace;
+
 /* Return the token sequences queued by the consteval block evaluated
    last and forget them.  */
 
@@ -3068,12 +3073,15 @@ cxx_take_pending_injections (void)
 
 static tree
 cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
-		   bool *overflow_p, tree *jump_target)
+		   bool *overflow_p, tree *jump_target,
+		   int code = CP_BUILT_IN_ANNOTATE)
 {
   location_t loc = EXPR_LOCATION (t);
+  /* annotate, annotate (e, v, true) or deannotate.  */
+  const char *name = code == CP_BUILT_IN_DEANNOTATE ? "deannotate" : "annotate";
   if (!call_stack.is_empty ())
     if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
-      if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), "annotate"))
+      if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), name))
 	loc = EXPR_LOCATION (call_stack.last ());
   tree args[2];
   for (int i = 0; i < 2; ++i)
@@ -3094,8 +3102,8 @@ cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
   if (!ctx->global->consteval_block)
     {
       if (!ctx->quiet)
-	error_at (loc, "%<annotate%> not evaluated from %<consteval%> block, "
-		  "decorator or macro");
+	error_at (loc, "%qs not evaluated from %<consteval%> block, "
+		  "decorator or macro", name);
       *non_constant_p = true;
       return t;
     }
@@ -3108,15 +3116,19 @@ cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
 	  && !VAR_P (REFLECT_EXPR_HANDLE (args[1]))))
     {
       if (!ctx->quiet)
-	error_at (loc, "second argument of %<annotate%> does not represent "
-		  "a value");
+	error_at (loc, "second argument of %qs does not represent "
+		  "a value", name);
       *non_constant_p = true;
       return t;
     }
   /* The call has an effect each time, do not cache the caller.  */
   ctx->global->state_dependent = true;
-  if (!cp_annotate_entity (loc, REFLECT_EXPR_HANDLE (args[0]),
-			   REFLECT_EXPR_HANDLE (args[1])))
+  if (code == CP_BUILT_IN_DEANNOTATE
+      ? !cp_deannotate_entity (loc, REFLECT_EXPR_HANDLE (args[0]),
+			       REFLECT_EXPR_HANDLE (args[1]))
+      : !cp_annotate_entity (loc, REFLECT_EXPR_HANDLE (args[0]),
+			     REFLECT_EXPR_HANDLE (args[1]),
+			     code == CP_BUILT_IN_ANNOTATE_DUP))
     {
       *non_constant_p = true;
       return t;
@@ -3198,6 +3210,75 @@ cxx_eval_queue_injection (const constexpr_ctx *ctx, tree t, bool ns_p,
   tree e = build_min_nt_loc (loc, COMPOUND_EXPR, ns, seq);
   ctx->global->injection_queue
     = tree_cons (NULL_TREE, e, ctx->global->injection_queue);
+  return void_node;
+}
+
+/* Evaluate the call T to __builtin_at_runtime (seq, allow_dup): queue the
+   statements SEQ to run during dynamic initialization.  Allowed where
+   queue_injection is; the entry goes on the injection queue (with
+   ALLOW_DUP as its TREE_PURPOSE) and is taken out of it when the
+   evaluation succeeds (cp_queue_at_runtime).  */
+
+static tree
+cxx_eval_at_runtime (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
+		     bool *overflow_p, tree *jump_target)
+{
+  location_t loc = EXPR_LOCATION (t);
+  if (!call_stack.is_empty ())
+    if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
+      if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), "at_runtime"))
+	loc = EXPR_LOCATION (call_stack.last ());
+  tree args[2];
+  for (int i = 0; i < 2; ++i)
+    {
+      args[i] = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, i),
+					      vc_prvalue, non_constant_p,
+					      overflow_p, jump_target);
+      if (*jump_target)
+	return NULL_TREE;
+      if (*non_constant_p)
+	return t;
+    }
+  if (ctx->manifestly_const_eval == mce_unknown)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  tree seq = token_seq_of_value (args[0]);
+  if (!seq)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "argument of %<at_runtime%> is not a token sequence");
+      *non_constant_p = true;
+      return t;
+    }
+  if (!ctx->global->consteval_block)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "%<at_runtime%> not evaluated from %<consteval%> "
+		  "block, decorator or macro");
+      *non_constant_p = true;
+      return t;
+    }
+  ctx->global->state_dependent = true;
+  /* The statements are parsed in the namespace enclosing the consteval
+     block, or the declaration being decorated, or (macro) where the
+     evaluation happens.  */
+  tree cb = ctx->global->consteval_block;
+  tree lam;
+  tree ns;
+  if (LAMBDA_FUNCTION_P (cb)
+      && (lam = CLASSTYPE_LAMBDA_EXPR (CP_DECL_CONTEXT (cb)))
+      && LAMBDA_EXPR_CONSTEVAL_BLOCK_P (lam))
+    ns = decl_namespace_context (cb);
+  else if (cxx_decorator_evaluation && cxx_at_runtime_namespace)
+    ns = cxx_at_runtime_namespace;
+  else
+    ns = current_namespace;
+  tree e = build_min_nt_loc (loc, COMPOUND_EXPR, ns, seq);
+  ctx->global->injection_queue
+    = tree_cons (integer_zerop (args[1]) ? boolean_false_node
+		 : boolean_true_node, e, ctx->global->injection_queue);
   return void_node;
 }
 
@@ -3339,8 +3420,14 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
 					 jump_target);
 
       case CP_BUILT_IN_ANNOTATE:
+      case CP_BUILT_IN_ANNOTATE_DUP:
+      case CP_BUILT_IN_DEANNOTATE:
 	return cxx_eval_annotate (ctx, t, non_constant_p, overflow_p,
-				  jump_target);
+				  jump_target, DECL_FE_FUNCTION_CODE (fun));
+
+      case CP_BUILT_IN_AT_RUNTIME:
+	return cxx_eval_at_runtime (ctx, t, non_constant_p, overflow_p,
+				    jump_target);
 
       case CP_BUILT_IN_IMMEDIATE_INJECTION:
 	return cxx_eval_immediate_injection (ctx, t, non_constant_p,
@@ -12426,7 +12513,24 @@ cxx_eval_outermost_constant_expr (tree t, bool allow_non_constant,
   /* Hand the token sequences queued by a consteval block over to the
      parser; they are dropped if the evaluation failed.  */
   if (global_ctx.injection_queue && !non_constant_p)
-    pending_injections = nreverse (global_ctx.injection_queue);
+    {
+      /* The at_runtime entries (TREE_PURPOSE set) go to their own queue,
+	 in the order of the calls.  */
+      tree q = NULL_TREE;
+      for (tree e = nreverse (global_ctx.injection_queue), n; e; e = n)
+	{
+	  n = TREE_CHAIN (e);
+	  if (TREE_PURPOSE (e))
+	    cp_queue_at_runtime (TREE_VALUE (e),
+				 TREE_PURPOSE (e) == boolean_true_node);
+	  else
+	    {
+	      TREE_CHAIN (e) = q;
+	      q = e;
+	    }
+	}
+      pending_injections = nreverse (q);
+    }
 
   /* Unshare the result.  */
   bool should_unshare = true;

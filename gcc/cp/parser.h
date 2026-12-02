@@ -161,6 +161,9 @@ struct GTY(()) injected_buffer {
   tree macro_fn;
   /* The final result of the decorators of a declaration.  */
   bool decorator;
+  /* The statements queued by std::meta::at_runtime, in the variable that
+     runs them.  */
+  bool at_runtime;
 };
 
 struct cp_token_ident

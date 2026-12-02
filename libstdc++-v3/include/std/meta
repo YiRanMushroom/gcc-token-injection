@@ -1245,9 +1245,30 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     // X2: add the annotation __value (a reflection of a value, as
     // reflect_constant gives) to __entity, as if [[=v]] had been written on
     // its declaration; nothing if an equal annotation is already there.
+    // With __allow_duplicates, the annotation is added even if an equal
+    // one is there.
     consteval void
-    annotate(info __entity, info __value)
-    { __builtin_annotate(__entity, __value); }
+    annotate(info __entity, info __value, bool __allow_duplicates = false)
+    {
+      if (__allow_duplicates)
+	__builtin_annotate_dup(__entity, __value);
+      else
+	__builtin_annotate(__entity, __value);
+    }
+
+    // Remove every annotation of __entity equal to __value (written in the
+    // source or added by annotate); nothing if there is none.
+    consteval void
+    deannotate(info __entity, info __value)
+    { __builtin_deannotate(__entity, __value); }
+
+    // Run the statements __stmts during the dynamic initialization of the
+    // translation unit (in no guaranteed order).  Without
+    // __allow_duplicates, nothing if an equal token sequence was queued by
+    // at_runtime before in this translation unit.
+    consteval void
+    at_runtime(token_sequence __stmts, bool __allow_duplicates = true)
+    { __builtin_at_runtime(__stmts._M_info(), __allow_duplicates); }
 
     /// Parse a token sequence now, in the context of the consteval block
     /// being evaluated (project extension).

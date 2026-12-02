@@ -1894,3 +1894,18 @@ interface only; the structured interface carries bound elements both ways.
      `std::meta::annotate` works there, and what it adds to the prototype
      is carried like written annotations; `queue_injection` there is an
      error ("in a decorator that returns a result").
+
+## deannotate, allow_duplicates, at_runtime (2026-12-02)
+
+308. **deannotate is not supported on class templates** (they are not
+     annotatable on this base either, 284); a specialization can be
+     deannotated.
+309. **at_runtime statements see the names of a namespace (enclosing the
+     consteval block, the decorated declaration or the macro expansion) at
+     the end of the translation unit**: not the local names of a
+     block-scope consteval block or of the function a macro is expanded
+     in, nor the members of an enclosing class, unless interpolated.
+310. **at_runtime in a module interface or header unit** is untested; the
+     variables are made where the translation unit is parsed.
+311. **at_runtime (seq, false) compares with every sequence queued in the
+     translation unit**, linearly.

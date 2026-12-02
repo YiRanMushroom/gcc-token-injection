@@ -5970,6 +5970,28 @@ cxx_init_decl_processing (void)
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      /* consteval void __builtin_annotate_dup (info entity, info value);
+	 consteval void __builtin_deannotate (info entity, info value);
+	 consteval void __builtin_at_runtime (info seq, bool allow_dup);  */
+      fn = add_builtin_function ("__builtin_annotate_dup", ftype,
+				 CP_BUILT_IN_ANNOTATE_DUP,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      fn = add_builtin_function ("__builtin_deannotate", ftype,
+				 CP_BUILT_IN_DEANNOTATE,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      fn = add_builtin_function ("__builtin_at_runtime",
+				 build_function_type_list (void_type_node,
+							   meta_info_type_node,
+							   boolean_type_node,
+							   NULL_TREE),
+				 CP_BUILT_IN_AT_RUNTIME,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
 
       /* M4, M5: consteval void __builtin_immediate_injection (info seq);
 	 consteval info __builtin_macro_expansion_context ();
