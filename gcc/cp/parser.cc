@@ -40194,6 +40194,15 @@ cp_metaclass_run_void (tree voids, tree entity, tree args, location_t loc,
 	}
 	if (error_operand_p (call))
 	  continue;
+	if (member_p && !VOID_TYPE_P (TREE_TYPE (call)))
+	  {
+	    auto_diagnostic_group d;
+	    error_at (loc, "decorators that replace a member of a class "
+		      "template are not implemented yet");
+	    inform (loc, "a decorator that returns %<void%> runs on the "
+		    "member of each instantiation of the class");
+	    continue;
+	  }
 	temp_override<int> ov (cxx_decorator_evaluation, 1);
 	cxx_constant_value (call);
       }
@@ -41046,20 +41055,11 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
       && current_class_type
       && CLASSTYPE_TEMPLATE_INFO (current_class_type))
     {
-      tree tvoids = NULL_TREE;
-      tree texprs = cp_metaclass_split_void (exprs, &tvoids, loc);
-      if (TREE_VEC_LENGTH (texprs) != 0)
-	{
-	  auto_diagnostic_group d;
-	  error_at (loc, "decorators that replace a member of a class "
-		    "template are not implemented yet");
-	  inform (loc, "a decorator that returns %<void%> runs on the member "
-		  "of each instantiation of the class");
-	  cp_parser_member_declaration (parser);
-	  decorator_roots->truncate (roots);
-	  return;
-	}
-      vec_safe_push (decorator_roots, tvoids);
+      /* Whether a decorator returns void may depend on the template
+	 parameters (a lambda in its operand): all of them are taken as
+	 void here, and one that does not return void is an error at the
+	 instantiation (cp_metaclass_run_void).  */
+      tree tvoids = exprs;
       tree cls = current_class_type;
       tree mark = cp_decorated_mark (where);
       cp_parser_member_declaration (parser);
