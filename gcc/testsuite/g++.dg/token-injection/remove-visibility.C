@@ -1,4 +1,4 @@
-// std::meta::remove takes effect at once: later queries in the same evaluation (members_of, a qualified reflection) and in later consteval blocks see the member gone; unqualified names in the class body no longer find it, and a member of a base class it hid is found again.  is_open is true for a class being defined (also in a nested class and at the closing brace), false once it is complete, and true for a function not defined yet.
+// std::meta::remove takes effect at once: later queries in the same evaluation (members_of, a qualified reflection) and in later consteval blocks see the member gone; unqualified names in the class body no longer find it, and a member of a base class it hid is found again.  is_open is true for a class being defined (also in a nested class and at the closing brace), false once it is complete, and for a function only while its body can still be set (a member whose in-class body is not parsed yet, not a function that is merely declared).
 // { dg-do compile }
 // { dg-options "-std=c++26 -ftoken-injection" }
 
@@ -66,12 +66,12 @@ static_assert (is_open (^^D::In));
 static_assert (sizeof (D::In) > 0 && !is_open (^^D::In));
 static_assert (!is_open (^^B));
 static_assert (!is_open (^^int));
-static_assert (is_open (^^D::fn));
+static_assert (!is_open (^^D::fn));
 
 void declared ();
 void defined () { }
 void deleted () = delete;
-static_assert (is_open (^^declared));
+static_assert (!is_open (^^declared));
 static_assert (!is_open (^^defined));
 static_assert (!is_open (^^deleted));
 

@@ -1,4 +1,4 @@
-// std::meta::remove errors: a member of a class that is already complete (with a note where it was completed, also for a specialization), a base class relationship, a namespace, a class that is not a member, an enumerator, a value, the null reflection, a member removed before, an annotation removed before, a nested class that is being defined, a member of an anonymous union, a namespace-scope function (not supported yet), and remove outside an evaluation that may have effects.
+// std::meta::remove errors: a member of a class that is already complete (with a note where it was completed, also for a specialization), a base class relationship, a namespace, a class that is not a member, an enumerator, a value, the null reflection, a member removed before, an annotation removed before, a nested class that is being defined, a member of an anonymous union, a namespace-scope function (outside its own decorators), and remove outside an evaluation that may have effects.
 // { dg-do compile }
 // { dg-options "-std=c++26 -ftoken-injection" }
 
@@ -41,9 +41,9 @@ Tmpl<int> ti;  // { dg-message "'Tmpl<int>' completed here" }
 consteval { remove (^^Tmpl<int>::t); }  // { dg-error "cannot remove a member of a class that is already complete" }
 
 void ns_fn (int);
-consteval { remove (^^ns_fn); }  // { dg-error "removing a namespace-scope function \\('void ns_fn\\(int\\)'\\) is not supported yet" }
+consteval { remove (^^ns_fn); }  // { dg-error "cannot remove 'void ns_fn\\(int\\)' here: a namespace-scope function can only be removed by its own decorators" }
 int ns_var;
-consteval { remove (^^ns_var); }  // { dg-error "'ns_var' is not a member of a class and cannot be removed" }
+consteval { remove (^^ns_var); }  // { dg-error "cannot remove 'ns_var' here: a namespace-scope variable can only be removed by its own decorators" }
 
 struct C
 {

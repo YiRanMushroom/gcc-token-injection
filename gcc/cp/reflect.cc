@@ -2727,6 +2727,12 @@ eval_type_of (location_t loc, const constexpr_ctx *ctx, tree r,
   if (!has_type (r, kind))
     return throw_exception (loc, ctx, "reflection does not have a type",
 			    fun, non_constant_p, jump_target);
+  /* A variable whose initializer has not been parsed yet (its decorators
+     run before it): its placeholder type is not deduced.  */
+  if (kind == REFLECT_UNDEF && VAR_P (r) && undeduced_auto_decl (r))
+    return throw_exception (loc, ctx, "the type of the variable is not "
+			    "deduced yet (its initializer has not been "
+			    "parsed)", fun, non_constant_p, jump_target);
   return get_reflection_raw (loc, type_of (r, kind));
 }
 
@@ -3388,6 +3394,22 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
       ok = kind == REFLECT_UNDEF;
       msg = ("reflection does not represent a declaration whose tokens are "
 	     "recorded (a decorated prototype)");
+      break;
+    case 10:
+      /* __initializer_tokens.  */
+      ok = (kind == REFLECT_UNDEF
+	    && (VAR_P (r) || TREE_CODE (r) == FIELD_DECL));
+      if (!ok)
+	msg = "reflection does not represent a variable or data member";
+      else
+	{
+	  if (tree t = cp_initializer_tokens (loc, r))
+	    return t;
+	  return throw_exception (loc, ctx, "the initializer is not recorded "
+				  "(written outside this translation unit or "
+				  "not as an init-declarator)", fun,
+				  non_constant_p, jump_target);
+	}
       break;
     default:
       ok = kind == REFLECT_FUNCTION_BODY;
@@ -4286,7 +4308,7 @@ cp_annotate_entity (location_t loc, tree handle, tree value, bool allow_dup)
 
 /* Remove from the attribute chain of NODE (the main variant of a class or
    enumeration type, or a declaration) every annotation A for which
-   MATCH_P (A) is true; the common part of std::meta::deannotate and
+   MATCH_P (A) is true; the common part of cp_deannotate_entity and
    std::meta::remove of an annotation.  The chain may be shared (variants
    of a class, declarations): the chain after the last matching annotation
    is kept, the part before it is copied without the matching ones; every
@@ -4338,10 +4360,12 @@ remove_annotations_if (tree node, F match_p)
   return n;
 }
 
-/* std::meta::deannotate (entity, value).  Remove every annotation of the
-   entity HANDLE equal to VALUE (same type and value, as for the duplicate
-   check of cp_annotate_entity), written in the source or added by
-   annotate; nothing if there is none.  Returns false after an error.  */
+/* Remove every annotation of the entity HANDLE equal to VALUE (same type
+   and value, as for the duplicate check of cp_annotate_entity), written in
+   the source or added by annotate; nothing if there is none.  Returns
+   false after an error.  (Formerly std::meta::deannotate, which was dropped
+   from <meta>: remove of each matching annotation from annotations_of does
+   the same.  Kept for internal use.)  */
 
 bool
 cp_deannotate_entity (location_t loc, tree handle, tree value)
@@ -4434,6 +4458,26 @@ cp_note_class_completion (tree type, location_t loc)
   class_completion_locs->put (TYPE_UID (TYPE_MAIN_VARIANT (type)), loc);
 }
 
+/* Functions and function templates that duplicate_decls was called for
+   (a redeclaration was tried), with the location of their first
+   declaration, for the note of "it was declared before this
+   declaration".  */
+static hash_map<tree, location_t> *first_decl_locs;
+
+/* duplicate_decls is about to compare a new declaration with the
+   function or function template OLD.  */
+
+void
+cp_note_redeclared (tree old)
+{
+  if (!first_decl_locs)
+    first_decl_locs = new hash_map<tree, location_t> (64);
+  bool existed;
+  location_t &l = first_decl_locs->get_or_insert (old, &existed);
+  if (!existed)
+    l = DECL_SOURCE_LOCATION (old);
+}
+
 /* The declaration that a removal of the entity T is recorded under.  */
 
 static tree
@@ -4495,8 +4539,11 @@ cp_check_removed_use (tree t, location_t loc, tsubst_flags_t complain)
   if (complain & tf_error)
     {
       auto_diagnostic_group d;
-      error_at (loc, "%qD was removed from %qT", removal_key (t),
-		TREE_PURPOSE (r));
+      if (TYPE_P (TREE_PURPOSE (r)))
+	error_at (loc, "%qD was removed from %qT", removal_key (t),
+		  TREE_PURPOSE (r));
+      else
+	error_at (loc, "%qD was removed", removal_key (t));
       inform (EXPR_LOCATION (TREE_VALUE (r)), "removed here");
     }
   return false;
@@ -4515,9 +4562,25 @@ cp_note_removed_name (tree scope, tree name)
     {
       tree d = (*it).first;
       tree cls = TREE_PURPOSE ((*it).second);
-      if (!DECL_P (d) || DECL_NAME (d) != name || !CLASS_TYPE_P (cls)
+      if (!DECL_P (d) || DECL_NAME (d) != name
 	  || (TREE_CODE (d) == FUNCTION_DECL && DECL_TEMPLATE_INFO (d)
 	      && DECL_TEMPLATE_RESULT (DECL_TI_TEMPLATE (d)) == d))
+	continue;
+      /* A namespace-scope function: removed from SCOPE, or from a
+	 namespace enclosing the current one.  */
+      if (TREE_CODE (cls) == NAMESPACE_DECL)
+	{
+	  if (scope && TREE_CODE (scope) == NAMESPACE_DECL
+	      ? scope == cls
+	      : !scope && is_ancestor (cls, current_namespace))
+	    {
+	      inform (EXPR_LOCATION (TREE_VALUE ((*it).second)),
+		      "%qD was removed here", d);
+	      return;
+	    }
+	  continue;
+	}
+      if (!CLASS_TYPE_P (cls))
 	continue;
       bool match = false;
       if (scope && CLASS_TYPE_P (scope))
@@ -4558,7 +4621,7 @@ record_removal (tree key, tree cls, location_t loc,
    2 if it is that one (the same TREE_VALUE, or the same value expression:
    unshare_expr copies the TREE_LISTs of a reflection that is a call
    argument, and stops at a TARGET_EXPR), 1 if the values are equal (same
-   type and value, as for deannotate), else 0.  */
+   type and value, as for cp_deannotate_entity), else 0.  */
 
 static int
 annotation_match (tree k, tree a)
@@ -4633,8 +4696,8 @@ remove_annotation (location_t loc, tree a)
       }
   if (ambiguous)
     {
-      error_at (loc, "cannot tell which entity this annotation belongs to; "
-		"use %<std::meta::deannotate%>");
+      error_at (loc, "cannot tell which entity this annotation belongs to "
+		"(equal annotations on several entities)");
       return false;
     }
   if (!target)
@@ -4790,6 +4853,71 @@ remove_class_member (tree cls, tree field)
     }
 }
 
+/* std::meta::remove of DECL, a namespace-scope function, function
+   template (for a template also its pattern), variable, variable template
+   or alias, at LOC: allowed only from its own decorators at its first
+   declaration (a function's run before its body is parsed, the others
+   right after the declaration), when nothing can have seen it yet.  It is
+   taken out of the bindings of its namespace; the parser drops a
+   function's body (cp_parser_function_definition_after_declarator); a
+   variable is neither initialized nor emitted.  Returns false after an
+   error.  */
+
+static bool
+remove_namespace_function (location_t loc, tree decl)
+{
+  /* The entity the decorators run on: the template for its pattern.  */
+  tree ent = decl;
+  if (TREE_CODE (decl) == FUNCTION_DECL && DECL_LANG_SPECIFIC (decl)
+      && DECL_TEMPLATE_INFO (decl)
+      && TREE_CODE (DECL_TI_TEMPLATE (decl)) == TEMPLATE_DECL
+      && DECL_TEMPLATE_RESULT (DECL_TI_TEMPLATE (decl)) == decl)
+    ent = DECL_TI_TEMPLATE (decl);
+  else if (DECL_LANG_SPECIFIC (decl) && DECL_USE_TEMPLATE (decl))
+    {
+      error_at (loc, "cannot remove %qD: a template specialization cannot "
+		"be removed", decl);
+      return false;
+    }
+  location_t prev = DECL_SOURCE_LOCATION (ent);
+  int how = cp_decorated_removable_p (ent, &prev);
+  if (how == 2)
+    {
+      if (location_t *l = first_decl_locs ? first_decl_locs->get (ent) : NULL)
+	prev = *l;
+      auto_diagnostic_group d;
+      error_at (loc, "cannot remove %qD: it was declared before this "
+		"declaration", ent);
+      inform (prev, "earlier declaration of %qD", ent);
+      return false;
+    }
+  if (how != 1
+      || (VAR_OR_FUNCTION_DECL_P (STRIP_TEMPLATE (ent))
+	  && DECL_LOCAL_DECL_P (STRIP_TEMPLATE (ent))))
+    {
+      tree d = STRIP_TEMPLATE (ent);
+      error_at (loc, "cannot remove %qD here: a namespace-scope %s can only "
+		"be removed by its own decorators, at its first declaration",
+		ent, (TREE_CODE (d) == FUNCTION_DECL ? "function"
+		      : VAR_P (d) ? "variable" : "alias"));
+      return false;
+    }
+  if (!cp_unbind_namespace_function (ent))
+    {
+      error_at (loc, "cannot remove %qD: its binding cannot be undone "
+		"(an imported or exported declaration, or a hidden type of "
+		"the same name)", ent);
+      return false;
+    }
+  if (VAR_OR_FUNCTION_DECL_P (STRIP_TEMPLATE (ent)))
+    cp_forget_removed_decl (STRIP_TEMPLATE (ent));
+  tree ns = CP_DECL_CONTEXT (ent);
+  record_removal (ent, ns, loc);
+  if (TREE_CODE (ent) == TEMPLATE_DECL)
+    record_removal (DECL_TEMPLATE_RESULT (ent), ns, loc);
+  return true;
+}
+
 /* std::meta::remove (r): R (HANDLE, KIND) is an annotation or a member of
    a class that is being defined; remove it.  LOC is the call of remove.
    Returns false after an error.  */
@@ -4824,17 +4952,25 @@ cp_meta_remove (location_t loc, tree handle, reflect_kind kind)
   if (tree r = removal_of (decl))
     {
       auto_diagnostic_group d;
-      error_at (loc, "%qD was already removed from %qT", decl,
-		TREE_PURPOSE (r));
+      if (TYPE_P (TREE_PURPOSE (r)))
+	error_at (loc, "%qD was already removed from %qT", decl,
+		  TREE_PURPOSE (r));
+      else
+	error_at (loc, "%qD was already removed", decl);
       inform (EXPR_LOCATION (TREE_VALUE (r)), "removed here");
       return false;
     }
   tree cls = DECL_CONTEXT (decl);
   if (!cls || !CLASS_TYPE_P (cls))
     {
-      if (DECL_DECLARES_FUNCTION_P (decl) && DECL_NAMESPACE_SCOPE_P (decl))
-	error_at (loc, "removing a namespace-scope function (%qD) is not "
-		  "supported yet", decl);
+      if (DECL_NAMESPACE_SCOPE_P (decl)
+	  && (DECL_DECLARES_FUNCTION_P (decl)
+	      || variable_template_p (decl)
+	      || (VAR_P (decl) && !DECL_LOCAL_DECL_P (decl))
+	      || (TREE_CODE (decl) == TYPE_DECL
+		  && !DECL_IMPLICIT_TYPEDEF_P (decl)
+		  && DECL_ORIGINAL_TYPE (decl))))
+	return remove_namespace_function (loc, decl);
       else
 	error_at (loc, "%qD is not a member of a class and cannot be "
 		  "removed", decl);
@@ -10035,6 +10171,12 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 				    jump_target, fun);
     case METAFN_DECLARATION_TOKENS:
       return eval_token_reflection (loc, ctx, h, kind, 9, non_constant_p,
+				    jump_target, fun);
+    case METAFN_IS_OPEN:
+      return (kind == REFLECT_UNDEF && cp_entity_open_p (h)
+	      ? boolean_true_node : boolean_false_node);
+    case METAFN_INITIALIZER_TOKENS:
+      return eval_token_reflection (loc, ctx, h, kind, 10, non_constant_p,
 				    jump_target, fun);
     case METAFN_CLASS_KEY:
       {

@@ -2034,23 +2034,16 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 354. **Tests waiting for new operations** (dg-skip-if "needs std::meta::<op>
    (open-entity)"; the original test unchanged, to be ported when the
    operation exists):
-   - remove: `basic-needs-remove.C`, `chain-needs-remove.C`,
-     `class-head-extras-needs-remove.C`, `decorator-result-needs-remove.C`,
-     `decorator-result-templates-needs-remove.C`, `exit-alias-needs-remove.C`,
-     `exit-chain.C`, `exit-interface.C`, `exit-template-needs-remove.C`,
-     `exit-value-needs-remove.C`, `exit-variable-needs-remove.C`,
-     `exit-void-order-needs-remove.C`, `neg-templates-needs-remove.C`,
-     `nested-copy-needs-remove.C`;
-   - set_body: `ctor-member-bodies-needs-set_body.C`,
-     `exit-fn-template.C`, `exit-fn-template-fallback.C`,
-     `exit-fn-template-signature.C`, `exit-logged-needs-set_body.C`,
-     `fn-template-template-code-needs-set_body.C`,
-     `integration-friend-macros.C`,
-     `member-template-after-head-needs-set_body.C`,
-     `merge6-member-forms-needs-set_body.C`, `operator-templates.C`,
-     `queue-injection-result-needs-set_body.C`, `scopes-needs-set_body.C`;
-   - set_body and set_initializer: `exit-member-template.C`;
-   - set_initializer: `exit-var-template-needs-set_initializer.C`.
+   - remove: ported in `remove-2` (renamed `-remove.C`, exit-chain.C and
+     exit-interface.C in place); `class-head-extras-needs-remove.C` stays
+     skipped (it drops the declarators after a class);
+   - set_body, set_initializer: ported on branch `set-body` (see
+     IMPLEMENTATION_NOTES "set_body and set_initializer"); still skipped
+     because they change a signature (remove + define_outside):
+     `exit-fn-template-fallback.C`, `exit-fn-template-signature.C`,
+     `exit-member-template-needs-remove.C` (also set_initializer on a
+     static data member template specialization),
+     `operator-templates-needs-remove.C`.
    Several of them also renamed or replaced whole declarations
    (redefine), which no planned operation does exactly; they need a new
    formulation, not only the operation. add_base: no test needed it alone
@@ -2062,6 +2055,13 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
    cannot see or change a variable before it is initialized; set_initializer
    will need a hook after `start_decl`.
 357. **A redeclaration that adds nothing to its scope** is not found by
+359. ~~**One declaration, several declarators**~~ Resolved on branch
+   `set-body` (owner decision): a second declarator in a decorated
+   declaration is an error ("a decorated declaration must declare a
+   single entity; split it into separate declarations").
+360. ~~**Variables are decorated after their initializer**~~ Resolved on
+   branch `set-body`: they are decorated before it (set_initializer).
+361. **A redeclaration that adds nothing to its scope** is not found by
    the fallback: `struct S; @d struct S;` and a decorated member
    redeclaration give "a decorator must be followed by a declaration".
    Namespace-scope function and variable redeclarations are found
@@ -2078,9 +2078,11 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
    or on_finalize.
 329. **Decorator macro attributes are applied after the declaration**
    (`cplus_decl_attributes` on the open entity): attributes that act only
-   when a declaration is made (for example on the layout of a class that is
-   already laid out, or on an already used function) may not take effect;
-   only `[[nodiscard]]` and annotations are tested.
+   when a declaration is made (on an already used function) may not take
+   effect. Linkage, ABI and layout attributes are tested and work
+   (`remove-2`: visibility, section, used, weak, always_inline, noinline,
+   abi_tag, packed, alignas, aligned, deprecated, maybe_unused,
+   constructor, destructor).
 330. **No rollback**: when a decorator fails, the members added by earlier
    decorators stay and the remaining decorators do not run.
 331. **The 256-round limit** is per class and counts rounds, not
@@ -2089,7 +2091,8 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
    `push_to_top_level`; `has_definition` is true there although the body
    has not been parsed yet.
 333. **Function template specializations** (decorators after the head)
-   cannot be changed any more (no transformed form until set_body);
+   cannot change their signature (set_body changes the body, branch
+   `set-body`);
    `decorated_operator_used` (operator expressions) has no test since
    `operator-templates.C` is skipped.
 334. **Project files outside the GCC tree** still use the removed forms or
@@ -2142,10 +2145,9 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 
 ## std::meta::remove and std::meta::is_open (2026-12-02)
 
-343. **Namespace-scope functions cannot be removed** ("not supported yet"),
-     so the "change the signature" idiom (remove + define_outside) works
-     only for members. Friends declared in a class are namespace-scope
-     functions too.
+343. **Namespace-scope functions cannot be removed**: fixed in `remove-2`
+     (by their own decorators at their first declaration). Friends declared
+     in a class cannot be decorated and so cannot be removed.
 344. **Using-declarations and inheriting constructors**: a member function
      that hid a function brought in by `using Base::f;` took its place in
      the overload set (`add_method` drops the using one); removing the
@@ -2155,7 +2157,9 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      reflections kept in constexpr variables and used in a function body)
      are matched by value: the first equal one in `annotations_of` order
      of the entity goes, not necessarily the one reflected; equal
-     annotations on two entities are an error (use deannotate).
+     annotations on two entities can be an error (deannotate, the former
+     way out, was dropped in `remove-2`; the tested cases, `[[=2]]` and a
+     class value on two variables, work).
      Annotations of base class relationships cannot be removed.
 346. **Removed annotations and decorators**: the decorator pipeline notes
      annotations removed from a prototype by value
@@ -2180,50 +2184,120 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      (`cp_note_class_completion`: closing brace, point of instantiation);
      classes completed in other ways (modules) give "declared here".
 352. **is_open on functions** is a plain "not defined yet" test; it does not
-     say whether the function could still be removed (it cannot at
-     namespace scope).
+     say whether the function could still be removed (at namespace scope
+     only its own decorators at its first declaration can, `remove-2`).
 353. **Upstream `compare_reflections` compares annotations by the identity
      of the attribute's TREE_VALUE**, which `unshare_expr` copies when a
      reflection is a call argument: such a reflection may compare unequal
      to itself. Not changed (remove does its own matching).
-354. **Deferred class completion changes what member function bodies see**:
+
+## set_body and set_initializer (2026-12-02)
+
+Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
+
+362. **set_body needs a definition at namespace scope**: a function only
+   declared at namespace scope cannot get a body (members of a class being
+   defined can). Lambda call operators are not supported.
+363. **set_initializer**: not for static data members with an in-class
+   initializer (member decorators run after it is parsed), not for static
+   data member template specializations, not for members of class template
+   specializations, not for default arguments.
+364. **Specializations need the template's definition**: set_body on a
+   specialization whose template is only declared is an error (the new
+   body is parsed by `instantiate_body`, which is not reached without a
+   pattern). A specialization instantiated before the decorator runs (an
+   explicit instantiation or a use earlier than the one that runs the
+   decorators) is frozen.
+365. **Constructor specializations keep their mem-initializers only with
+   `-ftoken-reflections`** (the template's tokens come from the token
+   reflection tables); otherwise a new body without a ctor-initializer has
+   none.
+366. **member_initializers_of is empty before the body is parsed** (the
+   mem-initializers are recorded by the parser); `body_tokens_of` finds the
+   compound-statement of an unparsed body lexically.
+367. **The initializer of a variable is scanned before its decorators
+   run** with the NSDMI rules (`cp_parser_cache_defarg`): an initializer
+   with a `<` followed by a comma is cut where GCC would cut a default
+   member initializer.
+368. **initializer_tokens_of** records the initializer of every variable
+   (with `-ftoken-reflections`, a hash entry per variable); static data
+   members initialized in the class are not recorded (throws).
+369. **A decorator cannot read the value of the variable it decorates**
+   (decorators run before the initializer) and `type_of` of an `auto`
+   variable throws there.
+## remove-2: namespace-scope remove, deannotate dropped, decorator macro attributes (2026-12-02)
+
+370. **Only at the first declaration, only by its own decorators**: a
+     namespace-scope function, variable or alias declared before (also
+     an anticipated builtin such as `printf`, merged with its builtin
+     declaration) cannot be removed, and nothing else can remove it.
+     Removing a function in order to redeclare it differently therefore
+     needs the decorator on its first declaration.
+371. **Block-scope variables, block-scope function declarations, friends,
+     namespace-scope classes, enumerations and namespaces cannot be
+     removed** (`basic-remove.C` dropped its `@erase struct Gone { };`,
+     `exit-variable-remove.C` its block-scope variable).
+372. **A removed function's decorators still finish**: `define_outside`
+     and `on_finalize` queued by them run, `on_finalize` with a
+     reflection of the removed function; `declaration_tokens_of` of it
+     still answers.
+373. **The removed function's definition is still finished** (an empty
+     body through `finish_function`): a `constexpr`/`auto` function gets
+     the deduced type `void`, `[[gnu::constructor]]` and similar
+     attributes written on it are dropped with it. Nothing is emitted.
+374. **Modules**: a binding that is a `BINDING_VECTOR` (imported or
+     exported names) cannot be unbound ("its binding cannot be undone");
+     not tested with modules at all.
+375. **The DECL_UID test assumes duplicate_decls keeps the old entity**:
+     any path that creates a fresh decl for a redeclaration and replaces
+     the old one (none known) would make a redeclaration look like a
+     first declaration.
+376. **Hiding TYPE_FIELDS while macro attributes are applied to an open
+     class** is a blanket workaround for handlers that check whether the
+     class has members; a handler that needs the members (none known
+     among those tested) would see none.
+377. **`cp_deannotate_entity` has no caller** since deannotate was dropped
+     and the open-entity pipeline stopped re-applying removals; kept as
+     the brief asked.
+
+378. **Deferred class completion changes what member function bodies see**:
      bodies, default arguments and NSDMIs of a pending class are parsed at
      its completion, so names declared after `}` and before the first use
      are found and can change overload resolution (by design; see
      `lazy-complete-lookup.C`). Ill-formed programs that name something
      declared later are accepted.
-355. **Only `complete_type`, `lookup_member`, `push_nested_class` and
+379. **Only `complete_type`, `lookup_member`, `push_nested_class` and
      `function_body_of` complete a pending class**: front-end code that
      tests `COMPLETE_TYPE_P` of a non-template class without calling
      `complete_type` first sees a pending class as incomplete (found by the
      testsuites so far: none left). A pending class reached that way is
      completed at the end of the translation unit at the latest.
-356. **The class scope of a pending class is rebuilt when it is completed**
+380. **The class scope of a pending class is rebuilt when it is completed**
      (or reopened by `queue_injection`): bindings come from `lookup_member`,
      not from the history of the definition. Member functions and
      using-declarations are rebound (`rebind_class_using_decls`); the
      [basic.scope.class] "changes meaning" checks across `}` and the
      completion point are not made.
-357. **Pending classes are not streamed**: everything pending is completed
+381. **Pending classes are not streamed**: everything pending is completed
      at the end of the translation unit, before modules, PCH and debug info
      see it; a pending class in a header unit or module interface is
      complete in the CMI. Not checked: `#pragma GCC visibility` /
      `#pragma GCC push_options` changes between `}` and the completion
      point (only `#pragma pack` is saved).
-358. **Post-completion additions**: the first conversion function of a
+382. **Post-completion additions**: the first conversion function of a
      class cannot be added (`find_member_slot`); a member whose name is
      already used by a member of another kind (a type and a static data
      member of one name) is not entered in the member vector; earlier
      lookups (overload sets cached in templates, `members_of` results) are
      not revisited; member order for `members_of` is the old members, then
      the new non-types, then the new types.
-359. **Note "required to be complete here" through a library trait** points
+383. **Note "required to be complete here" through a library trait** points
      into the header when the instantiation context has no point outside
      system headers (`std::is_trivially_copyable_v<C>`).
-360. **Classes from system headers never defer**; local classes, decorated
+384. **Classes from system headers never defer**; local classes, decorated
      classes and classes an `on_definition` waits for complete at `}`; with
      `-fmodules` only classes in the purview of a named module defer (not
      in importers, header units or the global module fragment).
-361. **Completion inside an unevaluated or SFINAE context** completes the
+385. **Completion inside an unevaluated or SFINAE context** completes the
      class for good (like the implicit instantiation of a class template):
      errors in its member function bodies are hard errors there.
