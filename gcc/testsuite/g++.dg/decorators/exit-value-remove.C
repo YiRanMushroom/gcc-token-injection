@@ -1,28 +1,33 @@
-// X2 decorators exit — @value: from the prototype's data members, private members, a constructor from all of them, getters and defaulted comparisons
+// @value on the open class (ported from the prototype model): private data
+// members, a constructor from all of them, getters and defaulted
+// comparisons, with remove + add_members.
 // { dg-do run }
-// { dg-skip-if "needs std::meta::remove (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 #include <compare>
 #include <type_traits>
 
-consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
+// @value on the open class: its data members are replaced with private
+// `name_` members, and a constructor from all of them, getters and
+// defaulted comparisons are added (remove + add_members).
+consteval std::meta::decorator_result value(std::meta::info cls) {
   auto ctx = std::meta::access_context::unchecked();
-  auto name = std::meta::id(identifier_of(proto));
+  auto name = std::meta::id(has_template_arguments(cls) ? identifier_of(template_of(cls)) : identifier_of(cls));
   std::meta::token_sequence data = ^^{ };
   std::meta::token_sequence getters = ^^{ };
   auto params = std::meta::list_builder(^^{ , });
   auto inits = std::meta::list_builder(^^{ , });
-  for (auto m : nonstatic_data_members_of(proto, ctx)) {
+  for (auto m : nonstatic_data_members_of(cls, ctx)) {
     auto id = std::meta::id(identifier_of(m));
     auto member = std::meta::id(identifier_of(m), "_");
     data += ^^{ \(type_of(m)) \(member); };
     getters += ^^{ constexpr const \(type_of(m))& \(id)() const { return \(member); } };
     params += ^^{ \(type_of(m)) \(id) };
     inits += ^^{ \(member)(\(id)) };
+    std::meta::remove(m);
   }
-  return ^^{ struct \(name) {
+  return std::meta::add_members(^^{
   private:
     \(data)
   public:
@@ -30,9 +35,8 @@ consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
     \(getters)
     constexpr bool operator==(const \(name)&) const = default;
     constexpr auto operator<=>(const \(name)&) const = default;
-  }; };
+  });
 }
-
 @value struct Point {
   int x;
   int y;
