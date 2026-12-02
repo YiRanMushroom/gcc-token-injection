@@ -8183,6 +8183,9 @@ cp_note_dependent_operator (tree expr, cp_token *first1, cp_token *last1,
 			   current_template_parms };
   late_operator_sites->put (expr, s);
   vec_safe_push (late_operator_exprs, expr);
+  /* The site map is not seen by the GC; current_template_parms can be
+     replaced (synthesized parameters) and collected.  */
+  vec_safe_push (late_operator_exprs, current_template_parms);
 }
 
 /* In a region: the operator function that the type-dependent operator
@@ -8213,12 +8216,21 @@ cp_region_probe_operator (tree expr)
   return cp_region_probe_fn;
 }
 
+/* Modules: the operands' tokens of operator sites as trees, which the
+   module streamer writes with the template and reads back in an importer
+   (cp_operator_site_tree).  EXPR -> TREE_VEC of the left (or only)
+   operand's TOKEN_SEQ, the right operand's TOKEN_SEQ or null, and
+   current_template_parms at the site.  A site read from a module is only
+   here.  */
+static GTY(()) hash_map<tree, tree> *late_operator_saved;
+
 /* True if the operands' tokens of T are known.  */
 
 bool
 cp_dependent_operator_site_p (tree t)
 {
-  return late_operator_sites && late_operator_sites->get (t);
+  return ((late_operator_sites && late_operator_sites->get (t))
+	  || (late_operator_saved && late_operator_saved->get (t)));
 }
 
 /* R is T partially instantiated.  */
@@ -8228,9 +8240,166 @@ cp_dependent_operator_copy (tree t, tree r)
 {
   if (r == t || !EXPR_P (r))
     return;
-  late_operator_site s = *late_operator_sites->get (t);
-  late_operator_sites->put (r, s);
-  vec_safe_push (late_operator_exprs, r);
+  if (late_operator_site *s
+      = late_operator_sites ? late_operator_sites->get (t) : NULL)
+    {
+      late_operator_site c = *s;
+      late_operator_sites->put (r, c);
+      vec_safe_push (late_operator_exprs, r);
+    }
+  else
+    {
+      tree v = *late_operator_saved->get (t);
+      late_operator_saved->put (r, v);
+    }
+}
+
+/* A TOKEN_SEQ that owns V, or null if V is null.  */
+
+static tree
+cp_token_vec_tree (vec<cp_token, va_gc> *v)
+{
+  if (!v)
+    return NULL_TREE;
+  tree seq = make_node (TOKEN_SEQ);
+  TOKEN_SEQ_TOKENS_RAW (seq) = v;
+  return seq;
+}
+
+/* A copy of the tokens of the TOKEN_SEQ SEQ, or null.  */
+
+static vec<cp_token, va_gc> *
+cp_tree_token_vec (tree seq)
+{
+  return seq ? vec_safe_copy (TOKEN_SEQ_TOKENS (seq)) : NULL;
+}
+
+/* Modules: the operator site of the expression EXPR as a tree (see
+   late_operator_saved), or null if EXPR is not an operator site.  */
+
+tree
+cp_operator_site_tree (tree expr)
+{
+  if (!late_operator_sites && !late_operator_saved)
+    return NULL_TREE;
+  if (tree *p = late_operator_saved ? late_operator_saved->get (expr) : NULL)
+    return *p;
+  late_operator_site *s
+    = late_operator_sites ? late_operator_sites->get (expr) : NULL;
+  if (!s || !s->first1)
+    return NULL_TREE;
+  tree v = make_tree_vec (3);
+  TREE_VEC_ELT (v, 0)
+    = cp_token_vec_tree (cp_pristine_tokens (s->first1, s->last1));
+  if (s->first2)
+    TREE_VEC_ELT (v, 1)
+      = cp_token_vec_tree (cp_pristine_tokens (s->first2, s->last2));
+  TREE_VEC_ELT (v, 2) = s->parms;
+  if (!late_operator_saved)
+    late_operator_saved = hash_map<tree, tree>::create_ggc (16);
+  late_operator_saved->put (expr, v);
+  return v;
+}
+
+/* Modules: EXPR, read from a module, is the operator site V.  */
+
+void
+cp_set_operator_site_tree (tree expr, tree v)
+{
+  if (!v || TREE_CODE (v) != TREE_VEC)
+    return;
+  if (!late_operator_saved)
+    late_operator_saved = hash_map<tree, tree>::create_ggc (16);
+  late_operator_saved->put (expr, v);
+}
+
+/* Modules: take the tokens of all operator sites now, while the main
+   token buffer is still there (called at the end of the parse of a
+   module interface).  */
+
+static void
+cp_save_operator_sites (void)
+{
+  if (!late_operator_sites)
+    return;
+  for (auto i : *late_operator_sites)
+    cp_operator_site_tree (i.first);
+}
+
+/* Modules: the entries of late_macro_table as trees, made once each so
+   that the dependency walk and the streaming see the same tree.  */
+static GTY(()) vec<tree, va_gc> *late_macro_entry_trees;
+
+/* Positions in the tree of an entry.  */
+enum {
+  LME_NAME, LME_FNS, LME_RECEIVER, LME_TOKS, LME_ARG_TOKS, LME_PARMS,
+  LME_TARGS, LME_FLAGS, LME_SEMI, LME_FN_PARMS, LME_QUAL_CLASS, LME_MAX
+};
+
+/* Modules: the late_macro_table entry of the MACRO_EXPR_CALL CALL as a
+   TREE_VEC.  Token ranges in the token buffers become TOKEN_SEQs.  */
+
+tree
+cp_late_macro_entry_tree (tree call)
+{
+  unsigned ix = tree_to_uhwi (TREE_OPERAND (call, 0));
+  if (vec_safe_length (late_macro_entry_trees) <= ix)
+    vec_safe_grow_cleared (late_macro_entry_trees,
+			   late_macro_table->length ());
+  if (tree v = (*late_macro_entry_trees)[ix])
+    return v;
+  late_macro_entry &e = (*late_macro_table)[ix];
+  vec<cp_token, va_gc> *toks = e.toks;
+  if (!toks && e.mark_p && e.op_close)
+    toks = cp_pristine_tokens (e.op_start, e.op_close);
+  tree v = make_tree_vec (LME_MAX);
+  TREE_VEC_ELT (v, LME_NAME) = e.name;
+  TREE_VEC_ELT (v, LME_FNS) = e.fns;
+  TREE_VEC_ELT (v, LME_RECEIVER) = cp_token_vec_tree (e.receiver);
+  TREE_VEC_ELT (v, LME_TOKS) = cp_token_vec_tree (toks);
+  TREE_VEC_ELT (v, LME_ARG_TOKS) = e.arg_toks;
+  TREE_VEC_ELT (v, LME_PARMS) = e.parms;
+  TREE_VEC_ELT (v, LME_TARGS) = e.targs;
+  unsigned flags = (e.qualified_p | e.arrow << 1 | e.raw_args_p << 2
+		    | e.stmt_p << 3 | e.in_switch_p << 4 | e.block_p << 5
+		    | e.mark_p << 6 | unsigned (e.in_statement) << 8);
+  TREE_VEC_ELT (v, LME_FLAGS) = build_int_cst (integer_type_node, flags);
+  TREE_VEC_ELT (v, LME_SEMI) = cp_token_vec_tree (e.semi);
+  TREE_VEC_ELT (v, LME_FN_PARMS) = e.fn_parms;
+  TREE_VEC_ELT (v, LME_QUAL_CLASS) = e.qual_class;
+  (*late_macro_entry_trees)[ix] = v;
+  return v;
+}
+
+/* Modules: a new late_macro_table entry made from V, a tree made by
+   cp_late_macro_entry_tree in another translation unit.  Returns its
+   index, the operand 0 of the MACRO_EXPR_CALL.  */
+
+tree
+cp_late_macro_entry_from_tree (tree v)
+{
+  late_macro_entry e = {};
+  e.name = TREE_VEC_ELT (v, LME_NAME);
+  e.fns = TREE_VEC_ELT (v, LME_FNS);
+  e.receiver = cp_tree_token_vec (TREE_VEC_ELT (v, LME_RECEIVER));
+  e.toks = cp_tree_token_vec (TREE_VEC_ELT (v, LME_TOKS));
+  e.arg_toks = TREE_VEC_ELT (v, LME_ARG_TOKS);
+  e.parms = TREE_VEC_ELT (v, LME_PARMS);
+  e.targs = TREE_VEC_ELT (v, LME_TARGS);
+  unsigned flags = tree_to_uhwi (TREE_VEC_ELT (v, LME_FLAGS));
+  e.qualified_p = flags & 1;
+  e.arrow = flags & 2;
+  e.raw_args_p = flags & 4;
+  e.stmt_p = flags & 8;
+  e.in_switch_p = flags & 16;
+  e.block_p = flags & 32;
+  e.mark_p = flags & 64;
+  e.in_statement = flags >> 8;
+  e.semi = cp_tree_token_vec (TREE_VEC_ELT (v, LME_SEMI));
+  e.fn_parms = TREE_VEC_ELT (v, LME_FN_PARMS);
+  e.qual_class = TREE_VEC_ELT (v, LME_QUAL_CLASS);
+  vec_safe_push (late_macro_table, e);
+  return size_int (late_macro_table->length () - 1);
 }
 
 /* Operator macros in function templates (user decision 2026-12-02,
@@ -8414,11 +8583,24 @@ cp_operator_macro_instantiate (tree t, tree fn, tree targs, tree op1,
     }
   if (cp_operator_mark_hit ())
     return error_mark_node;
-  late_operator_site s = *late_operator_sites->get (t);
   location_t loc = EXPR_LOCATION (t);
-  vec<cp_token, va_gc> *recv = cp_pristine_tokens (s.first1, s.last1);
-  vec<cp_token, va_gc> *toks
-    = s.first2 ? cp_pristine_tokens (s.first2, s.last2) : NULL;
+  vec<cp_token, va_gc> *recv, *toks;
+  tree parms;
+  if (late_operator_site *s
+      = late_operator_sites ? late_operator_sites->get (t) : NULL)
+    {
+      recv = cp_pristine_tokens (s->first1, s->last1);
+      toks = s->first2 ? cp_pristine_tokens (s->first2, s->last2) : NULL;
+      parms = s->parms;
+    }
+  else
+    {
+      /* A site read from a module.  */
+      tree v = *late_operator_saved->get (t);
+      recv = cp_tree_token_vec (TREE_VEC_ELT (v, 0));
+      toks = cp_tree_token_vec (TREE_VEC_ELT (v, 1));
+      parms = TREE_VEC_ELT (v, 2);
+    }
   bool cache_p = true;
   /* Pack arguments: an operator expression that names a pack is
      substituted once per element, and the arguments of a call that has a
@@ -8455,7 +8637,7 @@ cp_operator_macro_instantiate (tree t, tree fn, tree targs, tree op1,
       cp_macro_note_parsed (&macro_parsed_pieces, recv, op1);
       cp_macro_note_parsed (&macro_parsed_pieces, toks, op2);
     }
-  return cp_late_parse_expression (seq, loc, name, s.parms, targs);
+  return cp_late_parse_expression (seq, loc, name, parms, targs);
 }
 
 /* A step LEFT @ RIGHT of the fold expression at LOC, being expanded at an
@@ -68101,6 +68283,9 @@ c_parse_file (void)
 
   cp_parser_translation_unit (the_parser);
   class_decl_loc_t::diag_mismatched_tags ();
+
+  if (flag_proc_macro && module_has_cmi_p ())
+    cp_save_operator_sites ();
 
   the_parser = NULL;
 

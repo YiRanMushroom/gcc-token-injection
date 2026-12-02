@@ -9789,6 +9789,10 @@ extern tree cp_macro_evaluating_name;
 extern location_t cp_macro_evaluating_site;
 extern bool cp_dependent_operator_site_p (tree);
 extern void cp_dependent_operator_copy (tree, tree);
+extern tree cp_operator_site_tree (tree);
+extern void cp_set_operator_site_tree (tree, tree);
+extern tree cp_late_macro_entry_tree (tree);
+extern tree cp_late_macro_entry_from_tree (tree);
 extern tree cp_operator_macro_instantiate (tree, tree, tree, tree,
 					   tree = NULL_TREE,
 					   vec<tree, va_gc> * = NULL);

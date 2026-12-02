@@ -233,6 +233,11 @@ Classes used:
 #include "intl.h"
 #include "langhooks.h"
 #include "contracts.h"
+#include "parser.h"	/* cp_token, for TOKEN_SEQ.  */
+
+/* -fproc-macro: expressions being read whose operator site
+   (cp_operator_site_tree) follows their operands.  */
+static hash_set<tree> *module_op_sites_pending;
 /* This TU doesn't need or want to see the networking.  */
 #define CODY_NETWORKING 0
 #include "mapper-client.h"
@@ -6552,6 +6557,12 @@ trees_out::core_vals (tree t)
       unsigned ix = unsigned (vl);
       for (; ix != limit; ix++)
 	WT (TREE_OPERAND (t, ix));
+
+      /* -fproc-macro: the operands' tokens of a type-dependent operator
+	 expression, for an operator macro selected at instantiation
+	 (announced by a bit in tree_node_bools).  */
+      if (tree site = cp_operator_site_tree (t))
+	WT (site);
     }
   else if (code == REQUIRES_EXPR)
     {
@@ -6596,7 +6607,50 @@ trees_out::core_vals (tree t)
       gcc_unreachable (); /* Should never meet.  */
 
     case TOKEN_SEQ:
-      sorry ("token sequences in modules");
+      /* Each token: kind, keyword, flags and bits in one number, the
+	 location, and the value (or the value and qualifying scope of a
+	 token with tree_check_p; the deferred access checks of such a
+	 token are dropped).  */
+      {
+	vec<cp_token, va_gc> *v = TOKEN_SEQ_TOKENS (t);
+	unsigned n = vec_safe_length (v);
+	if (streaming_p ())
+	  u (n);
+	for (unsigned ix = 0; ix != n; ix++)
+	  {
+	    const cp_token &tok = (*v)[ix];
+	    if (streaming_p ())
+	      u (unsigned (tok.type) | unsigned (tok.keyword) << 8
+		 | unsigned (tok.flags) << 16
+		 | unsigned (tok.implicit_extern_c) << 24
+		 | unsigned (tok.error_reported) << 25
+		 | unsigned (tok.purged_p) << 26
+		 | unsigned (tok.tree_check_p) << 27
+		 | unsigned (tok.main_source_p) << 28);
+	    if (state)
+	      state->write_location (*this, tok.location);
+	    if (tok.tree_check_p)
+	      {
+		WT (tok.u.tree_check_value->value);
+		WT (tok.u.tree_check_value->qualifying_scope);
+	      }
+	    else
+	      WT (tok.u.value);
+	  }
+      }
+      break;
+
+    case REFLECT_EXPR:
+      /* The kind is in base.u.bits.address_space, which core_bools
+	 does not stream.  */
+      if (streaming_p ())
+	u (REFLECT_EXPR_KIND (t));
+      break;
+
+    case MACRO_EXPR_CALL:
+      /* Operand 0 indexes the translation-unit-private late_macro_table:
+	 write the entry; the reader makes a new one.  */
+      WT (cp_late_macro_entry_tree (t));
       break;
 
       /* Constants.  */
@@ -7156,6 +7210,14 @@ trees_in::core_vals (tree t)
       unsigned ix = unsigned (vl);
       for (; ix != limit; ix++)
 	RTU (TREE_OPERAND (t, ix));
+
+      if (module_op_sites_pending && module_op_sites_pending->contains (t))
+	{
+	  module_op_sites_pending->remove (t);
+	  tree site;
+	  RT (site);
+	  cp_set_operator_site_tree (t, site);
+	}
     }
   else if (code == REQUIRES_EXPR)
     {
@@ -7183,6 +7245,53 @@ trees_in::core_vals (tree t)
     case TRANSLATION_UNIT_DECL:
     case USERDEF_LITERAL:
       return false; /* Should never meet.  */
+
+    case TOKEN_SEQ:
+      {
+	unsigned n = u ();
+	vec<cp_token, va_gc> *v = NULL;
+	vec_alloc (v, n ? n : 1);
+	for (unsigned ix = 0; ix != n && !get_overrun (); ix++)
+	  {
+	    cp_token tok = {};
+	    unsigned bits = u ();
+	    tok.type = cpp_ttype (bits & 0xff);
+	    tok.keyword = rid ((bits >> 8) & 0xff);
+	    tok.flags = (bits >> 16) & 0xff;
+	    tok.implicit_extern_c = (bits >> 24) & 1;
+	    tok.error_reported = (bits >> 25) & 1;
+	    tok.purged_p = (bits >> 26) & 1;
+	    tok.tree_check_p = (bits >> 27) & 1;
+	    tok.main_source_p = (bits >> 28) & 1;
+	    tok.location = state->read_location (*this);
+	    if (tok.tree_check_p)
+	      {
+		tok.u.tree_check_value = ggc_cleared_alloc<struct tree_check> ();
+		RT (tok.u.tree_check_value->value);
+		RT (tok.u.tree_check_value->qualifying_scope);
+	      }
+	    else
+	      RT (tok.u.value);
+	    v->quick_push (tok);
+	  }
+	TOKEN_SEQ_TOKENS_RAW (t) = v;
+	TOKEN_SEQ_STORE (t) = NULL;
+	TOKEN_SEQ_LEN (t) = 0;
+      }
+      break;
+
+    case REFLECT_EXPR:
+      SET_REFLECT_EXPR_KIND (t, reflect_kind (u ()));
+      break;
+
+    case MACRO_EXPR_CALL:
+      {
+	tree entry;
+	RT (entry);
+	if (entry && TREE_CODE (entry) == TREE_VEC)
+	  TREE_OPERAND (t, 0) = cp_late_macro_entry_from_tree (entry);
+      }
+      break;
 
       /* Constants.  */
     case COMPLEX_CST:
@@ -7797,6 +7906,10 @@ trees_out::tree_node_bools (tree t)
       break;
     }
 
+  /* -fproc-macro: an operator site follows the operands (core_vals).  */
+  if (CODE_CONTAINS_STRUCT (TREE_CODE (t), TS_EXP))
+    bits.b (cp_operator_site_tree (t) != NULL_TREE);
+
   bits.bflush ();
 }
 
@@ -7832,6 +7945,13 @@ trees_in::tree_node_bools (tree t)
       default:
 	break;
       }
+
+  if (ok && CODE_CONTAINS_STRUCT (TREE_CODE (t), TS_EXP) && bits.b ())
+    {
+      if (!module_op_sites_pending)
+	module_op_sites_pending = new hash_set<tree>;
+      module_op_sites_pending->add (t);
+    }
 
   bits.bflush ();
   if (!ok || get_overrun ())
