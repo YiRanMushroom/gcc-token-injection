@@ -24449,6 +24449,13 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	  h = tsubst_qualified_id (h, args, complain, in_decl,
 				   /*done=*/true, /*address_p=*/false,
 				   /*reflecting_p=*/true);
+	else if (TREE_CODE (h) == TEMPLATE_DECL
+		 && DECL_CLASS_SCOPE_P (h)
+		 && !uses_template_parms (DECL_CONTEXT (h)))
+	  /* A member template of a non-dependent class (an entity token
+	     ^^\(r) in injected tokens): nothing to substitute, and
+	     tsubst_template_decl would rebuild the arguments of a variadic
+	     one and look for a specialization at the wrong depth.  */;
 	else
 	  {
 	    /* [expr.reflect] The id-expression of a reflect-expression is
