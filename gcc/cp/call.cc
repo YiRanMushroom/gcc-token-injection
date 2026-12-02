@@ -7247,6 +7247,11 @@ add_operator_candidates (z_candidate **candidates,
     default:
       break;
     }
+  /* Expression macros are not members: `=` and `[]` macros are found as
+     other operator functions are.  */
+  if (memonly && flag_proc_macro && macro_expr_op_slot
+      && code != COMPONENT_REF)
+    memonly = false;
 
   /* Add namespace-scope operators to the list of functions to
      consider.  */
@@ -7970,6 +7975,23 @@ build_op_subscript (const op_location_t &loc, tree obj,
 		      NULL_TREE, false,
 		      BASELINK_BINFO (fns), BASELINK_ACCESS_BINFO (fns),
 		      LOOKUP_NORMAL, &candidates, complain);
+    }
+  if (flag_proc_macro && macro_expr_op_slot)
+    {
+      /* Expression macros: operator[] declared with the object as first
+	 parameter.  */
+      tree fnname = ovl_op_identifier (ARRAY_REF);
+      tree nfns = lookup_name (fnname, LOOK_where::BLOCK_NAMESPACE);
+      vec<tree, va_gc> *all = make_tree_vector ();
+      vec_safe_push (all, obj);
+      if (args && *args)
+	for (tree a : **args)
+	  vec_safe_push (all, a);
+      nfns = lookup_arg_dependent (fnname, nfns, all);
+      if (nfns)
+	add_candidates (nfns, NULL_TREE, all, NULL_TREE,
+			NULL_TREE, false, NULL_TREE, NULL_TREE,
+			LOOKUP_NORMAL, &candidates, complain);
     }
 
   /* Be strict here because if we choose a bad conversion candidate, the

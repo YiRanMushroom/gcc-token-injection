@@ -298,6 +298,8 @@ struct GTY(()) late_macro_entry {
      noexcept-specifier): a TREE_LIST of the function parameters that
      were in scope.  */
   tree fn_parms;
+  /* obj.C::name!(...): the class C.  */
+  tree qual_class;
 };
 
 /* M3: GC root chain for the parsers made for namespace injections and

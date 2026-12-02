@@ -6687,15 +6687,15 @@ cp_macro_name_kind (tree decl)
    annotated one in it, or if an unqualified name is not found at all
    (argument-dependent lookup may find it).  */
 
-/* True if FN can be called as a raw-token macro and is a static member:
-   static consteval R name (std::meta::token_sequence,
-   std::meta::token_sequence), with defaulted parameters after these.  */
+/* True if FN can be called as a raw-token macro:
+   consteval R name (std::meta::token_sequence, std::meta::token_sequence),
+   with defaulted parameters after these.  */
 
 static bool
-cp_raw_macro_member_p (tree fn)
+cp_raw_macro_fn_p (tree fn)
 {
   if (TREE_CODE (fn) != FUNCTION_DECL
-      || !DECL_STATIC_FUNCTION_P (fn)
+      || DECL_OBJECT_MEMBER_FUNCTION_P (fn)
       || !DECL_IMMEDIATE_FUNCTION_P (fn))
     return false;
   tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
@@ -6714,61 +6714,136 @@ cp_raw_macro_member_p (tree fn)
   return true;
 }
 
-/* obj.name!(...): the macros named NAME among the members of the class
-   of OBJECT (of what OBJECT points to if ARROW): *ANNOTATED is a
-   BASELINK for the member functions annotated macro_expr, *RAW one for
-   the static member functions that are raw-token macros, each null if
-   there are none.  Members that are not macros do not count.  If
-   QUALIFIED_FNS, it is what obj.Base::name found and is used instead of
-   a lookup.  Returns false after an error.  */
+/* The macros named NAME that the class TYPE or one of its bases
+   associates with itself by a friend declaration: expression macros are
+   added to *A, raw-token macros to *R.  */
+
+static void
+cp_macro_friend_macros (tree type, tree name, tree *a, tree *r,
+			hash_set<tree> *seen)
+{
+  type = TYPE_MAIN_VARIANT (type);
+  if (!CLASS_TYPE_P (type) || !COMPLETE_TYPE_P (complete_type (type))
+      || seen->add (type))
+    return;
+  for (tree l = DECL_FRIENDLIST (TYPE_MAIN_DECL (type)); l;
+       l = TREE_CHAIN (l))
+    if (FRIEND_NAME (l) == name)
+      for (tree f = FRIEND_DECLS (l); f; f = TREE_CHAIN (f))
+	{
+	  tree fn = TREE_VALUE (f);
+	  if (seen->add (fn))
+	    continue;
+	  if (macro_expr_annotation (fn))
+	    *a = lookup_add (fn, *a);
+	  else if (cp_raw_macro_fn_p (fn))
+	    *r = lookup_add (fn, *r);
+	}
+  if (tree binfo = TYPE_BINFO (type))
+    {
+      tree base;
+      for (int i = 0; BINFO_BASE_ITERATE (binfo, i, base); ++i)
+	cp_macro_friend_macros (BINFO_TYPE (base), name, a, r, seen);
+    }
+}
+
+/* obj.name!(...): the macros named NAME that are friends of the class of
+   OBJECT (of what OBJECT points to if ARROW) or of its bases: *ANNOTATED
+   are the expression macros, *RAW the raw-token macros, each null if
+   there are none.  If QUAL_CLASS, the call is obj.QUAL_CLASS::name and
+   the friends of that class and its bases are meant.  Returns false after
+   an error.  */
 
 static bool
 cp_macro_object_macros (location_t loc, tree object, bool arrow, tree name,
-			tree qualified_fns, tree *annotated, tree *raw,
+			tree qual_class, tree *annotated, tree *raw,
 			bool complain = true)
 {
   *annotated = *raw = NULL_TREE;
-  tree mem = qualified_fns;
-  if (!mem)
-    {
-      if (!object || error_operand_p (object)
-	  || type_dependent_expression_p (object))
-	return true;
-      if (arrow)
-	{
-	  object = build_x_arrow (input_location, object, tf_none);
-	  if (error_operand_p (object))
-	    return true;
-	}
-      tree type = non_reference (TREE_TYPE (object));
-      if (!CLASS_TYPE_P (type) || !COMPLETE_TYPE_P (complete_type (type)))
-	return true;
-      mem = lookup_member (type, name, /*protect=*/2, /*want_type=*/false,
-			   tf_none);
-    }
-  if (!mem || !BASELINK_P (mem))
+  if (!object || error_operand_p (object)
+      || type_dependent_expression_p (object))
     return true;
+  if (arrow)
+    {
+      object = build_x_arrow (input_location, object, tf_none);
+      if (error_operand_p (object))
+	return true;
+    }
+  tree type = non_reference (TREE_TYPE (object));
+  if (!CLASS_TYPE_P (type) || !COMPLETE_TYPE_P (complete_type (type)))
+    return true;
+  if (qual_class)
+    {
+      if (!DERIVED_FROM_P (qual_class, type))
+	{
+	  if (complain)
+	    error_at (loc, "%qT is not a base of %qT", qual_class, type);
+	  return false;
+	}
+      type = qual_class;
+    }
   tree a = NULL_TREE, r = NULL_TREE;
-  for (lkp_iterator it (BASELINK_FUNCTIONS (mem)); it; ++it)
-    if (macro_expr_annotation (*it))
-      a = lookup_add (*it, a);
-    else if (cp_raw_macro_member_p (*it))
-      r = lookup_add (*it, r);
+  hash_set<tree> seen;
+  cp_macro_friend_macros (type, name, &a, &r, &seen);
   if (a && r)
     {
       if (complain)
 	error_at (loc, "%qT has both a raw-token macro and expression macros "
-		"named %qE", BINFO_TYPE (BASELINK_BINFO (mem)), name);
+		"named %qE as friends", type, name);
       return false;
     }
-  if (a)
-    *annotated = build_baselink (BASELINK_BINFO (mem),
-				 BASELINK_ACCESS_BINFO (mem), a,
-				 BASELINK_OPTYPE (mem));
-  if (r)
-    *raw = build_baselink (BASELINK_BINFO (mem), BASELINK_ACCESS_BINFO (mem),
-			   r, BASELINK_OPTYPE (mem));
+  *annotated = a;
+  *raw = r;
   return true;
+}
+
+/* The lookup of the name NAME of a macro call, after the optional
+   nested-name-specifier.  name ! matches macros only: if an unqualified
+   name finds something that is not a function (a local variable, a data
+   member, a type), that is ignored and the functions of the innermost
+   enclosing namespace that has functions of that name are the result
+   (macros are declared at namespace scope).  */
+
+static bool
+cp_macro_member_fns_p (tree decl)
+{
+  return (decl && decl != error_mark_node && is_overloaded_fn (decl)
+	  && DECL_CLASS_SCOPE_P (OVL_FIRST (get_fns (decl))));
+}
+
+static tree
+cp_parser_macro_lookup_name (cp_parser *parser, tree name, location_t loc)
+{
+  tree decl = cp_parser_lookup_name (parser, name, none_type,
+				     /*is_template=*/false,
+				     /*is_namespace=*/false,
+				     /*check_dependency=*/true,
+				     /*ambiguous_decls=*/NULL, loc);
+  if (parser->scope)
+    return decl;
+  if (cp_macro_member_fns_p (decl))
+    {
+      /* Member functions: ignored, unless one is written as a macro,
+	 which the caller rejects.  */
+      for (lkp_iterator it (get_fns (decl)); it; ++it)
+	if (macro_expr_annotation (*it)
+	    || (TREE_CODE (*it) == FUNCTION_DECL
+		&& DECL_STATIC_FUNCTION_P (*it)
+		&& cp_raw_macro_fn_p (*it)))
+	  return decl;
+    }
+  else if (cp_macro_name_kind (decl) != MNK_OTHER)
+    return decl;
+  for (tree ns = decl_namespace_context (current_scope ()); ;
+       ns = CP_DECL_CONTEXT (ns))
+    {
+      tree d = lookup_qualified_name (ns, name, LOOK_want::NORMAL,
+				      /*complain=*/false);
+      if (d && d != error_mark_node && is_overloaded_fn (d))
+	return d;
+      if (ns == global_namespace)
+	return decl;
+    }
 }
 
 static bool
@@ -6792,12 +6867,8 @@ cp_parser_macro_call_expr_macro_p (cp_parser *parser)
   else if (name_tok->type == CPP_NAME
 	   && cp_lexer_peek_nth_token (parser->lexer, 2) == bang)
     {
-      tree decl = cp_parser_lookup_name (parser, name_tok->u.value, none_type,
-					 /*is_template=*/false,
-					 /*is_namespace=*/false,
-					 /*check_dependency=*/true,
-					 /*ambiguous_decls=*/NULL,
-					 name_tok->location);
+      tree decl = cp_parser_macro_lookup_name (parser, name_tok->u.value,
+					       name_tok->location);
       macro_name_kind k = cp_macro_name_kind (decl);
       r = k == MNK_EXPR || (k == MNK_NONE && !parser->scope);
     }
@@ -6848,20 +6919,16 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
 	instance = build_x_arrow (loc, instance, tf_warning_or_error);
       if (error_operand_p (instance))
 	return error_mark_node;
-      tree type = non_reference (TREE_TYPE (instance));
       if (member_fns)
 	{
-	  /* The annotated members of the object's class named NAME, or of
-	     the class that qualifies the name.  */
-	  if (!(CLASS_TYPE_P (type)
-		&& DERIVED_FROM_P (BINFO_TYPE (BASELINK_BINFO (member_fns)),
-				   type)))
-	    {
-	      error_at (loc, "%qT is not a base of %qT",
-			BINFO_TYPE (BASELINK_BINFO (member_fns)), type);
-	      return error_mark_node;
-	    }
+	  /* The expression macros that are friends of the object's class
+	     (or of the class that qualifies the name): called with the
+	     object as first argument, and nothing else is looked up.  */
 	  fns = member_fns;
+	  kind = MNK_EXPR;
+	  qualified_p = true;
+	  vec_safe_insert (*argv, 0, instance);
+	  instance = NULL_TREE;
 	}
       else if (kind == MNK_OTHER)
 	{
@@ -7144,9 +7211,12 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
   cp_macro_note_parsed (&pieces, e.receiver, object);
   tree annotated = NULL_TREE, raw = NULL_TREE;
   if (object
-      && !(e.qualified_p && !(e.fns && BASELINK_P (e.fns)))
+      && !(e.qualified_p && !e.qual_class)
       && !cp_macro_object_macros (loc, object, e.arrow, e.name,
-				  e.qualified_p ? e.fns : NULL_TREE,
+				  e.qual_class
+				  ? tsubst (e.qual_class, targs,
+					    tf_warning_or_error, NULL_TREE)
+				  : NULL_TREE,
 				  &annotated, &raw))
     return error_mark_node;
   releasing_vec late_argv;
@@ -7421,6 +7491,8 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
   bool expr_macro_p = false;
   bool qualified_p = false;
   bool defer_p = false;
+  bool member_error_p = false;
+  tree qual_class = NULL_TREE;
   tree mem_annotated = NULL_TREE, mem_raw = NULL_TREE;
   tree targs = NULL_TREE;
   *name = NULL_TREE;
@@ -7448,19 +7520,33 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	}
       else
 	*name = name_tok->u.value;
-      decl = cp_parser_lookup_name (parser, *name, none_type,
-				    /*is_template=*/false,
-				    /*is_namespace=*/false,
-				    /*check_dependency=*/true,
-				    /*ambiguous_decls=*/NULL, name_loc);
+      decl = cp_parser_macro_lookup_name (parser, *name, name_loc);
       /* M8: which kind of macro.  With a receiver a raw-token macro
 	 found by name wins; anything else selects by the object.  */
       macro_name_kind k = cp_macro_name_kind (decl);
       qualified_p = parser->scope != NULL_TREE;
-      /* With a receiver, the macros among the members of the object's
-	 class named NAME come first (of the class that qualifies the
-	 name, if one does); members that are not macros do not count.  */
-      if (object && !(qualified_p && !TYPE_P (parser->scope)))
+      qual_class = (qualified_p && TYPE_P (parser->scope)
+		    ? parser->scope : NULL_TREE);
+      if (cp_macro_member_fns_p (decl))
+	{
+	  /* Macros are not members.  */
+	  tree m = OVL_FIRST (get_fns (decl));
+	  auto_diagnostic_group g;
+	  error_at (name_loc, "%qD is a member function: macros are declared "
+		    "at namespace scope", m);
+	  inform (DECL_SOURCE_LOCATION (m), "a class associates a macro "
+		  "with itself by a friend declaration: define the macro "
+		  "before the class and declare it %<friend%> in the class");
+	  decl = error_mark_node;
+	  member_error_p = true;
+	  k = MNK_NONE;
+	}
+      /* With a receiver, the macros that the object's class (the class
+	 that qualifies the name, if one does) or its bases declare as
+	 friends under the name NAME come first.  */
+      if (member_error_p)
+	decl = mem_raw = mem_annotated = error_mark_node;
+      else if (object && !(qualified_p && !TYPE_P (parser->scope)))
 	{
 	  if (!qualified_p
 	      && dependent
@@ -7472,14 +7558,13 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	       lookup and expansion wait for the instantiation.  */
 	    defer_p = true;
 	  else if (!cp_macro_object_macros (name_loc, object, arrow, *name,
-					    (qualified_p && BASELINK_P (decl)
-					     ? decl : NULL_TREE),
+					    qual_class,
 					    &mem_annotated, &mem_raw))
 	    decl = mem_raw = mem_annotated = error_mark_node;
 	  else if (qualified_p && !mem_annotated && !mem_raw
 		   && !type_dependent_expression_p (object))
 	    {
-	      error_at (name_loc, "%qT has no member macro named %qE",
+	      error_at (name_loc, "%qT has no friend macro named %qE",
 			parser->scope, *name);
 	      decl = mem_raw = mem_annotated = error_mark_node;
 	    }
@@ -7689,6 +7774,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 		toks, at, current_template_parms, targs, qualified_p, arrow,
 		false, false, NULL };
 	  e.fn_parms = cp_macro_parms_in_scope ();
+	  e.qual_class = qual_class;
 	  vec_safe_push (late_macro_table, e);
 	  tree v = make_tree_vec (vec_safe_length (argv));
 	  for (unsigned i = 0; i < vec_safe_length (argv); ++i)

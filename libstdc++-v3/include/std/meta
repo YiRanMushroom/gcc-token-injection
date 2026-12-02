@@ -1151,7 +1151,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     { __builtin_immediate_injection(__seq._M_info()); }
 
     /// Annotation for an expression macro (project extension, M8):
-    ///   [[=std::meta::macro_expr(^^impl)]] decltype(auto) f(int);
+    ///   [[=std::meta::macro_expr(^^impl)]] decltype(auto) f(int) = default;
     /// f!(args) and obj.f!(args) select a declaration like a call would and
     /// are replaced by the expression impl(receiver, args) returns.
     struct macro_expr

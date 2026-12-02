@@ -9980,6 +9980,14 @@ cp_finish_decl (tree decl, tree init, bool init_const_expr_p,
 	    }
 	  init = NULL_TREE;
 	}
+      else if (init == ridpointers[(int)RID_DEFAULT]
+	       && macro_expr_annotation (decl))
+	{
+	  /* An expression macro is declared `= default`: that counts as
+	     its definition and makes no body.  */
+	  DECL_INITIAL (decl) = NULL_TREE;
+	  macro_expr_set_defaulted (decl);
+	}
       else if (init == ridpointers[(int)RID_DEFAULT])
 	{
 	  if (defaultable_fn_check (decl))
@@ -9988,6 +9996,13 @@ cp_finish_decl (tree decl, tree init, bool init_const_expr_p,
 	    DECL_INITIAL (decl) = NULL_TREE;
 	}
     }
+
+  if (TREE_CODE (decl) == FUNCTION_DECL
+      && macro_expr_annotation (decl)
+      && !macro_expr_defaulted_p (decl)
+      && !DECL_CLASS_SCOPE_P (decl))
+    error_at (DECL_SOURCE_LOCATION (decl),
+	      "expression macro %qD must be declared %<= default%>", decl);
 
   if (init && VAR_P (decl))
     {
@@ -14300,6 +14315,10 @@ complain_about_incompatible_declspecs (const char *name_a, location_t loc_a,
    declarator, in cases like "struct S;"), or the ERROR_MARK_NODE if an
    error occurs. */
 
+/* Set while grokdeclarator handles an annotated function declared
+   `= default`: an expression macro.  */
+static bool cp_declaring_macro_expr_p;
+
 tree
 grokdeclarator (const cp_declarator *declarator,
 		cp_decl_specifier_seq *declspecs,
@@ -14312,6 +14331,15 @@ grokdeclarator (const cp_declarator *declarator,
   int explicit_intN = 0;
   int int_n_alt = 0;
   int virtualp, explicitp, friendp, inlinep, staticp;
+  /* An annotated function declared `= default` can only be an expression
+     macro (anything else cannot be defaulted with an annotation that
+     matters here).  */
+  temp_override<bool> ovm (cp_declaring_macro_expr_p,
+			   flag_proc_macro
+			   && initialized == SD_DEFAULTED
+			   && ((attrlist && lookup_annotation (*attrlist))
+			       || lookup_annotation (declspecs->std_attributes)
+			       || lookup_annotation (declspecs->attributes)));
   int explicit_int = 0;
   int explicit_char = 0;
   int defaulted_int = 0;
@@ -18226,6 +18254,14 @@ grok_op_properties (tree decl, bool complain)
   /* An operator function must either be a non-static member function
      or have at least one parameter of a class, a reference to a class,
      an enumeration, or a reference to an enumeration.  13.4.0.6 */
+  if (!DECL_OBJECT_MEMBER_FUNCTION_P (decl)
+      && (cp_declaring_macro_expr_p || macro_expr_annotation (decl))
+      && !DECL_STATIC_FUNCTION_P (decl)
+      && (operator_code == NOP_EXPR || operator_code == ARRAY_REF))
+    /* An expression macro is not a member: `=` and `[]` are declared with
+       the object as first parameter.  */
+    return true;
+
   if (!DECL_OBJECT_MEMBER_FUNCTION_P (decl))
     {
       if (operator_code == TYPE_EXPR

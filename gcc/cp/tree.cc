@@ -6097,6 +6097,13 @@ handle_annotation_attribute (tree *node, tree ARG_UNUSED (name),
 	  && id_equal (TYPE_IDENTIFIER (t), "macro_expr")
 	  && CP_TYPE_CONTEXT (t) == std_meta_node)
 	{
+	  if (DECL_CLASS_SCOPE_P (*node))
+	    error_at (DECL_SOURCE_LOCATION (*node),
+		      "expression macro %qD is declared as a member; macros "
+		      "are declared at namespace scope, and a class "
+		      "associates a macro with itself by a friend "
+		      "declaration (%<friend decltype(auto) %E(...) = "
+		      "default;%>)", *node, DECL_NAME (*node));
 	  tree ret = TREE_TYPE (TREE_TYPE (*node));
 	  if (!(is_auto (ret)
 		&& AUTO_IS_DECLTYPE (ret)
@@ -7335,6 +7342,27 @@ macro_expr_annotation (tree fn)
 	return v;
     }
   return NULL_TREE;
+}
+
+/* An expression macro declaration written `= default`.  */
+
+void
+macro_expr_set_defaulted (tree fn)
+{
+  fn = STRIP_TEMPLATE (fn);
+  if (!macro_expr_defaulted_p (fn))
+    /* At the end: dependent attributes of a template come first.  */
+    DECL_ATTRIBUTES (fn)
+      = chainon (DECL_ATTRIBUTES (fn),
+		 build_tree_list (get_identifier ("macro_expr default"),
+				  NULL_TREE));
+}
+
+bool
+macro_expr_defaulted_p (tree fn)
+{
+  fn = STRIP_TEMPLATE (fn);
+  return lookup_attribute ("macro_expr default", DECL_ATTRIBUTES (fn));
 }
 
 /* M8: the function that implements the expression macro FN (the operand
