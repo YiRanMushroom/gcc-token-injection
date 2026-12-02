@@ -1,0 +1,33 @@
+// '@' is a token of token sequence literals and of tokenize, so macros,
+// injections and decorators can produce decorated declarations
+// (combination test, 2026-12-02).
+// { dg-do compile { target c++26 } }
+// { dg-additional-options "-freflection -fmetaclass -fproc-macro" }
+#include <meta>
+using seq = std::meta::token_sequence;
+using std::meta::info;
+
+consteval seq with_deco(info proto) {
+  return ^^{ struct \(std::meta::id(identifier_of(proto))) { int deco = 7; }; };
+}
+
+static_assert((^^{ @ }).size() == 1);
+static_assert(std::meta::tokenize("@f struct S { };").size() == 7);
+static_assert(std::meta::tokenize("@")[0] == (^^{ @ })[0]);
+
+// A literal injected at namespace scope: the decorator is applied.
+consteval { std::meta::queue_injection(^^{ @with_deco struct S1 {}; }); }
+static_assert(S1{}.deco == 7);
+// From tokenize.
+consteval { std::meta::queue_injection(std::meta::tokenize("@with_deco struct S2 {};")); }
+static_assert(S2{}.deco == 7);
+// From a macro.
+consteval seq decorated(seq, seq name) { return ^^{ @with_deco struct \(name) {}; }; }
+decorated!(S3)
+static_assert(S3{}.deco == 7);
+// From a decorator.
+consteval seq again(info proto) {
+  return ^^{ @with_deco struct \(std::meta::id(identifier_of(proto))) {}; };
+}
+@again struct S4 { };
+static_assert(S4{}.deco == 7);

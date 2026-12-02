@@ -46,6 +46,7 @@ auto ok = xs.map!{ v => v + 1 }.collect<std::list>!{};
 // { dg-error "uncaught exception of type 'std::meta::exception'; 'what..': 'lambda!." "" { target *-*-* } 38 }
 // { dg-message "in expansion of macro 'map'" "" { target *-*-* } 39 }
 // { dg-error "uncaught exception of type 'std::meta::exception'; 'what..': 'lambda!." "" { target *-*-* } 28 }
+// { dg-message "in expansion of macro .lambda." "" { target *-*-* } 28 }
 // { dg-error "no matching function for call to 'collect<int>.std::vector<int>..'" "" { target *-*-* } 40 }
 // { dg-error "type.value mismatch at argument 1 in template parameter list for 'temp" "" { target *-*-* } 40 }
 // { dg-error "no matching function for call to 'collect.std::vector<int>..'" "" { target *-*-* } 41 }
