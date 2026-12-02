@@ -1531,3 +1531,15 @@ the arguments of an expression macro call that waits (223).
     about its specializations); the prototype template is never
     instantiated; at class scope the prototype is a member template of the
     reserved nested class.
+## Lexical macro lookup mode (`-fmacro-lookup=lexical`)
+
+242. **The option is per translation unit.**  A header that declares
+     expression macros or operator macros does not compile under lexical,
+     and one that relies on friend association means something else (the
+     receiver form finds the macro visible at the call, or nothing): there
+     is no marker that says a macro is lexical or type-directed.
+243. **`expr.Class::name!()`** under lexical says "macro %qE has not been
+     declared" (a class has no macros of its own), without saying that the
+     friend step is off.
+244. **`cp_parser_macro_call_expr_macro_p`** (parser.cc) has no caller
+     (older than this mode).

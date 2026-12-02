@@ -2389,6 +2389,19 @@ fproc-macro
 C++ ObjC++ Var(flag_proc_macro) Init(0)
 Enable experimental raw-token macro calls name!(...).  Implies -ftoken-injection.
 
+fmacro-lookup=
+C++ ObjC++ Var(flag_macro_lookup) Joined Enum(macro_lookup) RejectNegative Init(0)
+-fmacro-lookup=[full|lexical]	Which macro a call name!(...) means: full (friend macros of the class of the receiver, expression macros) or lexical (only the macros that ordinary lookup of the name finds; every call expands where it is written).
+
+Enum
+Name(macro_lookup) Type(int)
+
+EnumValue
+Enum(macro_lookup) String(full) Value(0)
+
+EnumValue
+Enum(macro_lookup) String(lexical) Value(1)
+
 fsplice-ctor-dtor
 C++ ObjC++ Var(flag_splice_ctor_dtor) Init(0)
 Allow reflections of constructors and destructors to be spliced in calls (extension X5).  Implies -freflection.

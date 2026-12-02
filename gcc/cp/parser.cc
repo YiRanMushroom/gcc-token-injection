@@ -7784,6 +7784,8 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	 friends under the name NAME come first.  */
       if (member_error_p)
 	decl = mem_raw = mem_annotated = error_mark_node;
+      else if (flag_macro_lookup == 1)
+	/* Lexical: which macro this is does not depend on the object.  */;
       else if (object && !(qualified_p && !TYPE_P (parser->scope)))
 	{
 	  tree known_class = qual_class;
@@ -7862,9 +7864,10 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	}
       if (defer_p || mem_raw == error_mark_node)
 	;
-      else if (template_id_p
+      else if (flag_macro_lookup != 1
+	       && (template_id_p
 	       || (object ? member_p || k != MNK_RAW
-		   : (k == MNK_EXPR || (k == MNK_NONE && !qualified_p))))
+		   : (k == MNK_EXPR || (k == MNK_NONE && !qualified_p)))))
 	expr_macro_p = true;
       else if (decl == error_mark_node)
 	error_at (name_loc, "macro %qE has not been declared", *name);
@@ -7892,6 +7895,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
   vec<cp_token, va_gc> *toks = NULL;
   bool ok = true;
   if (!bracket_p && object && !defer_p && !mem_annotated && !mem_raw
+      && flag_macro_lookup != 1
       && cp_macro_name_kind (decl) != MNK_RAW
       && cp_macro_name_kind (decl) != MNK_EXPR
       && !qualified_p)
@@ -8095,6 +8099,7 @@ cp_note_dependent_operator (tree expr, cp_token *first1, cp_token *last1,
 			    cp_token *first2 = NULL, cp_token *last2 = NULL)
 {
   if (!flag_proc_macro || !processing_template_decl || !expr
+      || flag_macro_lookup == 1
       || !EXPR_P (expr))
     return;
   if (!late_operator_sites)
@@ -8573,6 +8578,7 @@ cp_parser_statement_or_defer (cp_parser *parser, tree in_statement_expr)
     }
   /* In a region nothing waits: the arguments are known.  */
   bool probe = (processing_template_decl && current_function_decl
+		&& flag_macro_lookup != 1
 		&& !cp_region_args);
   temp_override<cp_parser *> ovp (cp_defer_parser, probe ? parser : NULL);
   if (!probe)

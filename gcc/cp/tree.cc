@@ -6100,7 +6100,11 @@ handle_annotation_attribute (tree *node, tree ARG_UNUSED (name),
 	  && id_equal (TYPE_IDENTIFIER (t), "macro_expr")
 	  && CP_TYPE_CONTEXT (t) == std_meta_node)
 	{
-	  if (DECL_CLASS_SCOPE_P (*node))
+	  if (flag_macro_lookup == 1)
+	    error_at (DECL_SOURCE_LOCATION (*node),
+		      "expression macros are not available with "
+		      "%<-fmacro-lookup=lexical%>");
+	  else if (DECL_CLASS_SCOPE_P (*node))
 	    error_at (DECL_SOURCE_LOCATION (*node),
 		      "expression macro %qD is declared as a member; macros "
 		      "are declared at namespace scope, and a class "
