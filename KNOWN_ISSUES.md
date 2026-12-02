@@ -2234,9 +2234,16 @@ Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
 Branch `set-init-2` (IMPLEMENTATION_NOTES "set_initializer: static data
 members, specializations, default arguments").
 
-370. **Static data members without an in-class initializer** are still
+370. ~~**Static data members without an in-class initializer** are still
    decorated after their member-declaration: set_initializer cannot add an
-   in-class initializer to `@d static inline int x;` ("is not open").
+   in-class initializer to `@d static inline int x;` ("is not open").~~
+   Resolved: an `inline` or `constexpr` static data member (or static
+   data member template) declared without an initializer is decorated
+   before its absent initializer and set_initializer gives it one. A
+   non-inline `static int x;` stays not open ("declared in its class
+   without 'inline', so an initializer belongs to its definition outside
+   the class"); its decorated out-of-class definition `@d int S::x;` is
+   decorated like a namespace-scope variable.
 371. **Specializations are frozen once instantiated**: the initializer of a
    static data member of a class template specialization can be set until
    it is instantiated (a use as a constant earlier in the class, e.g. an

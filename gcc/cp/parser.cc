@@ -914,6 +914,9 @@ static cp_token *open_fn_first, *open_fn_last;
    tokens of the written initializer (empty when there is none).  */
 static tree open_var_decl;
 static cp_token *open_var_first, *open_var_last;
+/* OPEN_VAR_DECL is a static data member declared in its class (its
+   initializer is a brace-or-equal-initializer).  */
+static bool open_var_in_class;
 
 /* A new body (set_body of a definition whose decorators run, or of a
    specialization of a template that has not been instantiated) or a new
@@ -944,7 +947,8 @@ static const cp_token *cp_body_compound_start (const cp_token *,
 					       const cp_token **);
 static cp_token *cp_parser_initializer_extent (cp_parser *);
 static bool cp_var_spec_open_p (tree);
-static void cp_parser_static_member_initializer (cp_parser *, tree, tree);
+static void cp_parser_static_member_initializer (cp_parser *, tree, tree,
+						 bool = true);
 static bool cp_decorated_defer_defargs_p (cp_parser *, bool);
 static void cp_decorated_strip_defargs (const cp_declarator *);
 static void cp_decorated_add_defargs (cp_parser *, tree, vec<tree, va_gc> *,
@@ -37536,6 +37540,26 @@ cp_parser_init_declarator (cp_parser* parser,
 						  decl_specifiers,
 						  all_attrs);
 	}
+      /* A decorated inline static data member template declared without
+	 an initializer: decorated before its (absent) initializer, so that
+	 set_initializer may give it one (cp_parser_member_declaration does
+	 the same for static data members).  */
+      else if (!is_initialized
+	       && decorator_pending_decl
+	       && decorator_pending_decl->where == 1
+	       && !decorator_pending_decl->class_key
+	       && decl_specifiers->storage_class == sc_static
+	       && (decl_spec_seq_has_spec_p (decl_specifiers, ds_inline)
+		   || decl_spec_seq_has_spec_p (decl_specifiers, ds_constexpr))
+	       && !decl_spec_seq_has_spec_p (decl_specifiers, ds_typedef)
+	       && !decl_spec_seq_has_spec_p (decl_specifiers, ds_friend)
+	       && !function_declarator_p (declarator))
+	{
+	  tree all_attrs = attr_chainon (attributes, prefix_attributes);
+	  decl = start_initialized_static_member (declarator,
+						  decl_specifiers,
+						  all_attrs);
+	}
     }
   else
     {
@@ -37603,6 +37627,7 @@ cp_parser_init_declarator (cp_parser* parser,
 	  temp_override<tree> o1 (open_var_decl, decl);
 	  temp_override<cp_token *> o2 (open_var_first, init_first);
 	  temp_override<cp_token *> o3 (open_var_last, last);
+	  temp_override<bool> o4 (open_var_in_class, member_p);
 	  cp_decorators_run (parser, p, decl);
 	}
 	if (tree *e = set_init_pending ? set_init_pending->get (decl) : NULL)
@@ -44043,7 +44068,7 @@ cp_set_initializer (location_t loc, tree h, tree seq)
     }
   /* A brace-or-equal-initializer for a member declared in its class.  */
   bool in_class = (TREE_CODE (v) == FIELD_DECL
-		   || (v == open_var_decl && DECL_CLASS_SCOPE_P (v)));
+		   || (v == open_var_decl && open_var_in_class));
   if (t0 && t0->type != CPP_EQ && t0->type != CPP_OPEN_BRACE
       && (t0->type != CPP_OPEN_PAREN || in_class))
     {
@@ -44060,6 +44085,11 @@ cp_set_initializer (location_t loc, tree h, tree seq)
 	  if (DECL_INITIAL (v) || DECL_INITIALIZED_P (v))
 	    error_at (loc, "the initializer of %qD has already been parsed",
 		      v);
+	  else if (DECL_CLASS_SCOPE_P (v) && !DECL_INLINE_VAR_P (v)
+		   && !(DECL_LANG_SPECIFIC (v) && DECL_TEMPLATE_INFO (v)))
+	    error_at (loc, "%qD is not open: it is declared in its class "
+		      "without %<inline%>, so an initializer belongs to its "
+		      "definition outside the class (decorate that one)", v);
 	  else
 	    error_at (loc, "%qD is not open: %<set_initializer%> applies to a "
 		      "variable while its decorators run", v);
@@ -44183,21 +44213,25 @@ cp_initializer_tokens (location_t loc, tree v)
 
 static void
 cp_parser_static_member_initializer (cp_parser *parser, tree decl,
-				     tree asm_specification)
+				     tree asm_specification, bool written)
 {
   cp_token *init_first = parser->lexer->next_token;
-  bool replaced = false, removed = false;
+  /* WRITTEN false: an inline static data member declared without an
+     initializer, which set_initializer may give one.  */
+  bool replaced = false, removed = !written;
   location_t site = UNKNOWN_LOCATION;
   decorator_pending *p = NULL;
   if (decl != error_mark_node && VAR_P (decl))
     p = cp_decorated_take_member ();
   if (p)
     {
-      cp_token *last = cp_parser_initializer_extent (parser);
+      cp_token *last = (written ? cp_parser_initializer_extent (parser)
+			: init_first);
       {
 	temp_override<tree> o1 (open_var_decl, decl);
 	temp_override<cp_token *> o2 (open_var_first, init_first);
 	temp_override<cp_token *> o3 (open_var_last, last);
+	temp_override<bool> o4 (open_var_in_class, true);
 	cp_decorators_run (parser, p, decl);
       }
       if (tree *e = set_init_pending ? set_init_pending->get (decl) : NULL)
@@ -44215,6 +44249,7 @@ cp_parser_static_member_initializer (cp_parser *parser, tree decl,
 	      injected_buffers->last ().set_what = 2;
 	      cp_parser_push_lexer_for_tokens (parser, cache);
 	      replaced = true;
+	      removed = false;
 	      init_first = parser->lexer->next_token;
 	    }
 	  else
@@ -44255,7 +44290,10 @@ cp_parser_static_member_initializer (cp_parser *parser, tree decl,
 					asm_specification);
       return;
     }
-  /* set_initializer removed the initializer.  */
+  /* set_initializer removed the initializer, or none was written or
+     given.  */
+  if (decl == error_mark_node)
+    return;
   DECL_INITIALIZED_IN_CLASS_P (decl) = false;
   int errs = errorcount;
   if (DECL_DECLARED_CONSTEXPR_P (decl))
@@ -44265,7 +44303,7 @@ cp_parser_static_member_initializer (cp_parser *parser, tree decl,
     finish_static_data_member_decl (decl, NULL_TREE,
 				    /*init_const_expr_p=*/true,
 				    asm_specification, LOOKUP_IMPLICIT);
-  if (errorcount > errs)
+  if (errorcount > errs && site != UNKNOWN_LOCATION)
     inform (site, "initializer set here");
 }
 
@@ -47020,6 +47058,31 @@ cp_parser_member_declaration (cp_parser* parser)
 		  declarator->id_loc = token->location;
 
 	      /* Create the declaration.  */
+	      /* A decorated inline static data member declared without an
+		 initializer: decorated before its (absent) initializer, as
+		 a variable, so that set_initializer may give it one.  */
+	      if (!decl_was_initialized_p && !initializer
+		  && decorator_pending_decl
+		  && decorator_pending_decl->where == 1
+		  && !decorator_pending_decl->class_key
+		  && decl_specifiers.storage_class == sc_static
+		  && (decl_spec_seq_has_spec_p (&decl_specifiers, ds_inline)
+		      || decl_spec_seq_has_spec_p (&decl_specifiers,
+						   ds_constexpr))
+		  && !decl_spec_seq_has_spec_p (&decl_specifiers, ds_typedef)
+		  && !friend_p
+		  && !function_declarator_p (declarator)
+		  && (cp_lexer_next_token_is (parser->lexer, CPP_SEMICOLON)
+		      || cp_lexer_next_token_is (parser->lexer, CPP_COMMA)))
+		{
+		  decl = start_initialized_static_member (declarator,
+							  &decl_specifiers,
+							  attributes);
+		  cp_parser_static_member_initializer (parser, decl,
+						       asm_specification,
+						       /*written=*/false);
+		  decl_was_initialized_p = true;
+		}
 	      if (!decl_was_initialized_p)
 		{
 		  decl = grokfield (declarator, &decl_specifiers,

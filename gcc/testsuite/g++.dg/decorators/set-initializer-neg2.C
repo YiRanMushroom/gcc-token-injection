@@ -48,6 +48,15 @@ consteval void late(info) {
 consteval decorator_result late_hook(info) {
   return on_class_completing(^^late<Late>);
 }
+// Not inline: the initializer belongs to the out-of-class definition.
+consteval decorator_result five(info v) {
+  set_initializer(v, ^^{ = 5 });	// { dg-error "'NI::d' is not open: it is declared in its class without 'inline'" }
+  return keep();
+}
+struct NI {
+  @five static int d;			// { dg-message "'NI::d' declared here" }
+};
+
 struct Late {
   @late_hook static const int n = 1;	// { dg-message "'Late::n' declared here" }
 };
