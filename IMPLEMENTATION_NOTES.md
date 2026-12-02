@@ -5260,6 +5260,167 @@ exception" for other thrown types. Every message starts with
   `native-call-structured.C` checks version 3 and the offsets of `invoke`
   and `invoke_info`.
 
+### Version 3: wire types (class values across the boundary)
+
+User design of 2026-12-02, same branch and version bump as call by
+reflection. A value of a class type crosses the native boundary as a list
+of values, without any assumption about its layout.
+
+#### Convention
+
+A wire type `T` has
+
+    constexpr std::tuple<E...> to_wire() const;
+    static constexpr T from_wire(E...);            // or a template
+    static constexpr unsigned long long wire_check;   // 0: unchecked
+
+where each `E` is a wire element: bool, an integer, a floating type, an
+enumeration, `std::meta::info` (natively `tin::info`), `std::string` /
+`std::string_view`, `std::vector` of a wire element, or a wire type. The
+compiler recognizes a wire type by the three member names
+(`native_wire_type_p`, `lookup_member`); `<meta>` by the concept
+`__wire_type` (to_wire and wire_check).
+
+#### Interface (`token_injection_native.h`, appended after `invoke_info`)
+
+- `TIN_VALUE_LIST = 9`, `tin_list`; `list_new`, `list_append` (copies the
+  value; a string at once), `list_size`, `list_at` (the style of the
+  arrays of version 2; a list may hold any kinds, nested lists included).
+  Session entry kind `'l'` with a `vec<tin_value, va_gc>`.
+- A wire value is a list: the check value (UINT), then one value per
+  element: BOOL, INT (signed integers and enumerations), UINT, DOUBLE,
+  INFO, STRING, LIST (a vector, a nested wire type).
+- Where wire values cross: a LIST argument of `invoke` / `invoke_info` for
+  a parameter of a wire type (the class type that the parameter has in
+  every candidate, `invoke_param_type`; otherwise "argument 1: a list
+  needs a parameter of a wire type (with to_wire, from_wire and
+  wire_check)"); a result of a wire type is a LIST (before every other
+  row of the result table); `token_value (t, out)` reads a value token
+  (scalars, and the token `\(v)` makes for a wire value); `seq_append_value
+  (s, type, v)` appends a value token of the type `type` (a reflection:
+  the native side names the type, e.g. `lookup ("ns::S")`) made from a
+  LIST (wire type) or a scalar (arithmetic or enumeration type).
+
+#### The encoding in the compiler (`<meta>`)
+
+`std::meta::__wire_encode (const T&) -> info` and `__wire_decode<T> (info)
+-> T` are consteval library code; the compiler calls them
+(`native_wire_call`) and converts between their encoding and `tin_value`s
+(`native_wire_read`, `native_wire_build`, parser.cc). The encoding of a
+value is a reflection:
+
+| Element | Encoding |
+|---|---|
+| a list (wire value, vector) | `reflect_constant_array` of the encoded elements (a template parameter object of type `const info[N]`, which reflects as a variable); an empty vector is the null reflection (no array of 0 elements) |
+| bool / signed integer, enumeration / unsigned / floating | `reflect_constant` of the value as `bool` / `long long` / `unsigned long long` / `double` |
+| info | `reflect_constant` of the reflection (a value of type info) |
+| string | `reflect_constant_string` |
+
+So the compiler only reads and builds reflections: values from
+`REFLECT_EXPR_HANDLE`, arrays from the `DECL_INITIAL` of the template
+parameter object (`native_array_elements` fills elements a `CONSTRUCTOR`
+leaves out or gives as a range), strings from its `STRING_CST`; building
+uses `reflect_constant_of_value`, and `reflect_constant_string` /
+`reflect_constant_array` (of an `info[N]` compound literal) evaluated
+with `native_eval`. `__wire_decode` checks, in this order: a list, the
+number of elements (the check value and N members), the check value
+(unless either side's is 0), each element's kind; failures throw
+`std::meta::exception`:
+
+    wire: geo3::skew: check value 9025937542101042737 does not match 15430975211982290706 (the members differ)
+    wire: geo3::few: 3 elements expected (the check value and 2 members), 2 received
+    wire: geo3::kinded: element 1: a signed integer expected, a string received
+
+`to_wire` / `from_wire` run in the constant evaluator (an encoding
+evaluated with `native_eval` inside `native_call`'s evaluation: transient
+`std::string`s and vectors are fine).
+
+- Native -> compiler through `invoke`: the argument is the unevaluated
+  call `__wire_decode<T> (encoding)`, evaluated as part of the call; a
+  mismatch is a failure of the invoke ("invoke_info: geo3::take_few:
+  wire: geo3::few: ...").
+- Compiler -> native: `__wire_encode (result)` evaluated, then read.
+- `\(v)` of a wire type (in any token sequence, in particular the
+  argument of `native_call`): `__interp` in `<meta>` encodes the value
+  (the operand is a reference to the user's object, so non-structural
+  members are fine) and calls `__builtin_token_seq (14, ^^T, encoding)`,
+  which makes one value token (`CPP_PREPARSED_EXPR`) holding the
+  unevaluated call `__wire_decode<T> (encoding)`. Injected, it is a prvalue
+  of T (`consteval shape f () { return \(s); }`); `token_value` finds the
+  encoding in the call (`native_wire_token_encoding`). A class value token
+  could not carry a value with `std::string` members otherwise (it holds a
+  constant).
+- `seq_append_value` decodes at once (a mismatch fails there, e.g.
+  "seq_append_value: wire: geo3::skew: check value ..."); the token is the
+  decode call as above. For an arithmetic type the token is the converted
+  constant (`build_static_cast`).
+
+#### Native side (`token_injection_native.hpp`, C++17)
+
+`tin::is_wire<T>`; `detail::wire_encode` / `wire_decode` (the same checks
+and messages, with `T::wire_name` if present, otherwise "a wire type":
+"wire: few: 2 elements expected (the check value and 1 members), 3
+received"); `invoke` arguments of a wire type are encoded
+(`arg_holder::make`), `invoke<T>` / `from_value<T>` decode;
+`tin::value_of<T> (token)`; `tin::append_value (seq, type, v)`.
+
+#### The shared header (`token_injection_wire.hpp`) and generation
+
+- Dual mode, by the convention of the support header: with
+  `TOKEN_INJECTION_RUNTIME` defined it includes the C++ layer and
+  `tin::wire::info` is `tin::info`; otherwise `<meta>` and
+  `std::meta::info`.
+- `TIN_WIRE (T, m1, m2, ...)` (up to 16 members, after them in the class)
+  writes `wire_tuple` (`std::tuple<decltype (m1), ...>`), `wire_name`
+  (`#T`), `wire_check`, `to_wire` (a tuple of copies) and a variadic
+  `from_wire` (aggregate initialization), in both modes; `constexpr` is
+  dropped in native code compiled as C++17 (`TIN_WIRE_CONSTEXPR`;
+  `std::string` is not a literal type there).
+- The check value (decision): `tin::wire::check<wire_tuple> ("m1, m2")`,
+  a constexpr C++17 FNV-1a hash of each member's name and the kind of its
+  type (`b`, `i`/`u` and the size, `f` and the size, `e` and the size,
+  `r` for info, `s` for strings, `v` and the element kind, `w` and the
+  nested type's check value), never 0. It needs no reflection, so both
+  sides compute the same number from the same header; what it detects is
+  a different member name, order, count or element kind (not e.g. a
+  change between two class types with the same check value).
+- Automatic generation (decision: in the contrib header, not `<meta>`):
+  `tin::wire::make_wire (^^T)`, compile time only, a consteval function
+  returning the tokens of exactly what `TIN_WIRE (T, all members in
+  declaration order)` writes (types as entity tokens, members as
+  `this->\(m)`; the pieces with unbalanced brackets via `tokenize`); use
+  it as `consteval { std::meta::queue_injection (tin::wire::make_wire
+  (^^T)); }` inside the class. Native code cannot run it, so a type
+  shared with native code through a header is written with `TIN_WIRE`
+  (the simplest thing that works end to end: the same macro expands to
+  the same code on both sides). Since the check values are equal, a type
+  declared with `make_wire` at compile time interoperates with the same
+  type declared with `TIN_WIRE` natively (tested:
+  `generated::wire_check == written::wire_check`).
+
+#### Tests
+
+- CTest `structured_wire` (`example/wire.hpp` shared, `wire_native.cpp`
+  in the library with `TOKEN_INJECTION_RUNTIME`, `wire.cpp`): a
+  `geo3::shape` with string, int, info, vector<int>, a nested wire type,
+  a vector of it, double, bool and unsigned members: compile time ->
+  native through `\(s)` in the argument of `native_call` and `value_of`;
+  native -> compile time -> native through `invoke<shape>` of a consteval
+  function by reflection (argument and result); an empty string, vector
+  and a void type round trip; native -> compile time through
+  `append_value` (a value token in the result, injected into a consteval
+  function). Errors, both directions: check value (another member name
+  on the native side), count (unchecked, one member fewer), kind
+  (unchecked, a string for an int), a mismatch in `append_value`, a list
+  for a parameter of another wire type (decoded as that type: count
+  error), a list for an `int` parameter.
+- `g++.dg/token-injection/wire-compile-time.C`: compile-time round trip
+  (all element kinds, empty vectors), `make_wire` gives the check value
+  of `TIN_WIRE`, other member name / type change the check value, the
+  three mismatch messages, one side unchecked, `\(v)` injected.
+- `native-call-structured.C`: `TIN_VALUE_LIST == 9` and the offset of the
+  last member.
+
 ### Compile-time diagnostics: `std::meta::error_at`, `warning_at`, `note_at`
 
 User decision of 2026-12-02. In `<meta>`:

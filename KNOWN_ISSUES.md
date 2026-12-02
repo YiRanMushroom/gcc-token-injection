@@ -1760,6 +1760,24 @@ interface only; the structured interface carries bound elements both ways.
 325. **`lookup` of fundamental types** accepts one spelling per type
      ("unsigned long", not "long unsigned int"); compound types are built
      with the std::meta type traits through `invoke`.
+326. **Wire types**: the check value hashes member names and element
+     kinds, not full types: two different nested types with equal check
+     values, or `int` vs an enumeration of the same size, are not told
+     apart beyond their kind letters. `TIN_WIRE` takes at most 16 members
+     and needs an aggregate (`from_wire` is aggregate initialization);
+     `make_wire` takes all non-static data members, access unchecked.
+     Native messages name the type by `wire_name` (`#T`, unqualified),
+     compile-time ones by `display_string_of` (qualified). Not wire
+     elements: `std::optional`, maps, arrays, pointers, `char` strings as
+     `const char *`. Each compile-time encode/decode is library code run
+     by the constant evaluator (the example's wire test takes about 18 s
+     at -O0 checking build).
+327. **Wire values in token sequences**: `\(v)` of a wire type is a value
+     token holding the unevaluated call `std::meta::__wire_decode<T>
+     (encoding)`; `display_string_of` of such a sequence prints the call,
+     and `std::meta::constant_of` of it is not supported. `token_value`
+     reads only these tokens and scalar value tokens; other class value
+     tokens give 0.
 
 ## Combination test round 2
 
