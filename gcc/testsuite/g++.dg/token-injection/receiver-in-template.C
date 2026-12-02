@@ -62,6 +62,4 @@ template <class T>
 constexpr int early(T t) { return t.later!(); }
 consteval auto later(seq receiver, seq) -> seq { return receiver; }
 
-// { dg-message "in expansion of macro 'size'" "" { target *-*-* } 56 }
-// { dg-message "in token sequence injected here" "" { target *-*-* } 56 }
 // { dg-error "request for member 'size' in 't', which is of non-class type 'int'" "" { target *-*-* } 12 }

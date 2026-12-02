@@ -5380,12 +5380,15 @@ cp_parse_context_key (void)
 /* Add the tokens TOKS, parsed as EXPR, to PIECES if the expression can
    stand for the tokens.  */
 
+static bool cp_macro_note_one_token;
+
 static void
 cp_macro_note_parsed (vec<macro_parsed_piece, va_gc> **pieces,
 		      vec<cp_token, va_gc> *toks, tree expr)
 {
-  /* One token is as cheap to parse again, and may be meant as a name.  */
-  if (vec_safe_length (toks) < 2
+  /* One token is as cheap to parse again, and may be meant as a name;
+     but the name of a pack has to mean the element.  */
+  if (vec_safe_length (toks) < (cp_macro_note_one_token ? 1 : 2)
       || !expr
       || error_operand_p (expr)
       || identifier_p (expr)
@@ -6900,12 +6903,41 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
       return error_mark_node;
   if (targs == error_mark_node)
     return error_mark_node;
+  processing_template_decl_sentinel ptds (/*reset=*/false);
+  releasing_vec known_argv;
   if (processing_template_decl
       && (any_type_dependent_arguments_p (*argv)
 	  || (targs && any_dependent_template_arguments_p (targs))
 	  || (object && type_dependent_expression_p (object))
 	  || (fns != error_mark_node && type_dependent_expression_p (fns))))
-    return NULL_TREE;
+    {
+      if (!cp_region_args)
+	return NULL_TREE;
+      /* In a region: select with the known template arguments.  What
+	 has a pack, or is an error with them, waits for the
+	 substitution as an expression.  */
+      if (object)
+	object = cp_region_known_expr (object);
+      if (object == error_mark_node)
+	return NULL_TREE;
+      for (tree a : **argv)
+	{
+	  if (TREE_CODE (a) == EXPR_PACK_EXPANSION)
+	    return NULL_TREE;
+	  tree k = cp_region_known_expr (a);
+	  if (k == error_mark_node)
+	    return NULL_TREE;
+	  vec_safe_push (known_argv, k);
+	}
+      if (targs)
+	targs = cp_region_known_type (targs);
+      if (targs == error_mark_node)
+	return NULL_TREE;
+      if (fns != error_mark_node && type_dependent_expression_p (fns))
+	return NULL_TREE;
+      argv = &known_argv;
+      processing_template_decl = 0;
+    }
 
   macro_name_kind kind = cp_macro_name_kind (fns);
   tree fn = NULL_TREE;
@@ -7208,7 +7240,12 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
   int decltype_mode = cp_late_decltype_mode;
   cp_late_decltype_mode = 0;
   vec<macro_parsed_piece, va_gc> *pieces = NULL;
-  cp_macro_note_parsed (&pieces, e.receiver, object);
+  {
+    temp_override<bool> ov1 (cp_macro_note_one_token,
+			     TREE_OPERAND (t, 1)
+			     && uses_parameter_packs (TREE_OPERAND (t, 1)));
+    cp_macro_note_parsed (&pieces, e.receiver, object);
+  }
   tree annotated = NULL_TREE, raw = NULL_TREE;
   if (object
       && !(e.qualified_p && !e.qual_class)
@@ -7371,7 +7408,27 @@ cp_late_parse_cache (cp_token_cache *cache, tree parms, tree targs, int mode,
   injection_parser_frames = f;
 
   bool own_scope = false;
-  if (targs && parms)
+  /* The part of a block of a function template that waited for the
+     instantiation is parsed as code of the template and substituted at
+     once.  */
+  bool region_p = (mode == 1
+		   && cp_in_deferred_block
+		   && targs
+		   && parms
+		   && local_specializations
+		   && at_function_scope_p ()
+		   && current_binding_level->kind != sk_class
+		   && DECL_TEMPLATE_INFO (current_function_decl));
+  int region_levels = 0;
+  tree region_stmts = NULL_TREE;
+  temp_override<tree> ovra (cp_region_args);
+  if (region_p)
+    {
+      region_levels = cp_region_begin (parms, targs);
+      region_stmts = push_stmt_list ();
+      cp_region_args = targs;
+    }
+  else if (targs && parms)
     {
       if (!at_function_scope_p ()
 	  || current_binding_level->kind == sk_class)
@@ -7442,6 +7499,12 @@ cp_late_parse_cache (cp_token_cache *cache, tree parms, tree targs, int mode,
     cp_parser_require_end_of_injection (p);
   if (own_scope)
     poplevel (0, 0, 0);
+  if (region_p)
+    {
+      cp_region_args = NULL_TREE;
+      region_stmts = pop_stmt_list (region_stmts);
+      cp_region_end (region_levels);
+    }
 
   pop_unparsed_function_queues (p);
   cp_lexer_forget_injection (lexer);
@@ -7449,6 +7512,8 @@ cp_late_parse_cache (cp_token_cache *cache, tree parms, tree targs, int mode,
   cp_lexer_destroy (lexer);
   injection_parser_frames = f->prev;
   input_location = saved_loc;
+  if (region_p)
+    cp_region_tsubst (region_stmts, targs);
   return result;
 }
 
@@ -7491,6 +7556,9 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
   bool expr_macro_p = false;
   bool qualified_p = false;
   bool defer_p = false;
+  /* In a region: the object with the known template arguments.  */
+  tree known = object;
+  bool known_failed = false;
   bool member_error_p = false;
   tree qual_class = NULL_TREE;
   tree mem_annotated = NULL_TREE, mem_raw = NULL_TREE;
@@ -7548,7 +7616,29 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	decl = mem_raw = mem_annotated = error_mark_node;
       else if (object && !(qualified_p && !TYPE_P (parser->scope)))
 	{
-	  if (!qualified_p
+	  tree known_class = qual_class;
+	  if (cp_region_args
+	      && processing_template_decl
+	      && type_dependent_expression_p (object))
+	    {
+	      known = cp_region_known_expr (object);
+	      if (known_class && known != error_mark_node)
+		known_class = cp_region_known_type (known_class);
+	      if (known_class == error_mark_node)
+		known = error_mark_node;
+	      known_failed = known == error_mark_node;
+	    }
+	  if (known_failed
+	      && dependent
+	      && !(qualified_p && !qual_class)
+	      && !template_id_p
+	      && !cp_lexer_nth_token_is (parser->lexer, 2, CPP_LESS))
+	    /* A pack, or an error that only counts if this code is
+	       instantiated: the call stays an expression that waits for
+	       the substitution.  */
+	    defer_p = true;
+	  else if (known == object
+	      && !qualified_p
 	      && dependent
 	      && !template_id_p
 	      && !cp_lexer_nth_token_is (parser->lexer, 2, CPP_LESS)
@@ -7557,12 +7647,12 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	    /* Which macro this is depends on the type of the object:
 	       lookup and expansion wait for the instantiation.  */
 	    defer_p = true;
-	  else if (!cp_macro_object_macros (name_loc, object, arrow, *name,
-					    qual_class,
+	  else if (!cp_macro_object_macros (name_loc, known, arrow, *name,
+					    known_class,
 					    &mem_annotated, &mem_raw))
 	    decl = mem_raw = mem_annotated = error_mark_node;
 	  else if (qualified_p && !mem_annotated && !mem_raw
-		   && !type_dependent_expression_p (object))
+		   && !type_dependent_expression_p (known))
 	    {
 	      error_at (name_loc, "%qT has no friend macro named %qE",
 			parser->scope, *name);
@@ -7639,7 +7729,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
       /* obj.name! where no macro is found by name: a static member
 	 `name` of the object's class that is a token sequence constant
 	 replaces name!, and the object stays.  */
-      tree type = error_operand_p (object) ? NULL_TREE : TREE_TYPE (object);
+      tree type = error_operand_p (known) ? NULL_TREE : TREE_TYPE (known);
       if (type == error_mark_node)
 	type = NULL_TREE;
       if (arrow && type && TYPE_PTR_P (type))
@@ -7845,6 +7935,34 @@ cp_note_dependent_operator (tree expr, cp_token *first1, cp_token *last1,
   vec_safe_push (late_operator_exprs, expr);
 }
 
+/* In a region: the operator function that the type-dependent operator
+   expression EXPR selects with the known template arguments, if it is an
+   expression macro.  */
+
+static tree cp_region_probe_expr, cp_region_probe_fn;
+
+static tree
+cp_region_probe_operator (tree expr)
+{
+  if (!cp_region_args
+      || !flag_proc_macro
+      || !processing_template_decl
+      || !expr
+      || !EXPR_P (expr)
+      || !type_dependent_expression_p (expr))
+    return NULL_TREE;
+  if (!late_operator_sites)
+    late_operator_sites = new hash_map<tree, late_operator_site>;
+  late_operator_site s = { NULL, NULL, NULL, NULL, current_template_parms };
+  bool existed = late_operator_sites->put (expr, s);
+  temp_override<tree> ov (cp_region_probe_expr, expr);
+  cp_region_probe_fn = NULL_TREE;
+  cp_region_known_expr (expr);
+  if (!existed)
+    late_operator_sites->remove (expr);
+  return cp_region_probe_fn;
+}
+
 /* True if the operands' tokens of T are known.  */
 
 bool
@@ -8038,6 +8156,12 @@ tree
 cp_operator_macro_instantiate (tree t, tree fn, tree targs, tree op1,
 			       tree op2)
 {
+  if (cp_region_probe_expr)
+    {
+      if (t == cp_region_probe_expr)
+	cp_region_probe_fn = fn;
+      return error_mark_node;
+    }
   if (cp_operator_mark_hit ())
     return error_mark_node;
   late_operator_site s = *late_operator_sites->get (t);
@@ -8277,7 +8401,9 @@ cp_parser_statement_or_defer (cp_parser *parser, tree in_statement_expr)
       cp_parser_statement (parser, in_statement_expr, true, NULL);
       return false;
     }
-  bool probe = processing_template_decl && current_function_decl;
+  /* In a region nothing waits: the arguments are known.  */
+  bool probe = (processing_template_decl && current_function_decl
+		&& !cp_region_args);
   temp_override<cp_parser *> ovp (cp_defer_parser, probe ? parser : NULL);
   if (!probe)
     {
@@ -12958,6 +13084,11 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 							  false,
 							  decltype_p);
 	    tree macro_fn = subscript_macro_fn;
+	    if (!macro_fn
+		&& (macro_fn = cp_region_probe_operator (postfix_expression)))
+	      subscript_macro_index
+		= (TREE_CODE (postfix_expression) == ARRAY_REF
+		   ? TREE_OPERAND (postfix_expression, 1) : NULL_TREE);
 	    if (macro_fn)
 	      {
 		/* M8: obj[i]: the operands are obj and what is between the
@@ -13260,6 +13391,8 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	      = finish_increment_expr (postfix_expression,
 				       POSTINCREMENT_EXPR);
 	    macro_expr_op_slot = macro_saved;
+	    if (!macro_fn)
+	      macro_fn = cp_region_probe_operator (postfix_expression);
 	    if (macro_fn)
 	      {
 		/* M8: the expansion replaces the operand and the operator;
@@ -13294,6 +13427,8 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 	      = finish_increment_expr (postfix_expression,
 				       POSTDECREMENT_EXPR);
 	    macro_expr_op_slot = macro_saved;
+	    if (!macro_fn)
+	      macro_fn = cp_region_probe_operator (postfix_expression);
 	    if (macro_fn)
 	      {
 		/* M8: the expansion replaces the operand and the operator;
@@ -17779,6 +17914,8 @@ cp_parser_unary_expression (cp_parser *parser, cp_id_kind * pidk,
 	  gcc_unreachable ();
 	}
       macro_expr_op_slot = macro_saved;
+      if (!macro_fn)
+	macro_fn = cp_region_probe_operator (expression);
       if (macro_fn)
 	{
 	  /* M8: the expansion replaces the operator and its operand.  */
@@ -19040,6 +19177,8 @@ cp_parser_binary_expression (cp_parser* parser, bool cast_p,
 					   rhs, rhs_type, NULL_TREE, &overload,
                                            complain_flags (decltype_p));
 	  macro_expr_op_slot = macro_saved;
+	  if (!macro_fn)
+	    macro_fn = cp_region_probe_operator (current.lhs);
 	  if (macro_fn)
 	    {
 	      /* M8: the expansion replaces the tokens from the start of
@@ -19272,7 +19411,9 @@ cp_parser_assignment_expression (cp_parser* parser, cp_id_kind * pidk,
 					  rhs, NULL_TREE,
 					  complain_flags (decltype_p));
 	      macro_expr_op_slot = macro_saved;
-	      		  if (macro_fn)
+	      if (!macro_fn)
+		macro_fn = cp_region_probe_operator (expr);
+	      if (macro_fn)
 		    {
 		      /* M8: the expansion replaces the assignment.  */
 		      cp_parser_operator_macro
@@ -44680,6 +44821,22 @@ cp_parser_lookup_name (cp_parser *parser, tree name,
 	    scope = make_splice_scope (ORIGINAL_NAMESPACE (scope),
 				       /*type_p=*/false);
 
+	  /* In a region typename stays optional: whether the name is a
+	     type is seen with the known template arguments.  */
+	  if (!tag_type && cp_region_args && TYPE_P (scope))
+	    {
+	      tree known = cp_region_known_type (scope);
+	      if (known != error_mark_node
+		  && CLASS_TYPE_P (known)
+		  && COMPLETE_TYPE_P (complete_type (known)))
+		{
+		  tree d = lookup_qualified_name (known, name,
+						  LOOK_want::NORMAL,
+						  /*complain=*/false);
+		  if (d && TREE_CODE (d) == TYPE_DECL)
+		    tag_type = typename_type;
+		}
+	    }
 	  if (tag_type)
 	    {
 	      /* The resolution to Core Issue 180 says that `struct

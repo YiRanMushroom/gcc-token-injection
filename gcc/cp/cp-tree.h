@@ -9748,6 +9748,8 @@ extern void cp_region_end (int);
 extern void cp_region_tsubst (tree, tree);
 extern tree cp_region_known_expr (tree);
 extern tree cp_region_known_type (tree);
+extern bool cp_region_decl_p (tree);
+extern bool cp_region_local_p (tree);
 extern bool macro_expr_defaulted_p (tree);
 extern int cp_late_decltype_mode;
 extern tree cp_macro_evaluating_name;

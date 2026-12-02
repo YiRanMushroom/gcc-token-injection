@@ -153,5 +153,5 @@ constexpr int packed = a4(1, 2, 3);
 // { dg-error "macro 'no_such' has not been declared" "" { target *-*-* } 85 }
 // { dg-message "in token sequence injected here" "" { target *-*-* } 92 }
 // { dg-error "macro 'debug' has not been declared" "" { target *-*-* } 92 }
-// { dg-message "in token sequence injected here" "" { target *-*-* } 150 }
+// { dg-message "in expansion of macro 'cnt'" "" { target *-*-* } 150 }
 // { dg-error "'ts' was not declared in this scope; did you mean 'tm'." "" { target *-*-* } 150 }

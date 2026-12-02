@@ -203,6 +203,7 @@ static bool invalid_nontype_parm_type_p (tree, tsubst_flags_t);
 static bool dependent_type_p_r (tree);
 static tree tsubst_stmt (tree, tree, tsubst_flags_t, tree);
 static tree tsubst_decl (tree, tree, tsubst_flags_t, bool = true);
+static tree tsubst_init (tree, tree, tree, tsubst_flags_t, tree);
 static tree tsubst_scope (tree, tree, tsubst_flags_t, tree);
 static tree tsubst_name (tree, tree, tsubst_flags_t, tree);
 static void perform_instantiation_time_access_checks (tree, tree);
@@ -543,6 +544,207 @@ push_inline_template_parms_recursive (tree parmlist, int levels)
 	  gcc_unreachable ();
 	}
     }
+}
+
+/* -ftoken-injection: a part of a block of a function template that
+   waits for the instantiation (it starts with a macro call that depends
+   on a template parameter) is parsed, when the function is instantiated
+   with ARGS, as template code and substituted at once.  While it is
+   parsed, cp_region_args are the arguments: what the parser needs to know
+   about a dependent construct (the type of the receiver of a macro call,
+   whether a qualified name is a type) is found by substituting them.  */
+
+tree cp_region_args;
+
+/* True if DECL is a variable declared in the region being parsed.  */
+
+bool
+cp_region_local_p (tree decl)
+{
+  return (cp_region_args
+	  && processing_template_decl
+	  && VAR_P (decl)
+	  && DECL_CONTEXT (decl) == current_function_decl
+	  && current_function_decl
+	  && local_specializations
+	  && !local_specializations->get (decl));
+}
+
+/* Start: the locals and parameters of the instantiation are their own
+   specializations, the template parameters PARMS are in scope, a scope
+   for the declarations of the region is open and the names of the
+   function parameter packs of the pattern are bound in it.  Returns what
+   cp_region_end needs.  */
+
+static hash_set<tree> *cp_region_decls;
+
+/* True if DECL is a parameter or variable of the template of which the
+   region being parsed is code: it is not a variable of an enclosing
+   function.  */
+
+bool
+cp_region_decl_p (tree decl)
+{
+  return cp_region_args && cp_region_decls->contains (decl);
+}
+
+int
+cp_region_begin (tree parms, tree args)
+{
+  if (!cp_region_decls)
+    cp_region_decls = new hash_set<tree>;
+  /* The declarations in scope, innermost first.  */
+  auto_vec<tree> visible;
+  for (cp_binding_level *b = current_binding_level; b; b = b->level_chain)
+    {
+      if (b->kind == sk_namespace || b->kind == sk_class)
+	break;
+      for (tree d = b->names; d; d = TREE_CHAIN (d))
+	{
+	  tree x = TREE_CODE (d) == TREE_LIST ? TREE_VALUE (d) : d;
+	  if ((VAR_P (x) || TREE_CODE (x) == PARM_DECL)
+	      && DECL_NAME (x)
+	      && lookup_name (DECL_NAME (x)) == x)
+	    visible.safe_push (x);
+	}
+      if (b->kind == sk_function_parms)
+	break;
+    }
+  /* What each is the instantiation of.  */
+  hash_map<tree, tree> pattern_of;
+  for (auto iter = local_specializations->begin ();
+       iter != local_specializations->end (); ++iter)
+    {
+      tree k = (*iter).first, v = (*iter).second;
+      if (k != v && DECL_P (k) && DECL_NAME (k) && v && DECL_P (v))
+	pattern_of.put (v, k);
+    }
+
+  int levels = TMPL_PARMS_DEPTH (parms);
+  if (TMPL_ARGS_DEPTH (args) < levels)
+    levels = TMPL_ARGS_DEPTH (args);
+  /* PARMS may have more levels than there are arguments (a generic
+     lambda that is not instantiated yet): those stay away.  */
+  tree p = parms;
+  for (int d = TMPL_PARMS_DEPTH (parms); d > levels; --d)
+    p = TREE_CHAIN (p);
+  push_inline_template_parms_recursive (p, levels);
+  /* Two scopes: a declaration in a block directly inside a scope of
+     template parameters would be taken for a parameter.  */
+  begin_scope (sk_block, NULL_TREE);
+  begin_scope (sk_block, NULL_TREE);
+  tree pat = DECL_TEMPLATE_RESULT (template_for_substitution
+				     (current_function_decl));
+  for (tree x : visible)
+    if (tree *k = pattern_of.get (x))
+      {
+	push_local_binding (DECL_NAME (*k), *k, /*is_using=*/true);
+	cp_region_decls->add (*k);
+      }
+    else if (!local_specializations->get (x))
+      local_specializations->put (x, x);
+  for (tree a = DECL_ARGUMENTS (pat); a; a = DECL_CHAIN (a))
+    if (DECL_NAME (a) && DECL_PACK_P (a))
+      {
+	push_local_binding (DECL_NAME (a), a, /*is_using=*/true);
+	cp_region_decls->add (a);
+      }
+  return levels;
+}
+
+void
+cp_region_end (int levels)
+{
+  poplevel (0, 0, 0);
+  poplevel (0, 0, 0);
+  for (int i = 0; i < levels; ++i)
+    {
+      --processing_template_decl;
+      current_template_parms = TREE_CHAIN (current_template_parms);
+      poplevel (0, 0, 0);
+    }
+}
+
+/* Instantiate the statements STMTS of a region into the current
+   statement list.  */
+
+void
+cp_region_tsubst (tree stmts, tree args)
+{
+  tsubst_stmt (stmts, args, tf_warning_or_error, NULL_TREE);
+}
+
+/* For cp_region_known_expr: give the variables declared earlier in the
+   region that *TP names a stand-in with the substituted type.  */
+
+static tree
+cp_region_known_r (tree *tp, int *walk_subtrees, void *)
+{
+  tree t = *tp;
+  if (TYPE_P (t))
+    *walk_subtrees = 0;
+  if (VAR_P (t)
+      && DECL_FUNCTION_SCOPE_P (t)
+      && !DECL_HAS_VALUE_EXPR_P (t)
+      && !local_specializations->get (t))
+    {
+      tree init = DECL_INITIAL (t);
+      /* Self-reference in the initializer.  */
+      local_specializations->put (t, error_mark_node);
+      if (init)
+	cp_walk_tree (&init, cp_region_known_r, NULL, NULL);
+      local_specializations->remove (t);
+      tree r = tsubst_decl (t, cp_region_args, tf_none);
+      if (r != error_mark_node)
+	if (tree auto_node = type_uses_auto (TREE_TYPE (r)))
+	  {
+	    init = tsubst_init (init, r, cp_region_args, tf_none, NULL_TREE);
+	    TREE_TYPE (r) = do_auto_deduction (TREE_TYPE (r), init, auto_node,
+					       tf_none, adc_variable_type);
+	  }
+      if (r != error_mark_node)
+	DECL_CONTEXT (r) = current_function_decl;
+      local_specializations->put (t, r);
+    }
+  return NULL_TREE;
+}
+
+/* EXPR was parsed in a region: the expression it is with the known
+   template arguments, for its type only (unevaluated), or
+   error_mark_node.  Outside of a region, EXPR.  */
+
+tree
+cp_region_known_expr (tree expr)
+{
+  if (!cp_region_args || !expr)
+    return expr;
+  /* Which element of a pack is not known.  */
+  if (uses_parameter_packs (expr))
+    return error_mark_node;
+  processing_template_decl_sentinel s;
+  cp_unevaluated u;
+  temp_override<tree> ova (cp_region_args);
+  tree args = cp_region_args;
+  local_specialization_stack lss (lss_copy);
+  cp_walk_tree (&expr, cp_region_known_r, NULL, NULL);
+  /* Not in a region while substituting.  */
+  cp_region_args = NULL_TREE;
+  int errs = errorcount;
+  tree r = tsubst_expr (expr, args, tf_none, NULL_TREE);
+  if (errorcount != errs)
+    r = error_mark_node;
+  return r;
+}
+
+tree
+cp_region_known_type (tree type)
+{
+  if (!cp_region_args || !type)
+    return type;
+  if (uses_parameter_packs (type))
+    return error_mark_node;
+  processing_template_decl_sentinel s;
+  return tsubst (type, cp_region_args, tf_none, NULL_TREE);
 }
 
 /* Restore the template parameter context for a member template, a

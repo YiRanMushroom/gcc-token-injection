@@ -4687,6 +4687,9 @@ outer_var_p (tree decl)
 	  && DECL_FUNCTION_SCOPE_P (decl)
 	  /* Don't get confused by temporaries.  */
 	  && DECL_NAME (decl)
+	  /* -ftoken-injection: nor by the declarations of the template in
+	     a region parsed at the instantiation.  */
+	  && !cp_region_decl_p (decl)
 	  && (DECL_CONTEXT (decl) != current_function_decl
 	      || parsing_nsdmi ()
 	      /* Also consider captures as outer vars if we are in

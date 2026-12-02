@@ -6577,6 +6577,10 @@ bool
 decl_dependent_p (tree decl)
 {
   tree orig_decl = decl;
+  /* -ftoken-injection: a variable declared in a region that is parsed at
+     the instantiation as code of the template.  */
+  if (cp_region_local_p (decl))
+    return true;
   if (DECL_FUNCTION_SCOPE_P (decl)
       || TREE_CODE (decl) == CONST_DECL
       || TREE_CODE (decl) == USING_DECL
