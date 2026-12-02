@@ -1,0 +1,56 @@
+// X4 structured interface (user decision 2026-12-02): a native function
+// declared  tin_result fn (const tin_api *, tin_seq, tin_seq *)  of
+// token_injection_native.h gets its argument as a handle, so the argument
+// may contain interpolations; the compiler picks the interface from the
+// declaration.  The call itself needs a library (CTest of
+// contrib/token-injection/example); here: selection and signature checks.
+// { dg-do compile { target c++26 } }
+// { dg-additional-options "-fnative-call" }
+
+#include <meta>
+#include "../../../../contrib/token-injection/include/token_injection_native.h"
+
+using std::meta::native_call;
+
+extern "C" tin_result s1 (const tin_api *, tin_seq, tin_seq *);
+tin_result s2 (const tin_api *, tin_seq, tin_seq *);
+std::meta::native_result s3 (const tin_api *, uint32_t, uint32_t *);
+
+constexpr auto x = ^^{ x };
+struct P { int a; };
+
+// Accepted, with an interpolation in the argument (no source_text_of
+// check), and then not found.
+constexpr auto u1 = native_call (^^s1, ^^{ \(^^P) \(x) }); // { dg-error "no native macro library is loaded" }
+constexpr auto u2 = native_call (^^s2, ^^{ a } + ^^{ b }); // { dg-error "no native macro library is loaded" }
+constexpr auto u3 = native_call (^^s3, std::meta::tokenize ("a")); // { dg-error "no native macro library is loaded" }
+
+// Not the structured signature: the text interface's source text rule
+// applies first, then the signature check.
+tin_result t1 (tin_api *, tin_seq, tin_seq *);
+tin_result t2 (const tin_api *, int, tin_seq *);
+tin_result t3 (const tin_api *, tin_seq, const tin_seq *);
+tin_result t4 (const tin_api *, tin_seq, uint64_t *);
+tin_result t5 (const tin_api *, tin_seq);
+int t6 (const tin_api *, tin_seq, tin_seq *);
+namespace n { struct tin_api; }
+tin_result t7 (const n::tin_api *, tin_seq, tin_seq *);
+
+constexpr auto v1 = native_call (^^t1, ^^{ }); // { dg-error "does not have the signature 'std::meta::native_result\\(const char\\*\\)' or 'tin_result\\(const tin_api\\*, tin_seq, tin_seq\\*\\)'" }
+constexpr auto v2 = native_call (^^t2, ^^{ }); // { dg-error "does not have the signature" }
+constexpr auto v3 = native_call (^^t3, ^^{ }); // { dg-error "does not have the signature" }
+constexpr auto v4 = native_call (^^t4, ^^{ }); // { dg-error "does not have the signature" }
+constexpr auto v5 = native_call (^^t5, ^^{ }); // { dg-error "does not have the signature" }
+constexpr auto v6 = native_call (^^t6, ^^{ }); // { dg-error "does not have the signature" }
+constexpr auto v7 = native_call (^^t7, ^^{ }); // { dg-error "does not have the signature" }
+constexpr auto v8 = native_call (^^t1, ^^{ a \(x) }); // { dg-error "the token sequence is not one piece of source text" }
+
+// The text interface may return tin_result too.
+tin_result w1 (const char *);
+constexpr auto w = native_call (^^w1, ^^{ }); // { dg-error "no native macro library is loaded" }
+
+// The C header: the layout of std::meta::native_result, version 1.
+static_assert (sizeof (tin_result) == sizeof (std::meta::native_result));
+static_assert (TIN_API_VERSION == 1);
+static_assert (offsetof (tin_api, version) == 0);
+static_assert (sizeof (tin_handle) == 4);

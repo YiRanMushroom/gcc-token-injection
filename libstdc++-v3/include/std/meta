@@ -991,10 +991,18 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     /// __args has to be one piece of source text.  The text is lexed
     /// without preprocessing.  If the function returns ok == false,
     /// std::meta::exception is thrown with its text as the message.
+    ///
+    /// A function declared with the structured interface of
+    /// token_injection_native.h,
+    /// tin_result __fn(const tin_api*, tin_seq, tin_seq*), gets __args
+    /// (any tokens, interpolated entities included) as a handle and asks
+    /// the compiler through the table of C functions; the sequence it
+    /// builds is the result, entity tokens included.
     consteval token_sequence
     native_call(info __fn, token_sequence __args)
     {
-      (void) source_text_of(__args);
+      if (!__builtin_token_query(7, __fn))
+	(void) source_text_of(__args);
       info __r = __builtin_token_seq(10, __fn, __args._M_info());
       if (__builtin_token_query(5, __r))
 	throw exception(string_view(__builtin_token_source_text(__r)), __fn);

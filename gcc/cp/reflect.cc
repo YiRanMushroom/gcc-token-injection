@@ -3889,6 +3889,8 @@ eval_has_identifier (tree r, reflect_kind kind)
    Throws: meta::exception unless has_identifier(r) is true and the identifier
    that would be returned (see above) is representable by E.  */
 
+static const char *identifier_of_name (tree, reflect_kind);
+
 static tree
 eval_identifier_of (location_t loc, const constexpr_ctx *ctx, tree r,
 		    reflect_kind kind, bool *non_constant_p, tree *jump_target,
@@ -3898,6 +3900,31 @@ eval_identifier_of (location_t loc, const constexpr_ctx *ctx, tree r,
     return throw_exception (loc, ctx,
 			    "reflection with has_identifier false",
 			    fun, non_constant_p, jump_target);
+  const char *name = identifier_of_name (r, kind);
+  tree str = get_string_literal (name, elt_type);
+  if (str == NULL_TREE)
+    {
+      if (elt_type == char_type_node)
+	return throw_exception (loc, ctx, "identifier_of not representable"
+					  " in ordinary literal encoding",
+				fun, non_constant_p, jump_target);
+      else
+	return throw_exception (loc, ctx, "u8identifier_of not representable"
+					  " in UTF-8",
+				fun, non_constant_p, jump_target);
+    }
+  releasing_vec args (make_tree_vector_single (str));
+  tree ret = build_special_member_call (NULL_TREE, complete_ctor_identifier,
+					&args, ret_type, LOOKUP_NORMAL,
+					tf_warning_or_error);
+  return build_cplus_new (ret_type, ret, tf_warning_or_error);
+}
+
+/* The identifier of R (of kind KIND), for which has_identifier is true.  */
+
+static const char *
+identifier_of_name (tree r, reflect_kind kind)
+{
   r = maybe_get_first_fn (r);
   const char *name = NULL;
   if (kind == REFLECT_BASE)
@@ -3932,23 +3959,7 @@ eval_identifier_of (location_t loc, const constexpr_ctx *ctx, tree r,
     name = IDENTIFIER_POINTER (TREE_VEC_ELT (r, 1));
   else
     gcc_unreachable ();
-  tree str = get_string_literal (name, elt_type);
-  if (str == NULL_TREE)
-    {
-      if (elt_type == char_type_node)
-	return throw_exception (loc, ctx, "identifier_of not representable"
-					  " in ordinary literal encoding",
-				fun, non_constant_p, jump_target);
-      else
-	return throw_exception (loc, ctx, "u8identifier_of not representable"
-					  " in UTF-8",
-				fun, non_constant_p, jump_target);
-    }
-  releasing_vec args (make_tree_vector_single (str));
-  tree ret = build_special_member_call (NULL_TREE, complete_ctor_identifier,
-					&args, ret_type, LOOKUP_NORMAL,
-					tf_warning_or_error);
-  return build_cplus_new (ret_type, ret, tf_warning_or_error);
+  return name;
 }
 
 /* Display R, which is a data member description.  */
@@ -3980,11 +3991,40 @@ dump_data_member_spec (pretty_printer *pp, tree r)
    Recommended practice: Where possible, implementations should return a
    string suitable for identifying the represented construct.  */
 
+static char *display_string_text (tree, reflect_kind);
+
 static tree
 eval_display_string_of (location_t loc, const constexpr_ctx *ctx, tree r,
 			reflect_kind kind, bool *non_constant_p,
 			tree *jump_target, tree elt_type, tree ret_type,
 			tree fun)
+{
+  char *text = display_string_text (r, kind);
+  tree str = get_string_literal (text, elt_type);
+  free (text);
+  if (str == NULL_TREE)
+    {
+      if (elt_type == char_type_node)
+	return throw_exception (loc, ctx, "display_string_of not representable"
+					  " in ordinary literal encoding",
+				fun, non_constant_p, jump_target);
+      else
+	return throw_exception (loc, ctx,
+				"u8display_string_of not representable"
+				" in UTF-8",
+				fun, non_constant_p, jump_target);
+    }
+  releasing_vec args (make_tree_vector_single (str));
+  tree ret = build_special_member_call (NULL_TREE, complete_ctor_identifier,
+					&args, ret_type, LOOKUP_NORMAL,
+					tf_warning_or_error);
+  return build_cplus_new (ret_type, ret, tf_warning_or_error);
+}
+
+/* The display string of R (of kind KIND), malloc'ed.  */
+
+static char *
+display_string_text (tree r, reflect_kind kind)
 {
 #if __GNUC__ >= 10
 #pragma GCC diagnostic push
@@ -4050,24 +4090,7 @@ eval_display_string_of (location_t loc, const constexpr_ctx *ctx, tree r,
 #if __GNUC__ >= 10
 #pragma GCC diagnostic pop
 #endif
-  tree str = get_string_literal (pp_formatted_text (&pp), elt_type);
-  if (str == NULL_TREE)
-    {
-      if (elt_type == char_type_node)
-	return throw_exception (loc, ctx, "display_string_of not representable"
-					  " in ordinary literal encoding",
-				fun, non_constant_p, jump_target);
-      else
-	return throw_exception (loc, ctx,
-				"u8display_string_of not representable"
-				" in UTF-8",
-				fun, non_constant_p, jump_target);
-    }
-  releasing_vec args (make_tree_vector_single (str));
-  tree ret = build_special_member_call (NULL_TREE, complete_ctor_identifier,
-					&args, ret_type, LOOKUP_NORMAL,
-					tf_warning_or_error);
-  return build_cplus_new (ret_type, ret, tf_warning_or_error);
+  return xstrdup (pp_formatted_text (&pp));
 }
 
 /* Determine the reflection kind for R.  */
@@ -7352,7 +7375,22 @@ class_members_of (location_t loc, const constexpr_ctx *ctx, tree r,
     }
   auto_vec <tree, 8> implicitly_declared;
   vec<constructor_elt, va_gc> *elts = nullptr;
+  auto_vec<tree, 32> fields;
   for (tree field = TYPE_FIELDS (r); field; field = DECL_CHAIN (field))
+    fields.safe_push (field);
+  /* While a class is being defined (P4380R1 2.4), its members other than
+     TYPE_DECLs are in reverse order of declaration
+     (finish_member_declaration prepends them; unreverse_member_declarations
+     puts them in order when the class is complete).  */
+  if (TYPE_BEING_DEFINED (r))
+    {
+      unsigned n = 0;
+      while (n < fields.length () && TREE_CODE (fields[n]) != TYPE_DECL)
+	++n;
+      for (unsigned i = 0; i < n / 2; ++i)
+	std::swap (fields[i], fields[n - 1 - i]);
+    }
+  for (tree field : fields)
     {
       tree m = field;
       if (TREE_CODE (field) == FIELD_DECL && DECL_ARTIFICIAL (field))
@@ -8264,6 +8302,139 @@ check_metafn_return_type (location_t loc, metafn_kind_ret kind, tree type,
       return true;
     }
   return false;
+}
+
+/* X4, structured native interface (native_call in parser.cc): answer the
+   query OP about the reflection R (a REFLECT_EXPR) for native code, with
+   the semantics of the std::meta function of that name.  Nothing is
+   thrown: a precondition that std::meta would throw for is checked first,
+   and then NULL_TREE is returned with *ERR set to the message.
+
+     0 has_identifier, 1 is_type, 2 is_class_type, 3 is_namespace,
+     4 is_function, 5 is_variable, 6 is_nonstatic_data_member,
+     7 is_class_member: boolean_true_node or boolean_false_node
+     (is_class_type is false for what is not a type)
+     10 type_of, 11 parent_of, 12 dealias: a REFLECT_EXPR
+     20 identifier_of, 21 display_string_of: a STRING_CST
+     30 members_of, 31 nonstatic_data_members_of (access unchecked): a
+     TREE_VEC of REFLECT_EXPRs  */
+
+tree
+native_reflect_query (location_t loc, const constexpr_ctx *ctx, int op,
+		      tree r, const char **err)
+{
+  reflect_kind kind = REFLECT_EXPR_KIND (r);
+  tree h = REFLECT_EXPR_HANDLE (r);
+  if (kind == REFLECT_FUNCTION_BODY || kind == REFLECT_CLASS_DEFINITION)
+    h = make_node (TOKEN_SEQ);
+  auto boolean = [] (bool b) { return b ? boolean_true_node
+				   : boolean_false_node; };
+  switch (op)
+    {
+    case 0:
+      return eval_has_identifier (h, kind);
+    case 1:
+      return eval_is_type (h);
+    case 2:
+      if (eval_is_type (h) != boolean_true_node)
+	return boolean_false_node;
+      return boolean (NON_UNION_CLASS_TYPE_P (TYPE_MAIN_VARIANT (h)));
+    case 3:
+      return eval_is_namespace (h);
+    case 4:
+      return eval_is_function (h);
+    case 5:
+      return eval_is_variable (h, kind);
+    case 6:
+      return eval_is_nonstatic_data_member (h);
+    case 7:
+      return eval_is_class_member (h);
+    case 10:
+      if (!has_type (h, kind))
+	{
+	  *err = "reflection does not have a type";
+	  return NULL_TREE;
+	}
+      return get_reflection_raw (loc, type_of (h, kind));
+    case 11:
+      {
+	if (eval_has_parent (h, kind) != boolean_true_node)
+	  {
+	    *err = "reflection does not represent an entity with parent";
+	    return NULL_TREE;
+	  }
+	bool non_constant_p = false;
+	tree jump_target = NULL_TREE;
+	tree p = eval_parent_of (loc, ctx, h, kind, &non_constant_p,
+				 &jump_target, NULL_TREE);
+	if (non_constant_p || jump_target)
+	  {
+	    *err = "parent_of failed";
+	    return NULL_TREE;
+	  }
+	return p;
+      }
+    case 12:
+      return eval_dealias (loc, h, kind);
+    case 20:
+      if (eval_has_identifier (h, kind) != boolean_true_node)
+	{
+	  *err = "reflection with has_identifier false";
+	  return NULL_TREE;
+	}
+      {
+	const char *name = identifier_of_name (h, kind);
+	return build_string (strlen (name) + 1, name);
+      }
+    case 21:
+      {
+	char *text = display_string_text (h, kind);
+	tree s = build_string (strlen (text) + 1, text);
+	free (text);
+	return s;
+      }
+    case 30:
+    case 31:
+      {
+	tree c = maybe_strip_typedefs (h);
+	if (TREE_CODE (c) == NAMESPACE_DECL)
+	  c = ORIGINAL_NAMESPACE (c);
+	vec<constructor_elt, va_gc> *elts = NULL;
+	bool non_constant_p = false;
+	tree jump_target = NULL_TREE;
+	tree null = get_null_reflection ();
+	tree actx = build_constructor_va (NULL_TREE, 2, NULL_TREE, null,
+					  NULL_TREE, null);
+	if (op == 30 && TREE_CODE (c) == NAMESPACE_DECL)
+	  elts = namespace_members_of (loc, c);
+	else if (CLASS_TYPE_P (c)
+		 && ((flag_token_injection && TYPE_BEING_DEFINED (c))
+		     || complete_type_or_maybe_complain (c, NULL_TREE,
+							 tf_none)))
+	  elts = class_members_of (loc, ctx, c, actx, NULL_TREE,
+				   &non_constant_p, &jump_target,
+				   op == 30 ? METAFN_MEMBERS_OF
+				   : METAFN_NONSTATIC_DATA_MEMBERS_OF,
+				   NULL_TREE);
+	else
+	  {
+	    *err = (op == 30 ? "neither complete class type nor namespace"
+		    : "not a complete class type");
+	    return NULL_TREE;
+	  }
+	if (non_constant_p || jump_target)
+	  {
+	    *err = "members_of failed";
+	    return NULL_TREE;
+	  }
+	tree v = make_tree_vec (vec_safe_length (elts));
+	for (unsigned i = 0; i < vec_safe_length (elts); ++i)
+	  TREE_VEC_ELT (v, i) = (*elts)[i].value;
+	return v;
+      }
+    default:
+      gcc_unreachable ();
+    }
 }
 
 /* Expand a call to a metafunction FUN.  CALL is the CALL_EXPR.
