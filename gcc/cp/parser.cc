@@ -37798,13 +37798,16 @@ cp_metaclass_push_reserved_namespace (void)
    (cp_metaclass_reserved_scope); end it with finish_struct.  */
 
 static tree
-cp_metaclass_begin_reserved_class (tree context)
+cp_metaclass_begin_reserved_class (tree context, tree name = NULL_TREE)
 {
   char buf[64];
   sprintf (buf, "__details_metafunction_generated_%u",
 	   metaclass_scope_count++);
   tree scope = make_class_type (RECORD_TYPE);
-  tree tdef = create_implicit_typedef (get_identifier (buf), scope);
+  /* NAME: the prototype of a constructor of CONTEXT is parsed in a
+     reserved class of the same name, whose constructor it then is.  */
+  tree tdef = create_implicit_typedef (name ? name : get_identifier (buf),
+				       scope);
   DECL_CONTEXT (tdef) = context;
   TYPE_CONTEXT (scope) = context;
   xref_basetypes (scope, NULL_TREE);
@@ -39269,15 +39272,78 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
     }
   else
     {
+      /* A member-declaration that declares a constructor or a friend:
+	 the decl-specifiers, then the class name and `('.  */
+      bool ctor_p = false, friend_p = false;
+      if (where == 1)
+	for (unsigned n = 1; ; ++n)
+	  {
+	    cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
+	    if (t->keyword == RID_FRIEND)
+	      friend_p = true;
+	    else if (t->keyword == RID_EXPLICIT
+		     && cp_lexer_peek_nth_token (parser->lexer, n + 1)->type
+			== CPP_OPEN_PAREN)
+	      {
+		/* explicit(...) */
+		unsigned depth = 0;
+		for (++n; ; ++n)
+		  {
+		    cpp_ttype ty = cp_lexer_peek_nth_token (parser->lexer,
+							    n)->type;
+		    if (ty == CPP_OPEN_PAREN)
+		      ++depth;
+		    else if (ty == CPP_CLOSE_PAREN && --depth == 0)
+		      break;
+		    else if (ty == CPP_EOF)
+		      break;
+		  }
+	      }
+	    else if (t->keyword == RID_EXPLICIT || t->keyword == RID_CONSTEXPR
+		     || t->keyword == RID_CONSTEVAL || t->keyword == RID_INLINE)
+	      ;
+	    else
+	      {
+		ctor_p = (t->type == CPP_NAME
+			  && t->u.value == constructor_name (current_class_type)
+			  && (cp_lexer_peek_nth_token (parser->lexer, n + 1)->type
+			      == CPP_OPEN_PAREN));
+		break;
+	      }
+	  }
+      if (friend_p)
+	{
+	  error_at (loc, "decorators on friend declarations are not "
+		    "implemented yet");
+	  cp_parser_member_declaration (parser);
+	  decorator_roots->truncate (roots);
+	  return;
+	}
       tree scope = (where == 1
-		    ? cp_metaclass_begin_reserved_class (current_class_type)
+		    ? cp_metaclass_begin_reserved_class
+			(current_class_type,
+			 ctor_p ? constructor_name (current_class_type)
+			 : NULL_TREE)
 		    : cp_metaclass_push_reserved_namespace ());
       if (where == 1)
 	cp_parser_member_declaration (parser);
       else
 	cp_parser_declaration (parser, NULL_TREE);
       if (where == 1)
-	scope = finish_struct (scope, NULL_TREE);
+	{
+	  scope = finish_struct (scope, NULL_TREE);
+	  /* The bodies and mem-initializers of the prototype are not
+	     parsed: the members of the class they name are not members of
+	     the reserved class.  The decorators run before the bodies of
+	     the class are parsed anyway.  */
+	  vec<tree, va_gc> *fns = unparsed_funs_with_definitions;
+	  unsigned k = 0;
+	  for (unsigned j = 0; j < vec_safe_length (fns); ++j)
+	    if (DECL_CONTEXT ((*fns)[j]) != scope)
+	      (*fns)[k++] = (*fns)[j];
+	  if (fns)
+	    fns->truncate (k);
+	}
       else
 	{
 	  pop_namespace ();
