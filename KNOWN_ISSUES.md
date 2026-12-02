@@ -342,10 +342,11 @@ above.
     decision 7). `m!(a) + 1;` and `m!(a) * b;` are parsed as a statement
     macro followed by `+ 1;` / `* b;`, here an error ("expected ';' at end of input").
 
-49. **Expression-position expansion is as if parenthesised**, which the
-    drafts did not assume: `decltype(id!(x))` is `int&`, an expansion
-    cannot supply two function arguments, and an expansion cannot be a
-    partial expression (`a +`). No way to opt out.
+49. **Expression-position expansion is as if parenthesised**: fixed.
+    Expansions are spliced (round 2026-12-02 b); the `decltype` part
+    (`decltype(id!(x))` was `int&`) is fixed in round 2026-12-02 d: the
+    operand of `decltype` is what the spliced tokens are, also for a call
+    that waits for an instantiation.
 
 50. **`immediate_injection` in a template**: done in M6.
 
@@ -1259,9 +1260,9 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     must be a run of consecutive tokens of the translation unit. Without
     such a token it is the written text. The two cases differ in spacing
     and comments.
-195. **A preprocessor macro that expands to nothing** (`^^{ a EMPTY b }`)
-    leaves no token, so the sequence is treated as written text, which
-    does not lex to the same tokens: `source_text_of` throws.
+195. **A preprocessor macro that expands to nothing** (`^^{ a EMPTY b }`):
+    fixed in round 2026-12-02 d (one piece by the consecutive-run rule;
+    the text is `a b`). The same for a directive between the tokens.
 196. **Location-based.** "One piece" is decided from token locations. Two
     expansions of the same preprocessor macro have distinct locations, but
     a sequence whose first token's location occurs earlier in the
@@ -1304,6 +1305,51 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     cannot be (the mangled name has no return type, an `extern "C"` name
     has nothing). A library still returning `std::string_view` is called
     wrongly without a diagnostic.
+
+## Round 2026-12-02 d (fixes from the combination test)
+
+208. **`decltype` with a macro call: the operand is parsed twice** at the
+    parse (once for the expansions, then by GCC's three attempts), so
+    what the first parse does stays (lambdas, instantiations) and a hard
+    error in the operand is given twice. The trigger is a token scan for
+    `name !`, `template-id !` or `> !` up to the closing parenthesis.
+209. **A macro call that waits for an instantiation in a declaration is
+    not SFINAE.** `template <class T> auto f(T t) -> decltype(t.m!())`:
+    errors in the expansion at substitution are hard errors, where
+    `decltype(t.m)` would remove the candidate. Its mangled name has the
+    number of the call in the translation unit (`__macro_call<N>`), so
+    such a function template declared in two translation units (a
+    header) gets different symbols unless the calls have the same number.
+210. **Parameters for a waiting call outside of a body**: stand-ins with
+    the substituted type (copies of what `tsubst` makes), only for
+    non-pack parameters of the function being declared; not `this`, not
+    the parameters of an enclosing lambda or of a requires-expression.
+211. **`source_text_of` of consecutive preprocessed tokens is not the
+    written text** (item 194) now also when a directive or an empty macro
+    lies between the tokens: `x + z`, not the lines with `#if`.
+212. **Marked locations.** Tokens of an expansion have ad-hoc locations
+    with the buffer number in the discriminator field (three ad-hoc
+    entries per token of every expansion). Code that compares token
+    locations by value has to use `get_pure_location` (done for the
+    consecutive-run check). A range whose caret is in an expansion and
+    whose start or finish is outside of it is reduced to the caret, so the
+    range of an enclosing expression starts at the call
+    (`1 plus1!() == 3` is underlined from `plus1`). The mark is removed by `assign_discriminator`;
+    a middle-end place that reads discriminators before that pass, or
+    debug information made without it, would see it (not observed).
+    Ranges made without `make_location (caret, start, finish)` (for
+    example `make_location (caret, source_range)`) are not checked.
+213. **"in expansion of macro" for an exception** is added only for a
+    macro called inside another expansion; a failing call at the
+    outermost level has the error at the call and no note.
+214. **`has_definition`** is a project function (not in P2996). For a
+    member function template or a member of a class template that is not
+    instantiated it reports the pattern. It does not distinguish "defined
+    later in this translation unit" from "never defined": it is the
+    state at the evaluation.
+215. **Lex-only text: warnings of the lexer are dropped** together with
+    the preprocessor's (for example the one for a `/*` inside a comment);
+    errors are kept.
 
 ## Decorators (X2 round 1, 2026-12-02)
 
