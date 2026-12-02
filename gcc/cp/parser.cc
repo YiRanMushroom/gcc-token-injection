@@ -5693,7 +5693,13 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 	  vec_safe_push (buf, tok);
 	  continue;
 	}
-      if (prev == CPP_REFLECT_OP)
+      if (prev == CPP_REFLECT_OP
+	  /* ^^\(tmpl)<args> reflects the template-id: the token stays an
+	     entity token for the template (below).  */
+	  && !(next == CPP_LESS
+	       && (TREE_CODE (h) == TEMPLATE_DECL
+		   || (TREE_CODE (h) == OVERLOAD
+		       && TREE_CODE (OVL_FIRST (h)) == TEMPLATE_DECL))))
 	{
 	  /* ^^ \(r) is r.  */
 	  buf->pop ();
