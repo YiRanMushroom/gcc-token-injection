@@ -5655,6 +5655,7 @@ reflects the prototype of the declaration.
 - Tests: `decorators/decorator-macro.C`, `neg-decorator-macro.C`.
 
 ### 5. Structured decorator results
+(Branch `on-finalize`: `then` is renamed `on_finalize`, there are no voiddecorators, and `on_class_completing`, `on_definition`, `on_derived` areadded: see "No void decorators; on_finalize, on_class_completing,on_definition, on_derived" at the end.)
 
 User decision. `<meta>`:
 
@@ -5762,7 +5763,14 @@ KNOWN_ISSUES 304-306.
 
 ### 7. Annotations survive replacement
 
-User decision. `cp_metaclass_chain` collects the annotations of every
+User decision, in the user's formulation (branch `on-finalize`): **the
+final entity's annotations are the annotations of the prototype when all
+decorators have run, plus the annotations written in tokens supplied by a
+`redefine`; annotations written in the original tokens are not counted
+again when the original tokens are parsed again** (keep, add_members).
+What follows is how this is implemented (unchanged).
+
+`cp_metaclass_chain` collects the annotations of every
 prototype it parses (`cp_collect_annotations`: the first, and each one
 parsed again after a `now` edit), without duplicates (equal type and
 `cp_tree_equal` values), into `decorator_annotations` (saved around
@@ -5972,3 +5980,213 @@ now leaves a TEMPLATE_DECL handle alone when it is a member of a class
 that does not use template parameters; a member template of a dependent
 class is substituted as before. Test:
 `token-injection/entity-token-member-template-nttp.C`.
+
+## No void decorators; on_finalize, on_class_completing, on_definition, on_derived
+
+Branch `on-finalize` on `e086a38d8ff`, user decisions of 2026-12-02.
+Tests: `decorators/queue-injection-result.C`, `on-finalize-order.C`,
+`on-class-completing.C`, `neg-on-class-completing.C`, `on-definition.C`,
+`on-derived.C`; every test that used a void decorator converted (list in
+the report of the branch: the void function became `NAME_fin` and
+`NAME` returns `on_finalize(^^NAME_fin)`; annotate-only markers return
+`keep()`).
+
+### 1. Every decorator returns a result
+
+A decorator returns `std::meta::decorator_result` or `token_sequence`
+(`redefine(ts, now)`); a call of type `void` is an error at the evaluation
+(`cp_metaclass_apply_ops`, mode 0): "a decorator must return
+'std::meta::decorator_result'; use 'keep()' or 'on_finalize(...)'". A
+former void decorator is `on_finalize(^^itself)`: its work runs on the
+final entity. `cp_metaclass_split_void`, `cp_metaclass_run_void`, the
+"void decorator below a replacing one" warning, `decorated_class_voids`
+and `decorators_generated` are gone.
+
+Consequences:
+
+- Every decorated declaration parses a prototype (there is no "only void
+  decorators" path any more): one extra parse per decorated declaration
+  that used to have only void decorators. Not optimized: reusing the
+  prototype as the final entity when no decorator changed the tokens
+  would need moving it out of its reserved scope. A `keep` result does
+  not mark the prototype stale (no re-parse before the next decorator);
+  the transformed function template path (`cp_decorated_transform`) and
+  the per-instantiation class path (`cp_metaclass_run`) skip the re-parse
+  for `keep` as well (`cp_metaclass_apply`'s `kept`), and a function
+  template specialization whose decorators all keep is its own
+  transformed entity.
+- A decorator that only annotates returns `keep()`: the annotation on the
+  prototype carries over (section 7 of the decorator-grammar notes).
+  Work that needs the final entity goes into an on_finalize metafunction
+  (which may return void).
+- `@d struct S;` (a class only declared) may be decorated now (for
+  on_definition); `add_members` on it is the usual error.
+
+### 2. queue_injection in decorators
+
+`cp_injections_to_ops`: what an evaluation queued becomes operations after
+those of its result: `queue_injection(ts)` is `define_outside(ts)` (the
+namespace enclosing the declaration; for a member the outermost class's),
+`queue_injection(ns, ts)` is `define_outside(ts, ns)`, and
+`queue_injection(cls, ts)` with CLS the class the evaluation is about is
+`add_members(ts, deferred)` for a decorator (mode 0) and for an
+on_class_completing / on_derived metafunction (mode 2); for an on_finalize
+metafunction (mode 1, the class complete) it is the old injection into
+the complete class (friends only, `cp_inject_into_class`), internal kind
+9. Another class: the existing "allowed only from a decorator of that
+class" error. Decorator macros: what `cp_decorator_macro_apply` converts
+is kept in `decorator_macro_ops` and applied by the chain of the
+declaration (also when the macros expand to no decorator). The operation
+carries the location of the `queue_injection` call for the
+per-specialization error. Same legality as define_outside: per
+specialization only with `-fdecorator-eager-instantiation`.
+
+Change for former void decorators: their `queue_injection(ts)` went to the
+global namespace; in an on_finalize metafunction it is define_outside, the
+enclosing namespace (`exit-formattable.C` now writes
+`queue_injection(^^::, ...)` for its `std::hash` specializations).
+
+### 3. on_finalize (formerly then)
+
+`std::meta::on_finalize(info metafn)` (kind 4) is `then` renamed; `then`
+is removed. All on_finalize metafunctions of a declaration run after it is
+final, in the order they were attached: decorators bottom-up as they
+apply, within a result the order of its chain; those an on_finalize
+returns run after all of them (`cp_metaclass_run_thens`).
+
+When: a queue of pending work (`decorator_fin_queue`, `cp_fin_push`,
+`cp_fin_drain`) is run once no decorated declaration is being parsed
+(`decorator_fin_hold`) and no class is being defined
+(`num_classes_being_defined`): for a namespace-scope declaration right
+after it; for a member when the outermost class is complete and its
+member function bodies are parsed (the drain at the end of
+`cp_parser_class_specifier`). The operations of a decorated declaration
+are inserted before those its members queued while it was parsed, so a
+class's on_finalize runs before its members'. define_outside of a member
+decorator is in the same queue (it used to be injected at once, inside the
+incomplete class's scope). In a prototype (`decorator_proto_depth`: the
+prototype parses of `cp_parser_decorated_prototype`,
+`cp_parser_metaclass_stage`, block scope, `cp_parser_metaclass_class`
+with `hidden`) nothing of this runs; it runs for the final declaration.
+
+Results of an on_finalize metafunction (mode 1): keep, define_outside,
+on_finalize, on_definition, on_derived (a class), on_instantiation (a
+class template), and `add_members` for a complete class (it is reopened:
+member functions, static data members, friends; `cp_decorated_add_members_now`).
+
+The full order for a class: class decorators on the prototype; the real
+class body parsed, member decorators run (each on its own prototype in a
+reserved class); at `}` the members' on_class_completing metafunctions
+(declaration order), then the on_derived ones of the bases; the class is
+completed; the class's on_finalize; the members' on_finalize.
+`on-finalize-order.C` checks `abcdoo|Cfg`.
+
+### 4. on_class_completing
+
+`std::meta::on_class_completing(info metafn)` (kind 6; the name says the
+timing: while the class is being completed). Only for decorators of
+members (`cp_metaclass_chain` with `member_p`; elsewhere "applies to a
+decorator of a member"). `cp_decorated_dispatch_thens` records the
+metafunction with the class being defined (`decorator_class_complete`);
+`cp_decorated_class_closing`, called in `cp_parser_class_specifier` before
+the closing brace is consumed, runs them in member declaration order with
+a reflection of the class being defined (`cp_run_class_hook`, mode 2):
+`add_members` (now and deferred alike) is parsed at once as members of
+the class (`cp_parser_metaclass_final`, so the next metafunction sees
+them); define_outside, on_finalize and on_definition are queued for after
+completion; on_derived attaches to the class; `redefine` is an error
+("cannot 'redefine' the class; use 'add_members'"); anything else an
+error. In a prototype class nothing runs (the entries are dropped).
+
+Members of class templates (`cp_decorated_class_instantiated`): the
+decorators of a member run per specialization on the instantiated member
+(as before) and must return keep, on_finalize, on_definition (as
+on_finalize: the member of the specialization is not instantiated yet),
+on_class_completing or define_outside (eager); redefine and add_members
+are "decorators that replace a member of a class template or add to it
+are not implemented yet". Their on_class_completing metafunctions run
+**after the specialization is completed** (instantiate_class_template has
+finished it), in member order: add_members reopens it like
+per-specialization add_members (member functions, static data members).
+The order per specialization: its own decorators' add_members /
+define_outside; the member decorators; their on_class_completing; the
+on_derived of its bases; its own on_finalize and on_instantiation; the
+members' on_finalize.
+
+`members_of` works on a class being defined. A member function with an
+undeduced `auto` return type added there is not seen by a later
+metafunction's `members_of` (`on-class-completing.C` gives its getters
+the member's type).
+
+### 5. on_definition
+
+`std::meta::on_definition(info metafn)` (kind 7). When the decorators have
+finished (when the operation is run from the queue, i.e. after the class
+for a member): if the entity has its definition (`cp_entity_defined_p`: a
+function with a body, defaulted or deleted; a complete class; any other
+entity counts as defined) it runs like on_finalize; otherwise it waits
+(`decorated_on_definition`, keyed by the FUNCTION_DECL, the pattern of a
+function template, or the class type) and runs at the definition:
+`cp_decorated_defined`, called after a function definition
+(`cp_parser_function_definition_from_specifiers_and_declarator`: later
+namespace-scope definitions and out-of-class member definitions) and
+after `finish_struct` (a class declared first). A member function defined
+in its class runs after the class is complete and the bodies are parsed,
+so `function_body_of` / `body_tokens_of` work (`on-definition.C` makes a
+traced copy of the function from its body). Results as on_finalize. If no
+definition appears in the translation unit it never runs. In transformed
+function templates and class template specializations it is on_finalize.
+
+### 6. on_derived
+
+`std::meta::on_derived(info metafn)` (kind 8): attaches the metafunction
+to a class (`decorated_on_derived`, key the class type, or for a class
+template the type of its most general template): from a decorator of the
+class, or from an on_finalize, on_class_completing or on_derived result on
+a class. Every class defined afterwards with it as a base, direct or
+indirect, runs it at its closing brace before completion, with a
+reflection of the derived class (`cp_decorated_class_closing` after the
+members' on_class_completing; `cp_on_derived_collect` walks the bases
+depth-first, the most basic first; each metafunction once per derived
+class, also over several paths to the same base). Results as for
+on_class_completing; it changes only the derived class. Inherited: a class
+derived from a derived class runs it too (it walks indirect bases). A
+derived class template runs it per specialization, after completion
+(reopen, as above). Stateful: classes defined before the attachment are
+not affected; the class it is attached to does not run it for itself.
+`on-derived.C` registers D1, D2, a class with two paths to the base and
+two specializations of a derived class template (5 registrations).
+
+### 7. Class templates with decorators after the template-head
+
+Without void decorators every class template decorator after the
+template-head went through the per-instantiation prototype
+(`cp_metaclass_instantiate`), where the template has no members until it
+is instantiated: `Node<T>` inside the body named the hidden prototype
+("'Node' is not a template") and out-of-class member definitions failed
+("no declaration matches"). Decision (implementation, taken in the
+user's absence): when every decorator after the head has a non-dependent
+call type `std::meta::decorator_result` (`cp_decorator_result_call_p`,
+checked without evaluation), the class template is an ordinary class
+template and the decorators run on each completed specialization
+(`decorated_class_specs`, `cp_decorated_class_spec_run`): add_members
+reopens it, define_outside needs the eager flag, on_finalize /
+on_definition / on_derived run in the order above; `redefine` is an error
+("runs on the completed specialization and cannot 'redefine' it", note:
+a decorator returning token_sequence runs on a prototype of each
+specialization). Otherwise (a token_sequence decorator, a dependent
+decorator expression) the prototype path is used as before.
+`decorated_class_templates` (completion when named as a template
+argument, "Instantiation order for void decorators") now covers every
+class template with decorators after the head.
+
+support/derive.hpp: `then` → `on_finalize`; after the template-head the
+decorator now sees the completed specialization (no identifier), so
+`hashable` / `formattable` do the on_instantiation work on it
+(`has_template_arguments(r)`). examples/mixin: markers return `keep()`;
+`inject` on a handler template returns
+`on_finalize(substitute(^^record_handler, {reflect_constant(*this)}))`
+(in a plain class the decorator runs on a prototype in a reserved class,
+whose `parent_of` is not the mixin class).
+
+KNOWN_ISSUES 313-322.

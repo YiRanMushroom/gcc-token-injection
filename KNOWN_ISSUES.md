@@ -1919,3 +1919,55 @@ interface only; the structured interface carries bound elements both ways.
      re-emits `declaration_tokens_of(p)` brings a written annotation back.
      A removal is matched by value (type and value), not by the
      annotation's position.
+
+## No void decorators; on_finalize, on_class_completing, on_definition, on_derived (2026-12-02)
+
+Items 220, 286 and 300 are obsolete (there are no void decorators); 301
+changes: block scope and transformed function templates accept keep,
+redefine-now, on_finalize and on_definition.
+
+313. **One extra parse per decorated declaration** that used to have only
+     void decorators: every decorated declaration parses a prototype. The
+     prototype is not reused as the final entity when no decorator changed
+     the tokens.
+314. **Per-specialization hooks run after completion**: on_class_completing
+     of members of class templates, on_derived for specializations of a
+     derived class template and the decorators after the head of a class
+     template (decorator_result path) run on the completed specialization;
+     their add_members reopen it (member functions, static data members,
+     friends; no data members).
+315. **members_of on a class being defined does not see member functions
+     with an undeduced `auto` return type** added by an earlier
+     on_class_completing metafunction (a guard by name fails; seen in
+     on-class-completing.C, which spells the return type).
+316. **Member decorators still run in prototypes** of a decorated class
+     (their own evaluation: annotate, at_runtime from the decorator
+     itself); only their define_outside, on_finalize,
+     on_class_completing, on_definition and on_derived are limited to the
+     final class.
+317. **queue_injection (ts) in an on_finalize metafunction** goes to the
+     namespace enclosing the declaration (define_outside); former void
+     decorators injected into the global namespace.
+318. **on_definition**: entities other than functions and classes count as
+     defined; for members of class templates and in transformed function
+     templates it is on_finalize; a function template declared first and
+     defined later is keyed on its pattern (untested); never runs if the
+     definition is not in the translation unit.
+319. **The queue of on_finalize work is drained when no class is being
+     defined**: a local class completed inside a member function body that
+     is parsed late drains it before the remaining bodies of the outer
+     class are parsed.
+320. **on_derived**: once per metafunction per derived class (the same
+     metafunction attached to two bases runs once); the most basic bases
+     first; classes defined before the attachment are not affected; a
+     derived class template is not looked at when it is defined, only its
+     specializations; not run in prototypes.
+321. **Class templates with decorators after the head choose the path by
+     the decorators' declared type**: all decorator_result (non-dependent)
+     run on the completed specialization and cannot redefine it; otherwise
+     the per-instantiation prototype, with its limits (the template's name
+     in its body names the prototype; no out-of-class member definitions).
+322. **Annotations added to a per-instantiation prototype**
+     (token_sequence path of a class template) are not transferred to the
+     specialization; annotations survive replacement only at namespace and
+     class scope.
