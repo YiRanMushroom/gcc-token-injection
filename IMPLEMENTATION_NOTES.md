@@ -4443,3 +4443,102 @@ buffer ends with a jump that leads to that token.
   function template defers the statement). Both lookup modes.
 
 KNOWN_ISSUES 204, 216, 226 updated; 245-250.
+
+## Decorated function templates as template code; decorator grammar
+
+Branch `decorator-grammar` on `combo2-fixes`. User decisions (approved
+2026-12-02). Tests: `decorators/fn-template-template-code.C`,
+`member-template-template-code.C`, `grammar.C`, `neg-grammar.C`;
+`diag-reserved-names.C` updated.
+
+### 1. The result for a specialization is template code
+
+Before, the result of the decorators of a function or variable template
+specialization (decorator after the template-head) was parsed as
+non-template code in a reserved namespace, preceded by tokens that bound
+the template parameter names to the arguments (`using T = A;`,
+`constexpr auto N = 3;`): both branches of `if constexpr` were checked,
+packs and template template parameters were not bound, `requires`
+expressions that do not hold were hard errors.
+
+Now, as for the part of a block that waits for the instantiation (Design
+round 2026-12-02 e, section 1), the result is parsed as template code and
+then substituted:
+
+- `cp_decorated_parse_ns` gets the template's parameters:
+  `cp_push_decorated_template_parms` (`pt.cc`) puts them in scope in the
+  reserved namespace (`push_inline_template_parms_recursive`), and the
+  parser of the result starts with `num_template_parameter_lists` set, so
+  each declaration of the result is a template with these parameters.
+- `cp_decorated_specialize` replaces, in what the result declares under the
+  template's name, every template with these parameters by its
+  specialization with the arguments of the decorated specialization
+  (`instantiate_template`): overload resolution among the transformed
+  functions is unchanged (they are functions, not templates), and a
+  variable template gives the variable.
+- The pushed parameters get the specialization's arguments as default
+  template arguments: a helper the result declares (`static R impl(...)`
+  next to the function) is also a template, and a call to it from the
+  transformed function would not deduce its parameters; with the defaults
+  it is the specialization with the same arguments.
+- Member function templates and static data member templates
+  (`cp_decorated_parse_class`): the levels of enclosing class templates
+  are bound by name as before (`cp_bind_template_parms` on the outer
+  levels only); the parameters of the member template of the class
+  specialization (`DECL_TEMPLATE_PARMS (DECL_TI_TEMPLATE (spec))`, one
+  level, lowered when the class is a specialization of a class template)
+  are pushed inside the class scope, the result's members are member
+  templates, and `cp_decorated_specialize` specializes them with the
+  innermost arguments. `cp_decorated_class_entity` and the member check
+  accept member variable templates; the fields hold the pattern of a
+  member template, which is mapped to its template.
+- Overload resolution on the declaration as written and the
+  discard-and-re-resolve rule are unchanged. What changes is what is
+  checked when the transformed form is tried: its declaration (the
+  signature) only. An error in its body is an error of its instantiation,
+  as in any template (before, the body was parsed when the result was
+  parsed and an error discarded the candidate).
+- Diagnostics: the transformed specialization prints as a specialization,
+  `'int C::h<int>(T) const [with T = int]'`.
+- Class templates with decorators (per-instantiation prototypes,
+  `cp_metaclass_instantiate`) are not changed: their written body is
+  injected into the class instantiation with the parameters bound
+  (`cp_begin_class_instantiation_injection`), a different mechanism;
+  making it template code would mean instantiating a class template made
+  for each instantiation, not a cheap change.
+
+### 2. Decorator grammar
+
+    decorator:
+        @ ::opt nested-name-specifier-opt unqualified-name template-args-opt call-opt
+        @ ( expression )
+
+with at most one call. `cp_parser_decorator` (`parser.cc`):
+
+- `@(`: an expression in parentheses.
+- otherwise a name is required ("expected a name or '(' after '@'"); it is
+  parsed with `cp_parser_primary_expression` (an id-expression, qualified
+  or a template-id) and, if a `(` follows, one call
+  (`cp_parser_parenthesized_expression_list`, `finish_call_expr`).
+- the next token must be able to follow a decorator (`@`, a name, a
+  keyword, `::`, `[[`, a splice, `~`, ...: `cp_decorator_follow_p`); else
+  "a decorator is a name, possibly qualified and with template arguments,
+  and at most one call of it; write any other expression in parentheses"
+  (`@a.b`, `@x + y`, `@f()()`), and the rest of the expression is skipped
+  up to a keyword that can begin a declaration.
+- `::` after a decorator name continues the qualified name. When the
+  `::` has white space before it (`@ns::d ::T f();`, found by the lexical
+  scan `cp_decorator_extent`) and the longer name does not parse, or the
+  parse stops at that `::`, the error says so and points to the
+  parenthesized form `@(ns::d) ::T f();`; parsing resumes at the `::`.
+- Attributes before the decorators (`[[nodiscard]] @d int f();`):
+  `cp_parser_decorator_next_p`, used at the four places where decorators
+  are recognized, scans the attribute-specifier-seq and the decorators
+  lexically and moves the attributes after the decorators
+  (`cp_decorator_rotate`: in the lexer buffer and in its pristine copy, so
+  `declaration_tokens_of` sees `[[nodiscard]] int f();`). Attributes after
+  the decorators need nothing. Both also after a template-head and in a
+  class.
+- No existing test used another form after `@`.
+
+KNOWN_ISSUES 251-256.

@@ -1413,7 +1413,10 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     a target type would match the transformed function.
 218. **Template template parameters and packs are not bound** in the
     tokens of a transformed function or variable template specialization
-    (like M6, KNOWN_ISSUES 111).
+    (like M6, KNOWN_ISSUES 111). Fixed on branch decorator-grammar: the
+    result is parsed as template code and specialized; still so for the
+    levels of an enclosing class template of a member template (bound by
+    name) and for decorated class templates (253).
 219. **A prototype variable's constant initializer is still evaluated by
     the parser** (it is part of parsing the declaration: a `constexpr`
     initializer that is not a constant expression is an error); only its
@@ -1581,3 +1584,29 @@ the arguments of an expression macro call that waits (223).
 250. **Operator expressions with decorated operator templates** use the
      transformed form (216); a rewritten candidate (reversed or synthesized
      comparison) is used as written.
+
+## Decorator grammar and template code for decorated function templates
+
+251. **Helpers of a transformed function template get default template
+     arguments**: every declaration of the result is a template with the
+     template's parameters, defaulted to the specialization's arguments. A
+     result that declares the same template twice (declaration, then
+     definition) gets "redefinition of default argument"; a pack parameter
+     has no default and is deduced as empty when a helper does not deduce
+     it.
+252. **Only the signature of a transformed specialization decides whether
+     it is accepted**: an error in its body is an error of the
+     instantiation, not a reason to discard the candidate.
+253. **Decorated class templates** (per-instantiation prototypes) still
+     parse the written body with the template parameters bound by name.
+254. **The extent of a decorator is found lexically first**: template
+     arguments by counting `<` and `>` (`>>` counts two); an expression in
+     template arguments that contains `>` needs parentheses, as elsewhere.
+255. **The `::` rule looks at white space**: `@ns::d ::T f();` gets the
+     error that points to `@(ns::d) ::T f();`; `@ns::d::T f();` is the name
+     `ns::d::T` and gets the ordinary lookup error.
+256. **Attributes before decorators** are moved after them only when they
+     and the decorators are plain tokens of one buffer; across a macro
+     expansion: "attributes before decorators are not supported here".
+     Only `[[...]]`, `alignas(...)` and `__attribute__((...))` are
+     recognized before decorators.
