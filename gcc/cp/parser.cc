@@ -902,7 +902,10 @@ static void cp_metaclass_neuter_variable (tree);
 static void cp_decorated_register (tree, tree, tree, location_t);
 static tree cp_metaclass_written (cp_token *, cp_token *, location_t);
 static tree cp_metaclass_split_void (tree, tree *, location_t);
-static void cp_metaclass_run_void (tree, tree, tree, location_t);
+static void cp_metaclass_run_void (tree, tree, tree, location_t,
+				   bool = false);
+static void cp_decorated_register_template_member (tree, tree, tree,
+						   location_t);
 
 /* The key of the entity H (the handle of a reflection) in
    METACLASS_DECL_TOKENS.  */
@@ -13698,6 +13701,13 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 
             is_member_access = false;
 
+	    /* [: r :](args), obj.[: r :](args): the function designated by
+	       a splice-expression is not access-checked
+	       ([class.access.base]/5), as a spliced data member is not.  */
+	    const bool splice_callee_p
+	      = (cp_lexer_previous_token (parser->lexer)->type
+		 == CPP_CLOSE_SPLICE);
+
 	    tree stripped_expression
 	      = tree_strip_any_location_wrapper (postfix_expression);
 	    is_builtin_constant_p
@@ -13886,11 +13896,22 @@ cp_parser_postfix_expression (cp_parser *parser, bool address_p, bool cast_p,
 		{
 		  temp_override<tree *> ovs (macro_expr_op_slot,
 					     obj_p ? &macro_fn : NULL);
+		  if (splice_callee_p)
+		    push_deferring_access_checks (dk_no_check);
 		  postfix_expression
 		    = finish_call_expr (postfix_expression, &args,
 					disallow_virtual,
 					koenig_p,
 					complain);
+		  if (splice_callee_p)
+		    {
+		      pop_deferring_access_checks ();
+		      tree c = tree_strip_any_location_wrapper
+				 (postfix_expression.get_value ());
+		      if (processing_template_decl
+			  && TREE_CODE (c) == CALL_EXPR)
+			CALL_EXPR_SPLICE_P (c) = true;
+		    }
 		}
 		if (obj_p && !macro_fn)
 		  macro_fn = cp_region_probe_operator (postfix_expression);
@@ -40138,14 +40159,16 @@ cp_inject_into_class (tree cls, cp_token_cache *cache)
    or into the global namespace.  */
 
 static void
-cp_metaclass_run_void (tree voids, tree entity, tree args, location_t loc)
+cp_metaclass_run_void (tree voids, tree entity, tree args, location_t loc,
+		       bool member_p)
 {
   if (!voids || !entity)
     return;
   if (TREE_CODE (entity) == TYPE_DECL)
     entity = TREE_TYPE (entity);
-  /* Run per instantiation of a class template.  */
-  bool per_instantiation = args && CLASS_TYPE_P (entity);
+  /* Run per instantiation of a class template (MEMBER_P: on a member of
+     the instantiation).  */
+  bool per_instantiation = args && (member_p || CLASS_TYPE_P (entity));
   ++function_depth;
   for (int i = 0; i < TREE_VEC_LENGTH (voids); ++i)
     {
@@ -40171,6 +40194,15 @@ cp_metaclass_run_void (tree voids, tree entity, tree args, location_t loc)
 	}
 	if (error_operand_p (call))
 	  continue;
+	if (member_p && !VOID_TYPE_P (TREE_TYPE (call)))
+	  {
+	    auto_diagnostic_group d;
+	    error_at (loc, "decorators that replace a member of a class "
+		      "template are not implemented yet");
+	    inform (loc, "a decorator that returns %<void%> runs on the "
+		    "member of each instantiation of the class");
+	    continue;
+	  }
 	temp_override<int> ov (cxx_decorator_evaluation, 1);
 	cxx_constant_value (call);
       }
@@ -40205,9 +40237,13 @@ cp_metaclass_run_void (tree voids, tree entity, tree args, location_t loc)
 		error_at (EXPR_LOCATION (e), "a decorator that runs per "
 			  "instantiation may only change its own class; use a "
 			  "partial specialization and %<std::meta::annotate%>");
-		inform (EXPR_LOCATION (e), "%<queue_injection (%T, ...)%> "
-			"injects into the class; %<-fdecorator-eager-"
-			"instantiation%> allows this injection", entity);
+		if (TYPE_P (entity))
+		  inform (EXPR_LOCATION (e), "%<queue_injection (%T, ...)%> "
+			  "injects into the class; %<-fdecorator-eager-"
+			  "instantiation%> allows this injection", entity);
+		else
+		  inform (EXPR_LOCATION (e), "%<-fdecorator-eager-"
+			  "instantiation%> allows this injection");
 		continue;
 	      }
 	    cp_token_cache *cache
@@ -40396,17 +40432,95 @@ cp_decorated_complete_args (tree args)
     cp_decorated_complete_mentioned (args);
 }
 
+/* Void decorators of members of class templates: class pattern ->
+   TREE_LIST, newest first, of TREE_VEC (member of the pattern, decorators,
+   location).  */
+static GTY(()) hash_map<tree, tree> *decorated_template_members;
+
+/* The member MEMBER of the class template pattern CLS has the void
+   decorators VOIDS (location LOC): they run on the member of each
+   instantiation of CLS.  */
+
+static void
+cp_decorated_register_template_member (tree cls, tree member, tree voids,
+				       location_t loc)
+{
+  if (!decorated_template_members)
+    decorated_template_members = hash_map<tree, tree>::create_ggc (16);
+  tree v = make_tree_vec (3);
+  TREE_VEC_ELT (v, 0) = member;
+  TREE_VEC_ELT (v, 1) = voids;
+  TREE_VEC_ELT (v, 2) = size_int (loc);
+  tree &slot = decorated_template_members->get_or_insert
+		 (TYPE_MAIN_VARIANT (cls));
+  slot = tree_cons (NULL_TREE, v, slot);
+}
+
+/* The member of TYPE, an instantiation, instantiated from the member PM
+   of its pattern.  */
+
+static tree
+cp_decorated_instantiated_member (tree type, tree pm)
+{
+  tree ptmpl = (TREE_CODE (pm) != TEMPLATE_DECL
+		&& DECL_LANG_SPECIFIC (pm) && DECL_TEMPLATE_INFO (pm)
+		? DECL_TI_TEMPLATE (pm) : NULL_TREE);
+  for (tree d = TYPE_FIELDS (type); d; d = DECL_CHAIN (d))
+    {
+      if (TREE_CODE (d) != TREE_CODE (pm))
+	continue;
+      if (TREE_CODE (pm) == TEMPLATE_DECL)
+	{
+	  /* A member template: the partial instantiation of PM.  */
+	  if (most_general_template (d) == most_general_template (pm))
+	    return d;
+	}
+      else if (ptmpl)
+	{
+	  if (DECL_LANG_SPECIFIC (d) && DECL_TEMPLATE_INFO (d)
+	      && DECL_TI_TEMPLATE (d) == ptmpl)
+	    return d;
+	}
+      else if (DECL_NAME (d) && DECL_NAME (d) == DECL_NAME (pm))
+	return d;
+    }
+  return NULL_TREE;
+}
+
 /* instantiate_class_template has completed TYPE, a specialization of the
-   class template whose pattern is PATTERN, with ARGS: run its void
-   decorators, once per specialization.  */
+   class template whose pattern is PATTERN, with ARGS: run the void
+   decorators of its members (in the order of declaration), then its own,
+   once per specialization.  */
 
 void
 cp_decorated_class_instantiated (tree pattern, tree type, tree args)
 {
+  if (!COMPLETE_TYPE_P (type))
+    return;
+  if (tree *m = (decorated_template_members
+		 ? decorated_template_members->get (TYPE_MAIN_VARIANT (pattern))
+		 : NULL))
+    {
+      auto_vec<tree> items;
+      for (tree l = *m; l; l = TREE_CHAIN (l))
+	items.safe_push (TREE_VALUE (l));
+      for (unsigned i = items.length (); i-- > 0; )
+	{
+	  tree v = items[i];
+	  location_t loc = tree_to_uhwi (TREE_VEC_ELT (v, 2));
+	  tree member = cp_decorated_instantiated_member (type,
+							   TREE_VEC_ELT (v, 0));
+	  if (!member)
+	    continue;
+	  location_t saved_loc = input_location;
+	  cp_metaclass_run_void (TREE_VEC_ELT (v, 1), member, args, loc, true);
+	  input_location = saved_loc;
+	}
+    }
   tree *p = (decorated_class_voids
 	     ? decorated_class_voids->get (TYPE_MAIN_VARIANT (pattern))
 	     : NULL);
-  if (!p || !COMPLETE_TYPE_P (type))
+  if (!p)
     return;
   location_t saved_loc = input_location;
   cp_metaclass_run_void (TREE_PURPOSE (*p), type, args,
@@ -40939,6 +41053,34 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
   tree exprs = cp_parser_decorators (parser);
   vec_safe_push (decorator_roots, exprs);
   unsigned roots = decorator_roots->length () - 1;
+
+  /* A member of a class template (or of a class in a template): void
+     decorators run per instantiation of the enclosing class, on the
+     instantiated member (cp_decorated_class_instantiated).  */
+  if (where == 1 && processing_template_decl
+      && current_class_type
+      && CLASSTYPE_TEMPLATE_INFO (current_class_type))
+    {
+      /* Whether a decorator returns void may depend on the template
+	 parameters (a lambda in its operand): all of them are taken as
+	 void here, and one that does not return void is an error at the
+	 instantiation (cp_metaclass_run_void).  */
+      tree tvoids = exprs;
+      tree cls = current_class_type;
+      tree mark = cp_decorated_mark (where);
+      cp_parser_member_declaration (parser);
+      tree entity = cp_decorated_new_entity (where, mark);
+      if (!entity || !DECL_P (entity) || TREE_CODE (entity) == TYPE_DECL
+	  || (TREE_CODE (entity) == TEMPLATE_DECL
+	      && !DECL_FUNCTION_TEMPLATE_P (entity)
+	      && !variable_template_p (entity)))
+	error_at (loc, "decorators on this member of a class template are "
+		  "not implemented yet");
+      else
+	cp_decorated_register_template_member (cls, entity, tvoids, loc);
+      decorator_roots->truncate (roots);
+      return;
+    }
 
   if ((where == 2
        && cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE))

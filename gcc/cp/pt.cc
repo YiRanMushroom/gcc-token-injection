@@ -23451,10 +23451,22 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	    {
 	      temp_override<tree *> m8slot (macro_expr_op_slot,
 					    m8site ? &m8fn : NULL);
+	      /* The callee was a splice-expression: not access-checked.  */
+	      const bool splice_p = (TREE_CODE (t) == CALL_EXPR
+				     && CALL_EXPR_SPLICE_P (t));
+	      if (splice_p)
+		push_deferring_access_checks (dk_no_check);
 	      ret = finish_call_expr (function, &call_args,
 				      /*disallow_virtual=*/qualified_p,
 				      koenig_p,
 				      complain);
+	      if (splice_p)
+		{
+		  pop_deferring_access_checks ();
+		  tree c = tree_strip_any_location_wrapper (ret);
+		  if (processing_template_decl && TREE_CODE (c) == CALL_EXPR)
+		    CALL_EXPR_SPLICE_P (c) = true;
+		}
 	    }
 	    if (m8fn)
 	      {

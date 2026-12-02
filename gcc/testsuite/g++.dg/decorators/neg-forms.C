@@ -62,10 +62,10 @@ template <class T>
 @same template <class T> concept C = true;      // the whole template, re-emitted
 @same static_assert(true);                      // { dg-error "must be followed by a declaration" }
 
-// Templated entities: a member of a class template, a local class of a
+// Templated entities: a nested class of a class template, a local class of a
 // function template.
 template <class T> struct Enclosing {
-  @one_int struct Member { };                   // { dg-message "sorry, unimplemented" }
+  @one_int struct Member { };                   // { dg-error "decorators on this member of a class template are not implemented yet" }
 };
 template <class T>
 T in_template(T t) {

@@ -1797,3 +1797,25 @@ interface only; the structured interface carries bound elements both ways.
 286. **Per-specialization void decorators of function and variable
      templates still inject anywhere**: the "only its own class" rule is
      for class templates.
+
+## Decorators on members of class templates; spliced functions (2026-12-02)
+
+287. **Replacing decorators on members of class templates are not
+     implemented**; the error comes at the instantiation of the class (none
+     if the class is never instantiated), also when the decorator clearly
+     returns a token sequence.
+288. **Decorated nested classes, member class templates and member
+     typedefs of class templates** are errors ("not implemented yet");
+     members of an explicit specialization of a class template are
+     ordinary members of a plain class.  A void decorator after the
+     template-head of a member function template runs only for
+     specializations that are used (selected by a call, named, address
+     taken), not for one only reflected (`^^M<int>::h<long>`).
+289. **A decorator on a member of a class template cannot inject into its
+     class** (`queue_injection (cls, ...)` is for the class's own
+     decorator) nor into a namespace (per instantiation).
+290. **The whole call of a spliced function is unchecked**: access checks
+     made while building the call (for example a private copy constructor
+     used to pass an argument) are skipped too.
+291. **`template [: r :]<args>(...)`** (the token before `(` is `>`) is still
+     access-checked.
