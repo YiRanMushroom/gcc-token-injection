@@ -682,6 +682,17 @@ cp_region_tsubst (tree stmts, tree args)
   tsubst_stmt (stmts, args, tf_warning_or_error, NULL_TREE);
 }
 
+/* For cp_region_known_r: a generic lambda.  */
+
+static tree
+cp_region_generic_lambda_r (tree *tp, int *, void *)
+{
+  if (TREE_CODE (*tp) == LAMBDA_EXPR
+      && generic_lambda_fn_p (lambda_function (*tp)))
+    return *tp;
+  return NULL_TREE;
+}
+
 /* For cp_region_known_expr: give the variables declared earlier in the
    region that *TP names a stand-in with the substituted type.  */
 
@@ -691,6 +702,14 @@ cp_region_known_r (tree *tp, int *walk_subtrees, void *)
   tree t = *tp;
   if (TYPE_P (t))
     *walk_subtrees = 0;
+  /* A local class of the template (Local::f (u)): substituting it would
+     declare its instantiation here, before the region declares it (as in
+     cp_parser_lookup_name); not known.  */
+  if (CLASS_TYPE_P (t)
+      && !LAMBDA_TYPE_P (t)
+      && TYPE_MAIN_DECL (t)
+      && decl_function_context (TYPE_MAIN_DECL (t)))
+    return t;
   /* In a lambda of the region: a capture stands for the variable it
      captures; an init-capture is not known.  */
   if (VAR_P (t) && is_capture_proxy (t) && !local_specializations->get (t))
@@ -710,6 +729,13 @@ cp_region_known_r (tree *tp, int *walk_subtrees, void *)
       && !local_specializations->get (t))
     {
       tree init = DECL_INITIAL (t);
+      /* A generic lambda in the initializer (auto l = [&](auto k) {...})
+	 cannot be substituted here, outside of the region's template
+	 context: the variable is not known (the probe of an object call
+	 l(2) for an operator() macro finds none).  */
+      if (init && cp_walk_tree_without_duplicates
+		    (&init, cp_region_generic_lambda_r, NULL))
+	return t;
       /* Self-reference in the initializer.  */
       local_specializations->put (t, error_mark_node);
       if (init)

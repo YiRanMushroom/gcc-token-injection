@@ -1761,3 +1761,17 @@ interface only; the structured interface carries bound elements both ways.
 280. **Operator expressions with decorated operator templates** use the
      transformed form (216); a rewritten candidate (reversed or synthesized
      comparison) is used as written.
+
+## Merge of pack-args and combo2-fixes (integration-4)
+
+281. **An object call on a variable of a region initialized with a generic
+     lambda is not probed for an operator() macro**: `auto l = [&](auto k)
+     {...}; l(2);` after a dependent macro call.  The probe (pack-args)
+     substitutes the variables that the call names (combo2-fixes
+     stand-ins); a generic lambda cannot be substituted there (ICE in
+     dependent_type_p), so such a variable is not known and the call uses
+     the closure's own operator() (`cp_region_known_r`, pt.cc).  The same
+     holds for an expression that names a local class of the template
+     (`Local::f(u)`, also an operator expression with such an operand):
+     substituting the class in the probe declared its instantiation before
+     the region does ("conflicting declaration").
