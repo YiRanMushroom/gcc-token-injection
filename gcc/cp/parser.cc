@@ -42480,7 +42480,18 @@ cp_decorators_expand_macros (cp_parser *parser, int where, tree exprs,
 	  if (TREE_CODE (t) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (t))
 	    t = TREE_TYPE (t);
 	  if (a && TYPE_P (t))
-	    cplus_decl_attributes (&t, a, (int) ATTR_FLAG_TYPE_IN_PLACE);
+	    {
+	      /* An open class: as if the attributes were in its class-head,
+		 before its members (handlers such as visibility refuse a
+		 class with members, "already defined").  */
+	      bool open = CLASS_TYPE_P (t) && TYPE_BEING_DEFINED (t);
+	      tree fields = open ? TYPE_FIELDS (t) : NULL_TREE;
+	      if (open)
+		TYPE_FIELDS (t) = NULL_TREE;
+	      cplus_decl_attributes (&t, a, (int) ATTR_FLAG_TYPE_IN_PLACE);
+	      if (open)
+		TYPE_FIELDS (t) = fields;
+	    }
 	  else if (a)
 	    cplus_decl_attributes (&t, a, 0);
 	}
