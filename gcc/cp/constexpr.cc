@@ -3130,7 +3130,54 @@ cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
       *non_constant_p = true;
       return t;
     }
+  if (cp_injection_dump_p || cp_class_final_dump_p)
+    {
+      tree e = REFLECT_EXPR_HANDLE (args[0]);
+      if (cp_injection_dump_p)
+	{
+	  pretty_printer pp;
+	  pp_printf (&pp, "[[=%s]]",
+		     expr_as_string (REFLECT_EXPR_HANDLE (args[1]),
+				     TFF_PLAIN_IDENTIFIER));
+	  cp_dump_injection_builtin (name, loc, e, NULL_TREE,
+				     pp_formatted_text (&pp));
+	}
+      if (cp_class_final_dump_p)
+	cp_dump_class_touched (e, loc);
+    }
   return void_node;
+}
+
+/* The dumps (parser.cc, "Dumps"): the name of the innermost function being
+   evaluated that is not in namespace std, the metafunction that called a
+   builtin of <meta>; "<consteval-block>" for the block itself.  */
+
+const char *
+cp_dump_caller_name (void)
+{
+  for (unsigned i = call_stack.length (); i-- > 0;)
+    {
+      tree fn = cp_get_callee_fndecl_nofold (call_stack[i]);
+      if (!fn || fndecl_built_in_p (fn))
+	continue;
+      /* Not the wrappers of <meta> (std::meta::queue_injection ...).  */
+      bool std_p = false;
+      for (tree c = CP_DECL_CONTEXT (fn); c && TREE_CODE (c) == NAMESPACE_DECL
+	   && c != global_namespace; c = CP_DECL_CONTEXT (c))
+	if (c == std_node)
+	  std_p = true;
+      if (std_p)
+	continue;
+      if (LAMBDA_FUNCTION_P (fn))
+	{
+	  tree lam = CLASSTYPE_LAMBDA_EXPR (CP_DECL_CONTEXT (fn));
+	  if (lam && LAMBDA_EXPR_CONSTEVAL_BLOCK_P (lam))
+	    return "<consteval-block>";
+	}
+      return decl_as_string (fn, TFF_PLAIN_IDENTIFIER
+				 | TFF_NO_FUNCTION_ARGUMENTS);
+    }
+  return "<consteval-block>";
 }
 
 /* add_base: evaluate the N arguments of the call T into ARGS.  False if
@@ -3248,8 +3295,12 @@ cxx_eval_add_base (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
   if (COMPLETE_TYPE_P (cls))
     {
       if (!quiet)
-	error_at (loc, "cannot add a base to %qT: class is already complete",
-		  cls);
+	{
+	  auto_diagnostic_group d;
+	  error_at (loc, "cannot add a base to %qT: class is already "
+		    "complete", cls);
+	  cp_note_class_completion_site (cls);
+	}
       return fail ();
     }
   if (!TYPE_BEING_DEFINED (cls) || !TYPE_BINFO (cls))
@@ -3349,6 +3400,21 @@ cxx_eval_add_base (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
   tree binfo = cp_append_base (cls, basetype, access, virt);
   if (has_init)
     cp_note_added_base_init (cls, basetype, seq);
+  if (cp_injection_dump_p)
+    {
+      pretty_printer pp;
+      pp_printf (&pp, "%s%s%s", (access == access_private_node ? "private "
+				 : access == access_protected_node
+				 ? "protected " : "public "),
+		 virt ? "virtual " : "",
+		 type_as_string (basetype, TFF_PLAIN_IDENTIFIER));
+      if (has_init)
+	pp_printf (&pp, " initialized with %s", token_seq_to_string (seq));
+      cp_dump_injection_builtin ("add_base", loc, cls, NULL_TREE,
+				 pp_formatted_text (&pp));
+    }
+  if (cp_class_final_dump_p)
+    cp_dump_class_base_added (cls, basetype, loc);
   tree r = build1_loc (loc, REFLECT_EXPR, meta_info_type_node, binfo);
   SET_REFLECT_EXPR_KIND (r, REFLECT_BASE);
   TREE_CONSTANT (r) = true;
@@ -3412,13 +3478,48 @@ cxx_eval_meta_remove (const constexpr_ctx *ctx, tree t, bool is_open_p,
       *non_constant_p = true;
       return t;
     }
+  /* The text before the removal (a removed member is not printed).  */
+  const char *text = NULL;
+  if (cp_injection_dump_p)
+    {
+      tree h = REFLECT_EXPR_HANDLE (arg);
+      if (REFLECT_EXPR_KIND (arg) == REFLECT_ANNOTATION)
+	{
+	  pretty_printer pp;
+	  pp_printf (&pp, "[[=%s]]",
+		     expr_as_string (tree_strip_any_location_wrapper
+				       (TREE_VALUE (TREE_VALUE (h))),
+				     TFF_PLAIN_IDENTIFIER));
+	  text = ggc_strdup (pp_formatted_text (&pp));
+	}
+      else if (DECL_P (STRIP_TEMPLATE (maybe_get_first_fn
+					 (MAYBE_BASELINK_FUNCTIONS (h)))))
+	text = decl_as_string (maybe_get_first_fn
+				 (MAYBE_BASELINK_FUNCTIONS (h)),
+			       TFF_DECL_SPECIFIERS | TFF_RETURN_TYPE);
+    }
   if (!cp_meta_remove (loc, REFLECT_EXPR_HANDLE (arg),
 		       REFLECT_EXPR_KIND (arg)))
     {
       *non_constant_p = true;
       return t;
     }
+  if (cp_injection_dump_p)
+    cp_dump_injection_builtin ("remove", loc,
+			       REFLECT_EXPR_KIND (arg) == REFLECT_ANNOTATION
+			       ? NULL_TREE : REFLECT_EXPR_HANDLE (arg),
+			       NULL_TREE, text);
   return void_node;
+}
+
+/* The evaluation CTX depends on state that changes as the translation unit
+   is parsed (std::meta::has_definition, ...): its callers are not
+   cached.  */
+
+void
+cxx_constexpr_state_dependent (const constexpr_ctx *ctx)
+{
+  ctx->global->state_dependent = true;
 }
 
 /* Evaluate the call T to __builtin_set_body (fn, seq) or
@@ -3481,6 +3582,10 @@ cxx_eval_set_body (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
       *non_constant_p = true;
       return t;
     }
+  if (cp_injection_dump_p)
+    cp_dump_injection_builtin (name, loc, h, seq);
+  if (cp_class_final_dump_p)
+    cp_dump_class_set (h, seq, loc, code == CP_BUILT_IN_SET_BODY ? 1 : 2);
   return void_node;
 }
 
@@ -3555,6 +3660,8 @@ cxx_eval_queue_injection (const constexpr_ctx *ctx, tree t, bool ns_p,
     ns = TYPE_MAIN_VARIANT (REFLECT_EXPR_HANDLE (ns));
   else if (ns)
     ns = ORIGINAL_NAMESPACE (REFLECT_EXPR_HANDLE (ns));
+  if (cp_injection_dump_p || cp_class_final_dump_p)
+    cp_dump_injection_builtin ("queue_injection", loc, ns, seq);
   tree e = build_min_nt_loc (loc, COMPOUND_EXPR, ns, seq);
   ctx->global->injection_queue
     = tree_cons (NULL_TREE, e, ctx->global->injection_queue);
@@ -3623,6 +3730,8 @@ cxx_eval_at_runtime (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
     ns = cxx_at_runtime_namespace;
   else
     ns = current_namespace;
+  if (cp_injection_dump_p)
+    cp_dump_injection_builtin ("at_runtime", loc, ns, seq);
   tree e = build_min_nt_loc (loc, COMPOUND_EXPR, ns, seq);
   ctx->global->injection_queue
     = tree_cons (integer_zerop (args[1]) ? boolean_false_node
@@ -3673,6 +3782,8 @@ cxx_eval_immediate_injection (const constexpr_ctx *ctx, tree t,
       return t;
     }
   ctx->global->state_dependent = true;
+  if (cp_injection_dump_p)
+    cp_dump_injection_builtin ("immediate_injection", loc, NULL_TREE, seq);
   if (!cp_immediate_injection (ctx->global->consteval_block, seq, loc))
     {
       sorry_at (loc, "%<immediate_injection%> during template instantiation");
@@ -3850,6 +3961,7 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
       case CP_BUILT_IN_TOKEN_QUERY:
       case CP_BUILT_IN_TOKEN_SOURCE_TEXT:
       case CP_BUILT_IN_TOKEN_STRINGIZE:
+      case CP_BUILT_IN_TOKEN_PRETTY:
 	return cxx_eval_token_builtin (ctx, t, DECL_FE_FUNCTION_CODE (fun),
 				       non_constant_p, overflow_p,
 				       jump_target);

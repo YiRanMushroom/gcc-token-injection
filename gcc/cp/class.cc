@@ -8365,6 +8365,9 @@ finish_struct (tree t, tree attributes)
     finish_struct_1 (t);
   /* COMPLETE_TYPE_P is now true.  */
 
+  if (cp_class_final_dump_p)
+    cp_dump_class_final (t);
+
   maybe_warn_about_overly_private_class (t);
 
   if (is_std_init_list (t))

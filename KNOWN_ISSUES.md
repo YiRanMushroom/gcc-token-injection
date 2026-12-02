@@ -2073,9 +2073,10 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 328. **Open-class queries that need completeness throw** (`size_of`,
    `alignment_of`, `offset_of`, layout): a per-specialization decorator
    can use the template arguments instead. `function_body_of` and
-   default member initializers of the open class are not available at the
-   closing brace (bodies are parsed after completion): use on_definition
-   or on_finalize.
+   `body_tokens_of` work at the closing brace since set-body (the token
+   range of a body is noted when it is cached); what needs a parsed body or
+   default member initializer (`member_initializers_of`, the value of an
+   NSDMI) waits for on_definition or on_finalize.
 329. **Decorator macro attributes are applied after the declaration**
    (`cplus_decl_attributes` on the open entity): attributes that act only
    when a declaration is made (on an already used function) may not take
@@ -2136,12 +2137,13 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      look at it (`type_of` throws, `is_virtual` is false). It cannot be
      mangled (`sorry`, as declaration descriptions); `define_base` has no
      annotations option.
-341. **add_base on a decorated class's prototype** (from the decorator's
-     own evaluation of a class decorator) adds the base to the prototype,
-     which the redesigned pipeline may or may not carry over; untested.
+341. **add_base from a class decorator**: resolved; there are no
+     prototypes since open-entity, the decorator runs on the open class and
+     the base is added to it (plain class and class template,
+     `add-base-spec-hooks.C`).
 342. **add_base from an on_derived or on_class_completing metafunction
-     of a class template specialization** fails ("class is already
-     complete"): those run after the specialization is completed.
+     of a class template specialization**: resolved; those run on the open
+     specialization before it is completed (`add-base-spec-hooks.C`).
 
 ## std::meta::remove and std::meta::is_open (2026-12-02)
 
@@ -2161,11 +2163,11 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      way out, was dropped in `remove-2`; the tested cases, `[[=2]]` and a
      class value on two variables, work).
      Annotations of base class relationships cannot be removed.
-346. **Removed annotations and decorators**: the decorator pipeline notes
-     annotations removed from a prototype by value
-     (`cp_note_removed_annotations`); removing one of two equal
-     annotations is not noticed there, removing a unique one is (the final
-     entity loses every equal annotation).
+346. **Removed annotations and decorators**: decorators run on the entity
+     itself (no prototypes), so an annotation removed by a decorator is
+     removed from the entity; removals are recorded by value
+     (`removed_annotations` in reflect.cc), so of two equal annotations the
+     one removed is the first equal one in `annotations_of` order.
 347. **Decorated members**: removing a member whose decorators queued
      on_finalize / on_definition work does not cancel it; that work runs
      with a reflection of the removed member.
@@ -2271,10 +2273,17 @@ Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
 Branch `set-init-2` (IMPLEMENTATION_NOTES "set_initializer: static data
 members, specializations, default arguments").
 
-386. **Static data members without an in-class initializer** are still
+430. ~~**Static data members without an in-class initializer** are still
    decorated after their member-declaration: set_initializer cannot add an
-   in-class initializer to `@d static inline int x;` ("is not open").
-387. **Specializations are frozen once instantiated**: the initializer of a
+   in-class initializer to `@d static inline int x;` ("is not open").~~
+   Resolved: an `inline` or `constexpr` static data member (or static
+   data member template) declared without an initializer is decorated
+   before its absent initializer and set_initializer gives it one. A
+   non-inline `static int x;` stays not open ("declared in its class
+   without 'inline', so an initializer belongs to its definition outside
+   the class"); its decorated out-of-class definition `@d int S::x;` is
+   decorated like a namespace-scope variable.
+431. **Specializations are frozen once instantiated**: the initializer of a
    static data member of a class template specialization can be set until
    it is instantiated (a use as a constant earlier in the class, e.g. an
    array bound, instantiates it before the member decorators run); the
@@ -2306,11 +2315,78 @@ members, specializations, default arguments").
 392. **parameters_of a function template** gives its pattern's parameters
    with `-fmetaclass` (needed by decorators before the template-head), an
    extension of P2996.
+410. **A macro's record follows its evaluation**: the record carries the
+   expansion, so what the evaluation did (`queue_injection`, `annotate`,
+   `native_call` ...) is recorded first, one level deeper. Decorator and
+   hook runs are recorded before they run.
+411. **Nesting of add_members tokens**: an expansion inside the tokens of an
+   `add_members` operation is one level below the decorator's run, the
+   level of the operation records, not one more (the operation's tokens
+   are parsed after the decorator's evaluation is over).
+412. **queue_injection is recorded at the call**: if the evaluation fails
+   later (not constant), the record stays although nothing is injected. A
+   `define_outside` operation has a record with its tokens; the later parse
+   in the namespace has none.
+413. **The formatter does not parse**: `T{1}` or `S s {1};` after a name is
+   taken for a block (new lines), `requires requires { ... }` too; only the
+   tokens before `{` decide.
+414. **Class definitions are printed at completion**: a change after that
+   (a `set_body` on a member of a nested class, from a consteval block of
+   the enclosing class, after the nested class is complete) is not shown.
+415. **Annotations of a changed member**: when metaprogramming changed a
+   member's annotations, every attribute-specifier that starts with `[[=`
+   is left out of its tokens, so `[[=1, deprecated]]` also loses
+   `deprecated`.
+416. **Instantiated classes have no tokens**: their members are printed by
+   GCC's declaration printer (no bodies, no initializers, substituted
+   types); a member removed from an instantiation is listed at the end. A
+   partial specialization's head is `template<...>`; a pattern's head has
+   no default template arguments. The initializer of a base added with
+   `add_base` is in the log only.
+417. **Not shown in class definitions**: friends, `static_assert`,
+   consteval blocks, compiler-generated members, attributes other than
+   annotations (also those a decorator macro added: they are in the log).
+378. **"Added" means another buffer**: a member is shown as added when the
+   first token of its member-declaration is in a buffer of injected tokens
+   other than the one the class was defined in. A member-declaration that
+   starts in an expansion and ends after it is printed from the tokens the
+   parser saw (both buffers). Classes made by `define_aggregate` have no
+   member tokens and are printed only if something else touched them.
+379. **Tree dump numbers moved**: two more lang dumps
+   (`FIRST_ME_AUTO_NUMBERED_DUMP` 8), so `NNNt.original` and the other
+   tree/IPA/RTL dumps are numbered two higher than on mainline GCC; scripts
+   that name dump files by number need the new numbers (the testsuite
+   matches them by glob).
+432. **Decorators directly on parameters** are still not supported.
+433. **has_definition sees only what was parsed so far**: a decorator cannot
+   know that a definition outside the class follows (`static int y;` is
+   false at the class's decorators even if `int S::y = 2;` comes later);
+   the useful check is "not defined in the declaration". A class is not
+   defined while it is being defined (its own decorators, its work queue).
+   `has_definition` is in the token-injection part of `<meta>`
+   (`-ftoken-injection`, implied by `-fmetaclass`).
+434. **is_inline** is in the token-injection part of `<meta>`
+   (`-ftoken-injection`); it reads GCC's `DECL_DECLARED_INLINE_P` (plus
+   `DECL_DELETED_FN`), so it follows GCC's implicit marking of inline
+   functions.
+394. **Additions to a complete class**: the first conversion function of a
+     class cannot be added (`find_member_slot`); a member whose name is
+     already used by a member of another kind (a type and a static data
+     member of one name) is not entered in the member vector; earlier
+     lookups (overload sets cached in templates, `members_of` results) are
+     not revisited; `members_of` lists the old members, then the new
+     non-types, then the new types.
+395. **Layout edits only while the class is open**: `add_base`, data
+     members, virtual functions and special members can be added only by
+     the class's own decorators, its work queue and consteval blocks in its
+     body; afterwards they are errors (deferred completion, which allowed
+     more until the first use, was dropped; branch `lazy-complete-full`).
+
 393. **Decorators directly on parameters** are still not supported.
 
 ## Modules round 2 (2026-12-02)
 
-421. **Removed members other than data members, still referenced outside
+435. **Removed members other than data members, still referenced outside
      the body of a consteval block** (a static member initialized with
      `^^f` before `remove(^^f)`, a removed typedef named in a constant of
      the class) cannot be written to a CMI: removed data members are
@@ -2318,19 +2394,19 @@ members, specializations, default arguments").
      the importer fails with "failed to read compiled module cluster:
      Bad file data". Not tested beyond the consteval-block and hook
      cases.
-422. **Removal is not streamed**: `removed_entities` stays in the
+436. **Removal is not streamed**: `removed_entities` stays in the
      exporting translation unit. In an importer a reflection of a removed
      data member (written by value) is an ordinary declaration: a splice
      of it is not "'C::m' was removed from 'C'", and the lookup notes
      "removed here" do not appear for imported classes.
-423. **Streamed decorator entries have the location of the class**
+437. **Streamed decorator entries have the location of the class**
      (on_derived, on_instantiation, decorators after the template-head,
      decorated members of templates read from a CMI): diagnostics from
      them point at the class, not at the decorator.
-424. **Bodies of consteval blocks are not in the CMI** (outside
+438. **Bodies of consteval blocks are not in the CMI** (outside
      templates). Nothing needs them; a tool that reads the CMI sees a
      declaration without a definition.
-425. **Recognition of module and import declarations in injected tokens
+439. **Recognition of module and import declarations in injected tokens
      is lexical** (the P1857 start-of-line rule at every start of a
      declaration or statement): a label named `module` (`module: ;`) or a
      declaration `import x;` where `import` names a type is rejected in
@@ -2341,7 +2417,7 @@ members, specializations, default arguments").
      off): the tokens are rejected when injected, but `import "h.h";`
      there has already been processed by the preprocessor (the header
      unit loaded, or "unknown compiled module interface").
-426. **Native macro libraries of modules** (`require_native_library`):
+440. **Native macro libraries of modules** (`require_native_library`):
      loaded when the CMI is read, also if the importer never calls a
      native macro (about 1 ms; a missing library is an error then); no
      version or hash check (any file with the name is loaded); invisible
@@ -2350,7 +2426,7 @@ members, specializations, default arguments").
      (`lib<name>.dylib`, `<name>.dll`) are not tested; the error is
      located at the module ("In module m, imported at ..."), not at the
      import-declaration.
-427. **The support library as a named module** (`ti.cppm`, global module
+441. **The support library as a named module** (`ti.cppm`, global module
      fragment with the standard headers, the library in
      `export extern "C++" { }`): macros are not exported by a named
      module, so importers also include a generated `ti_macros.h`; and an
@@ -2363,14 +2439,14 @@ members, specializations, default arguments").
      (`TOKEN_INJECTION_RUNTIME`) is selected by a macro and needs a second
      module built with it. The header unit (`import "token_injection.hpp";`)
      has none of these limits.
-428. **Upstream: standard headers included after importing a module whose
+442. **Upstream: standard headers included after importing a module whose
      global module fragment has them** (`import ti;` then `#include
      <format>`, `<unordered_set>`) trip the checking assertion in
      `transfer_defining_module` (`imported_temploid_friends`, module.cc)
      for a friend template of `<format>`; release builds do not check and
      compile it. Workaround: include the standard headers before the
      import. Not a token-injection issue.
-429. **Variable templates with decorators after the template-head** in a
+443. **Variable templates with decorators after the template-head** in a
      module do not run their decorators in an importer (their
      registration, `decorated_templates`, is streamed only with the
      definition of a function template), nor does a function template
@@ -2378,7 +2454,7 @@ members, specializations, default arguments").
      otherwise fixed for the decorator tables; `lazy_injected_bodies` (M6)
      is still not streamed, but a class template whose consteval block
      injects member functions worked in the importer (`tokseq-3`).
-430. **set_body / set_initializer pending for a specialization that the
+444. **set_body / set_initializer pending for a specialization that the
      module does not instantiate** (`set_body(^^f<int>, ...)` in a
      consteval block of a module interface, kind 4 of `set_body`;
      `set_body_pending`, and the pending initializers of variable template

@@ -2405,6 +2405,9 @@ duplicate_decls (tree newdecl, tree olddecl, bool hiding, bool was_hidden)
 		    (DECL_INITIAL (olddecl) && namespace_bindings_p ())
 		    ? G_("%q#D previously defined here")
 		    : G_("%q#D previously declared here"), olddecl);
+	  /* The body of OLDDECL came from std::meta::set_body.  */
+	  if (location_t sb = cp_set_body_site (olddecl))
+	    inform (sb, "body given by %<set_body%> here");
 	  if (cxx_dialect >= cxx26
 	      && DECL_NAME (newdecl)
 	      && id_equal (DECL_NAME (newdecl), "_")
@@ -6077,6 +6080,13 @@ cxx_init_decl_processing (void)
 					meta_info_type_node, NULL_TREE);
       fn = add_builtin_function ("__builtin_token_source_text", ftype,
 				 CP_BUILT_IN_TOKEN_SOURCE_TEXT,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      /* consteval const char *__builtin_token_pretty (info seq):
+	 std::meta::pretty_string_of, the text of the dumps.  */
+      fn = add_builtin_function ("__builtin_token_pretty", ftype,
+				 CP_BUILT_IN_TOKEN_PRETTY,
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);

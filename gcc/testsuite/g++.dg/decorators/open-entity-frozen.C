@@ -1,7 +1,8 @@
 // Decorators on the open entity: once a class is complete (after its work
-// queue) it is frozen: add_members and queue_injection into it are errors,
-// from an on_finalize or on_definition metafunction or from a decorator of
-// another declaration.
+// queue), add_members and queue_injection into it from an on_finalize or
+// on_definition metafunction follow the rule of deferred class completion:
+// what would change the class (a data member) is an error, member functions
+// may be added; a decorator of another declaration cannot add to a class.
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -11,20 +12,21 @@ using info = std::meta::info;
 using namespace std::meta;
 
 consteval decorator_result late_add(info c) {
-  return add_members(^^{ int y; });
+  return add_members(^^{ int y; });	// { dg-error "cannot add a non-static data member to the complete class 'A'" }
 }
+// { dg-error "cannot add a non-static data member to the complete class 'C'" "" { target *-*-* } .-2 }
 consteval decorator_result fin_add(info) { return on_finalize(^^late_add); }
-@fin_add struct A { int x; };	// { dg-error "class 'A' is already complete: 'add_members' after its work queue" }
+@fin_add struct A { int x; };	// { dg-message "'A' is complete since its definition" }
 
 consteval void late_inject(info c) {
-  queue_injection(c, ^^{ int y; });	// { dg-error "class 'B' is already complete: 'queue_injection' after its work queue" }
+  queue_injection(c, ^^{ int y; });	// { dg-error "cannot add a non-static data member to the complete class 'B'" }
 }
 consteval decorator_result fin_inject(info) { return on_finalize(^^late_inject); }
-@fin_inject struct B { int x; };
+@fin_inject struct B { int x; };	// { dg-message "'B' is complete since its definition" }
 
 consteval decorator_result def_add(info) { return on_definition(^^late_add); }
-@def_add struct C;		// { dg-error "class 'C' is already complete: 'add_members' after its work queue" }
-struct C { int x; };
+@def_add struct C;
+struct C { int x; };		// { dg-message "'C' is complete since its definition" }
 
 // A decorator of a later declaration cannot add to a complete class.
 struct D { int x; };
@@ -38,4 +40,12 @@ consteval decorator_result completing_add(info) { return on_class_completing(^^l
 @completing_add struct E { int x; };
 static_assert(sizeof(E) == 2 * sizeof(int));
 
-// { dg-prune-output "members can be added by the decorators" }
+// Member functions may be added to the complete class.
+consteval decorator_result late_fn(info c) {
+  return add_members(^^{ constexpr int twice() const { return 2 * x; } });
+}
+consteval decorator_result fin_fn(info) { return on_finalize(^^late_fn); }
+@fin_fn struct F { int x; };
+static_assert(F{4}.twice() == 8);
+
+// { dg-prune-output "in token sequence injected here" }

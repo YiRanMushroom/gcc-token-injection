@@ -614,6 +614,14 @@ cp_register_dumps (gcc::dump_manager *dumps)
     (".coro", "lang-coro", "lang-coro", DK_lang, OPTGROUP_NONE, false);
   tinst_dump_id = dumps->dump_register
     (".tinst", "lang-tinst", "lang-tinst", DK_lang, OPTGROUP_NONE, false);
+  /* Token injection: the expansion log and the final definitions of the
+     classes that metaprogramming changed (IMPLEMENTATION_NOTES, "Dumps").  */
+  injection_dump_id = dumps->dump_register
+    (".injection", "lang-injection", "lang-injection", DK_lang,
+     OPTGROUP_NONE, false);
+  class_final_dump_id = dumps->dump_register
+    (".class-final", "lang-class-final", "lang-class-final", DK_lang,
+     OPTGROUP_NONE, false);
 }
 
 void
