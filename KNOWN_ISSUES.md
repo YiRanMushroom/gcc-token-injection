@@ -1543,3 +1543,17 @@ the arguments of an expression macro call that waits (223).
      friend step is off.
 244. **`cp_parser_macro_call_expr_macro_p`** (parser.cc) has no caller
      (older than this mode).
+
+## Interpolation of classes convertible to info (2026-12-02)
+
+250. **The conversion error is reported inside `<meta>`**
+     (`std::meta::__interp`), with "required from here" at the
+     interpolation and a following "called in a constant expression"
+     error, not at the interpolator itself.
+251. **Conversion function templates are not seen by the ambiguity
+     fallback**: a `template <class T> operator T()` that makes the
+     conversion to `info` ambiguous gives "cannot become a token" instead
+     of the ambiguity error.  An unconstrained `template <class T>
+     operator T()` is also convertible to `token_sequence` and takes that
+     case first (order 1 before 2); constrain it to `info` to get an
+     entity token.

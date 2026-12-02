@@ -638,6 +638,9 @@ The kind of token is decided in two steps.
     Only `char` and `char8_t` strings.
   - an arithmetic or enumeration type: **one token holding the value**.
   - `std::meta::info`: decided by the value, below.
+  - a class type implicitly convertible to `std::meta::info` (and not to
+    `token_sequence`): converted, then as `info` (section "Interpolation
+    of classes convertible to info").
   - anything else (pointers, `nullptr`, other classes): error.
 - From the value, for `info`:
   - a token sequence: **its tokens are inserted in place**;
@@ -4313,3 +4316,50 @@ the default, 1 = lexical).  Default mode unchanged.  Tests:
 - A macro declared after the template is not found (ordinary lookup at
   the definition): "macro %qE has not been declared" at the definition.
 - The option does not imply `-fproc-macro`; without it nothing changes.
+
+## Interpolation of classes convertible to info
+
+Branch `interp-info` on `eb3eedac585`, user decision of 2026-12-02. Tests:
+`token-injection/interp-info.C`, `interp-info-other.C` (and the older
+`interp-convertible.C`).
+
+In `\(x)`, `\^(x)`, `\^^(x)` (and `$x`, `${x}`, the elements of a pack
+interpolation): when the type of `x` is a class type implicitly
+convertible to `std::meta::info`, such as a metalib-style typed handle with
+`consteval operator std::meta::info() const`, `x` is converted first and
+the result is an entity token, exactly as if
+`\(static_cast<std::meta::info>(x))` had been written.
+
+Order (`std::meta::__interp` in `<meta>`; the compiler only builds the
+call, so a dependent operand is decided at the instantiation):
+
+1. convertible to `token_sequence` (a sequence, `list_builder`, a class
+   with `operator token_sequence`): its tokens, as before;
+2. `info` itself, or implicitly convertible to `info`: converted, then an
+   entity token (or the tokens, if the value is a token sequence). This
+   comes before the value-token cases, so a class that is also structural
+   or string-like (`size()`/`data()`) is converted to info ("info wins");
+3. `token`, `operators`, `punctuator`: as before;
+4. a class with a non-explicit conversion function (not a template) to
+   `info` (or a reference to it) in the class or a base, whose conversion
+   nevertheless fails (several conversion functions: ambiguous;
+   inaccessible): the conversion is still done, so the usual error is
+   reported ("conversion from 'AB' to 'std::meta::info' is ambiguous",
+   with "required from here" at the interpolation). Found by reflection
+   (`__has_info_conversion`: `members_of`/`bases_of`, unchecked access);
+5. otherwise as before (value token, string token, or "cannot become a
+   token"): a class convertible to `int` only or to `info` only through an
+   `explicit` conversion function is unchanged.
+
+`__interp` now takes its operand as a forwarding reference (it was
+`const _Tp&`), so a conversion function that is not `const` works on a
+non-const lvalue, as `static_cast` does. The type cases compare
+`remove_cvref_t<_Tp>`.
+
+Note for `<meta>` code: `^^info` reflects the alias `std::meta::info`;
+`dealias` of a return type that is `info` is not equal to it, compare with
+`dealias(^^info)`.
+
+### Known limits
+
+KNOWN_ISSUES 250-251.
