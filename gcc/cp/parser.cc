@@ -37685,6 +37685,7 @@ static tree
 cp_metaclass_find_prototype (tree scope, tree name, location_t loc)
 {
   tree cls = NULL_TREE, fn = NULL_TREE, alias = NULL_TREE, var = NULL_TREE;
+  tree tmpl = NULL_TREE;
   const char *other = NULL;
   auto consider = [&] (tree d)
     {
@@ -37719,9 +37720,8 @@ cp_metaclass_find_prototype (tree scope, tree name, location_t loc)
 	    var = d;
 	  break;
 	case TEMPLATE_DECL:
-	  other = (DECL_FUNCTION_TEMPLATE_P (d) ? "function templates"
-		   : DECL_CLASS_TEMPLATE_P (d) ? "class templates"
-		   : "templates");
+	  if (!tmpl)
+	    tmpl = d;
 	  break;
 	case CONCEPT_DECL:
 	  other = "concepts";
@@ -37747,7 +37747,7 @@ cp_metaclass_find_prototype (tree scope, tree name, location_t loc)
     for (tree d = TYPE_FIELDS (scope); d; d = DECL_CHAIN (d))
       consider (d);
 
-  tree r = cls ? cls : fn ? fn : alias ? alias : var;
+  tree r = tmpl ? tmpl : cls ? cls : fn ? fn : alias ? alias : var;
   if (r == var && var)
     cp_metaclass_neuter_variable (var);
   if (!r)
@@ -38031,9 +38031,14 @@ static tree
 cp_decorated_new_entity (int where, tree mark)
 {
   tree cls = NULL_TREE, fn = NULL_TREE, alias = NULL_TREE, var = NULL_TREE;
+  tree tmpl = NULL_TREE;
   for (tree d = cp_decorated_mark (where); d && d != mark; d = DECL_CHAIN (d))
     switch (TREE_CODE (d))
       {
+      case TEMPLATE_DECL:
+	if (!tmpl)
+	  tmpl = d;
+	break;
       case TYPE_DECL:
 	if (DECL_SELF_REFERENCE_P (d))
 	  break;
@@ -38057,7 +38062,7 @@ cp_decorated_new_entity (int where, tree mark)
       default:
 	break;
       }
-  return cls ? cls : fn ? fn : alias ? alias : var;
+  return tmpl ? tmpl : cls ? cls : fn ? fn : alias ? alias : var;
 }
 
 /* Void decorators of class templates: pattern -> TREE_LIST (decorators,
@@ -38153,7 +38158,14 @@ cp_decorated_register (tree decl, tree exprs, tree written, location_t loc)
 	       ? DECL_TI_TEMPLATE (decl) : NULL_TREE);
   if (!tmpl || TREE_CODE (tmpl) != TEMPLATE_DECL
       || DECL_TEMPLATE_SPECIALIZATION (decl)
-      || !DECL_NAMESPACE_SCOPE_P (decl)
+      || !(DECL_NAMESPACE_SCOPE_P (decl)
+	   /* Member function templates, static data member templates.  */
+	   || (DECL_CLASS_SCOPE_P (decl)
+	       && !decl_function_context (decl)
+	       && (VAR_P (decl)
+		   || (!DECL_CONSTRUCTOR_P (decl)
+		       && !DECL_DESTRUCTOR_P (decl)
+		       && !DECL_CONV_FN_P (decl)))))
       || DECL_TEMPLATE_RESULT (tmpl) != decl)
     {
       error_at (loc, "decorators on this kind of template are not "
@@ -38311,6 +38323,104 @@ cp_decorated_parse_ns (tree ns, vec<cp_token, va_gc> *prefix, tree seq,
   return scope;
 }
 
+/* Parse SEQ, the result of a decorator of a member template
+   specialization, as member declarations of the complete class CLS, which
+   is reopened for that (like a lazily declared special member function):
+   the template parameters PARMS are bound to ARGS in a block scope around
+   the class, and every identifier NAME in SEQ is replaced by RESERVED, so
+   the new members do not take part in the overload resolution of NAME.
+   Only member functions and static data members may be declared; their
+   bodies are parsed right away.  */
+
+static void
+cp_decorated_parse_class (tree cls, tree parms, tree args, tree seq,
+			  tree name, tree reserved, location_t loc)
+{
+  vec<cp_token, va_gc> *v = vec_safe_copy (TOKEN_SEQ_TOKENS (seq));
+  for (unsigned i = 0; i < vec_safe_length (v); ++i)
+    if ((*v)[i].type == CPP_NAME && (*v)[i].u.value == name)
+      (*v)[i].u.value = reserved;
+  tree renamed = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, v));
+  cp_token_cache *cache = cp_materialize_injection (renamed, loc, false);
+  if (!cache)
+    return;
+
+  location_t saved_loc = input_location;
+  ++function_depth;
+  push_to_top_level ();
+  tree ns = decl_namespace_context (cls);
+  push_nested_namespace (ns);
+  begin_scope (sk_block, NULL_TREE);
+  cp_bind_template_parms (parms, args);
+  push_nested_class (cls);
+  bool saved_def = TYPE_BEING_DEFINED (cls);
+  TYPE_BEING_DEFINED (cls) = 1;
+  tree saved_fields = TYPE_FIELDS (cls);
+
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
+  cp_lexer_note_injection (lexer);
+  cp_parser *p = cp_parser_new (lexer);
+  p->num_classes_being_defined = 1;
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+  cp_lexer_set_source_position_from_token (lexer->next_token);
+  cp_parser_member_specification_opt (p);
+  cp_parser_require_end_of_injection (p);
+
+  /* What was added: member functions and static data members only; a
+     static data member is entered in the sorted member vector.  */
+  for (tree d = TYPE_FIELDS (cls); d && d != saved_fields; d = DECL_CHAIN (d))
+    if (VAR_P (d))
+      {
+	tree *slot = find_member_slot (cls, DECL_NAME (d));
+	if (slot && !*slot)
+	  *slot = d;
+      }
+    else if (TREE_CODE (d) != FUNCTION_DECL && !DECL_FUNCTION_TEMPLATE_P (d))
+      error_at (DECL_SOURCE_LOCATION (d), "the result of a decorator of a "
+		"member template may declare only member functions and "
+		"static data members");
+
+  TYPE_BEING_DEFINED (cls) = saved_def;
+  pop_nested_class ();
+  p->num_classes_being_defined = 0;
+  cp_parser_late_parse_class_members (p);
+  pop_unparsed_function_queues (p);
+  cp_lexer_forget_injection (lexer);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+  poplevel (0, 0, 0);
+  pop_nested_namespace (ns);
+  pop_from_top_level ();
+  --function_depth;
+  input_location = saved_loc;
+}
+
+/* The members of CLS named RESERVED: an overload set of member functions,
+   or a static data member; null if none.  */
+
+static tree
+cp_decorated_class_entity (tree cls, tree reserved)
+{
+  tree fns = NULL_TREE;
+  for (tree d = TYPE_FIELDS (cls); d; d = DECL_CHAIN (d))
+    if (DECL_NAME (d) == reserved)
+      {
+	if (VAR_P (d))
+	  return d;
+	if (TREE_CODE (d) == FUNCTION_DECL || DECL_FUNCTION_TEMPLATE_P (d))
+	  fns = ovl_make (d, fns);
+      }
+  if (!fns)
+    if (tree b = lookup_fnfields (cls, reserved, 0, tf_none))
+      if (BASELINK_P (b))
+	fns = BASELINK_FUNCTIONS (b);
+  return fns;
+}
+
 /* The transformed entity of the specialization SPEC of a decorated
    function or variable template: the decorators run on SPEC (the
    instantiated prototype) with the template parameters bound to its
@@ -38342,7 +38452,8 @@ cp_decorated_transform (tree spec)
   tree name = DECL_NAME (spec);
   cp_metaclass_note_decl (spec, TREE_VEC_ELT (info, 1));
   vec<cp_token, va_gc> *prefix
-    = cp_decorated_bindings (DECL_TEMPLATE_PARMS (tmpl), args, loc);
+    = (CLASS_TYPE_P (ns) ? NULL
+       : cp_decorated_bindings (DECL_TEMPLATE_PARMS (tmpl), args, loc));
 
   tree result = error_mark_node;
   tree proto = spec;
@@ -38368,9 +38479,30 @@ cp_decorated_transform (tree spec)
 	if (!seq)
 	  break;
 	int errs = errorcount;
-	tree scope = cp_decorated_parse_ns (ns, prefix, seq, loc);
-	tree e = lookup_qualified_name (scope, name, LOOK_want::NORMAL,
-					/*complain=*/false);
+	tree e;
+	if (CLASS_TYPE_P (ns))
+	  {
+	    /* A member template: the members are added to the class of
+	       the specialization under a name made from its mangled name,
+	       the same in every translation unit.  */
+	    tree cls = DECL_CONTEXT (spec);
+	    char suffix[24];
+	    sprintf (suffix, "_%d", i);
+	    char *r = concat ("__decorated_",
+			      IDENTIFIER_POINTER (DECL_ASSEMBLER_NAME (spec)),
+			      i ? suffix : "", NULL);
+	    tree reserved = get_identifier (r);
+	    free (r);
+	    cp_decorated_parse_class (cls, DECL_TEMPLATE_PARMS (tmpl), args,
+				      seq, name, reserved, loc);
+	    e = cp_decorated_class_entity (cls, reserved);
+	  }
+	else
+	  {
+	    tree scope = cp_decorated_parse_ns (ns, prefix, seq, loc);
+	    e = lookup_qualified_name (scope, name, LOOK_want::NORMAL,
+				       /*complain=*/false);
+	  }
 	if (errorcount != errs || !e || e == error_mark_node)
 	  {
 	    if (errorcount == errs)
@@ -38431,7 +38563,8 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
   vec_safe_push (decorator_roots, exprs);
   unsigned roots = decorator_roots->length () - 1;
 
-  if (cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE)
+  if ((where == 2
+       && cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE))
       || processing_template_decl
       || (where == 2 && !cp_parser_next_is_class_key (parser)
 	  && cp_lexer_next_token_is_keyword (parser->lexer, RID_USING)))

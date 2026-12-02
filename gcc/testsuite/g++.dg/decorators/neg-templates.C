@@ -45,13 +45,14 @@ template <class T>
 @other_name T named(T x) { return x; }          // { dg-error "does not declare 'named'" }
 int c = named(1);                               // { dg-error "discarded" }
 
-// Decorators before the template-head would transform the template.
-@by_ref template <class T> T whole(T x) { return x; }   // { dg-error "decorators that transform a template are not implemented yet" }
+// A decorator before the template-head gets the template itself: by_ref
+// asks for its return type, which a template does not have.
+@by_ref template <class T> T whole(T x) { return x; }   // { dg-error "uncaught exception" }
 
-// Member templates.
+// Member templates are supported (round 3, exit-member-template.C).
 struct S {
   template <class T>
-  @by_ref T member(T x) { return x; }           // { dg-error "decorators on this kind of template are not implemented yet" }
+  @by_ref T member(T x) { return x; }
 };
 
 // A void decorator that throws: reported at the decorator.

@@ -34,12 +34,12 @@ static_assert(std::is_union_v<Un>);
 
 // Position of @ around a template-head (user decision 2026-12-02):
 // after it, each instantiation is transformed (template.C); before it, the
-// template itself would be transformed: reserved.
+// template itself is transformed once (round 3, exit-template-whole.C).
 template <class T>
 @one_int struct Tmpl { T w; };
 static_assert(sizeof(Tmpl<char>) == sizeof(int));
-@one_int template <class T> struct Whole { };   // { dg-error "decorators that transform a template are not implemented yet" }
-Whole<int> whole;                               // the template is declared as written
+@one_int template <class T> struct Whole { };   // one_int returns a class that is not a template
+Whole<int> whole;                               // { dg-error "is not a template" }
 
 // Explicit and partial specializations are not supported.
 template <class T> struct Primary { };
@@ -59,7 +59,7 @@ template <class T>
 @same void fn_template(T);
 template <class T>
 @same constexpr T var_template = T();
-@same template <class T> concept C = true;      // { dg-error "decorators that transform a template" }
+@same template <class T> concept C = true;      // the whole template, re-emitted
 @same static_assert(true);                      // { dg-error "must be followed by a declaration" }
 
 // Templated entities: a member of a class template, a local class of a

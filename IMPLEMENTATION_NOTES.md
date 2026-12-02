@@ -3882,3 +3882,66 @@ No code conflicts. Checked by `decorators/integration-round-d.C`:
   re-emits the declaration as written, and the re-parse gives the same
   types as the prototype (declared type without parentheses, a reference
   with them).
+
+## X2 round 3: member templates; decorators before the template-head
+
+Branch `decorators-3` on `e1f442bb75c`, user decisions of 2026-12-02.
+Tests: `decorators/exit-member-template.C`, `exit-template-whole.C`;
+`neg-forms.C` and `neg-templates.C` updated (the cases that are now
+supported).
+
+### 1. Member function templates and static data member templates
+
+`struct C { template <class T> @m T f(T) const; template <class T> @m
+static constexpr T v = ...; };` (also in class templates): each
+specialization is transformed, with the semantics of round 2 (overload
+resolution and deduction with the template as written, discard and
+re-resolve, caching, address-of, explicit instantiation, void decorators).
+
+- **Registration**: `cp_decorated_register` accepts member templates of
+  classes (not of local classes; not constructors, destructors or
+  conversion functions).
+- **Where the transformed members live**: they must be members of the
+  class of the specialization (they use `this` and private members), and
+  that class is complete. `cp_decorated_parse_class` reopens it, like
+  GCC's lazily declared special member functions: `push_to_top_level`,
+  the namespace, a block scope with the template parameter names bound
+  (`cp_bind_template_parms`, M6), `push_nested_class`, `TYPE_BEING_DEFINED`
+  set for the time of the parse, a parser of its own over the result as a
+  member-specification, then the late passes (bodies, default arguments).
+  `add_method` inserts into the sorted member vector of a complete class
+  (`find_member_slot`); a static data member is entered there by hand.
+- **Not in overload resolution**: every identifier equal to the template's
+  name in the result is replaced by `__decorated_<mangled name of the
+  specialization>` (plus `_<stage>` for intermediate stages) before the
+  parse, so a later call `obj.f(x)` still sees only the template as
+  written. The name is the same in every translation unit (the inline
+  member functions are COMDAT). The transformed entity is found by that
+  name (`cp_decorated_class_entity`).
+- **Member calls** (`build_new_method_call`, `call.cc`): after `tourney`,
+  a selected specialization of a decorated member function template is
+  tried in its transformed form (the original object and arguments, the
+  functions of the original baselink replaced); not accepted: discarded,
+  `tourney` again; diagnostic as in round 2.
+- Static data member templates: `finish_template_variable` already
+  returns the transformed variable.
+
+### 2. Decorators before the template-head (minimal)
+
+`@m template <class T> struct Box { ... };`, also function, variable and
+alias templates (and concepts), at namespace and class scope.
+
+- The decorator runs once, at the definition. The prototype is the
+  template itself, parsed in place in the reserved scope (as every other
+  prototype); the decorator gets a reflection of that template
+  (`is_template`, `identifier_of`); `declaration_tokens_of` returns the
+  whole declaration as written, template-head included. The result
+  replaces the declaration (it may declare a template, several things, or
+  anything). `cp_metaclass_find_prototype` / `cp_decorated_new_entity`
+  prefer a `TEMPLATE_DECL`.
+- A void decorator before the template-head runs once after the
+  definition, on the real template.
+- Nothing more: no queries about template parameters, no per-
+  specialization behaviour (that is the decorator after the template-head).
+
+KNOWN_ISSUES 221-222.

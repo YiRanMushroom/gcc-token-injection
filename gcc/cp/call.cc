@@ -12414,7 +12414,58 @@ build_new_method_call (tree instance, tree fns, vec<tree, va_gc> **args,
   else
     {
       cand = tourney (candidates, complain);
-      if (cand == 0 || (selecting && cand->viable != 1))
+      /* X2: the selected specialization of a decorated member function
+	 template is used in its transformed form, or discarded (as in
+	 build_new_function_call).  */
+      auto_vec<tree> decorated_discarded;
+      while (cand && flag_metaclass && !selecting
+	     && cp_decorated_spec_p (cand->fn))
+	{
+	  tree t = cp_decorated_transform (cand->fn);
+	  if (!t || t == cand->fn)
+	    break;
+	  if (t != error_mark_node && OVL_P (t) && BASELINK_P (orig_fns))
+	    {
+	      tree bl = copy_node (orig_fns);
+	      BASELINK_FUNCTIONS (bl) = t;
+	      releasing_vec trial (make_tree_vector_copy (orig_args
+							   ? orig_args
+							   : *args));
+	      if (build_new_method_call (orig_instance, bl, &trial,
+					 conversion_path, flags, NULL,
+					 tf_none) != error_mark_node)
+		{
+		  releasing_vec real (make_tree_vector_copy (orig_args
+							      ? orig_args
+							      : *args));
+		  return build_new_method_call (orig_instance, bl, &real,
+						conversion_path, flags, fn_p,
+						complain);
+		}
+	    }
+	  decorated_discarded.safe_push (cand->fn);
+	  cand->viable = 0;
+	  candidates = splice_viable (candidates, false, &any_viable_p);
+	  cand = any_viable_p ? tourney (candidates, complain) : NULL;
+	}
+      if (!cand && !decorated_discarded.is_empty ())
+	{
+	  if (complain & tf_error)
+	    {
+	      auto_diagnostic_group d;
+	      error ("no matching function for call to %qD: the remaining "
+		     "candidates were discarded after their decorators "
+		     "transformed them", decorated_discarded[0]);
+	      for (tree dc : decorated_discarded)
+		inform (DECL_SOURCE_LOCATION (dc), "candidate %qD discarded: "
+			"its transformed form does not accept the arguments",
+			dc);
+	    }
+	  call = error_mark_node;
+	  if (fn_p)
+	    *fn_p = error_mark_node;
+	}
+      else if (cand == 0 || (selecting && cand->viable != 1))
 	{
 	  char *pretty_name;
 	  bool free_p;
