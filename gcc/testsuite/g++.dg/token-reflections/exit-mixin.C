@@ -31,5 +31,5 @@ static_assert(combine("Combined", ^^Counter, ^^Named)
 		       const char* who() const { return name; }
 		     }; });
 
-consteval { std::constexpr_print_str(stringize(combine("Combined", ^^Counter, ^^Named))); }
+consteval { std::constexpr_print_str(display_string_of(combine("Combined", ^^Counter, ^^Named))); }
 // { dg-message "constexpr message: struct Combined . int count = 0; void bump.. . ..count; . const char ?\\* ?name = \"none\"; const char ?\\* ?who.. const . return name; . .;" "" { target *-*-* } .-1 }

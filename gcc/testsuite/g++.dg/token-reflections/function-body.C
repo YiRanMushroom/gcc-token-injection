@@ -58,7 +58,7 @@ static_assert(body(^^trailing) == ^^{ { return x; } });
 static_assert(body(^^declared_first) == ^^{ { return y; } });
 static_assert(body(^^rewritten)
 	      == ^^{ { std::vector<int> v; decltype(z) w = std::vector<int>::size_type(); return w + v.size(); } });
-static_assert(std::string_view(stringize(body(^^add_one))) == "{ return x + 1; }");
+static_assert(std::string_view(display_string_of(body(^^add_one))) == "{ return x + 1; }");
 
 struct S {
   int v;

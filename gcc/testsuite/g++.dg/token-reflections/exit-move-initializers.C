@@ -40,5 +40,5 @@ consteval std::meta::token_sequence clone(std::meta::info cls, std::string_view 
   return ^^{ struct \(std::meta::id(name)) { \(body) }; };
 }
 
-consteval { std::constexpr_print_str(stringize(clone(^^Src, "Dst"))); }
+consteval { std::constexpr_print_str(display_string_of(clone(^^Src, "Dst"))); }
 // { dg-message "constexpr message: struct Dst . ..int a = 1 . 2 ?; ..double b.\[0-9.e-\]*. ?; ..int c ?; Dst.int x. : a .x. , c .x . 2. . c .= a; . .;" "" { target *-*-* } .-1 }

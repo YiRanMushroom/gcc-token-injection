@@ -39,7 +39,7 @@ static_assert(symbol_of(punctuator::left_brace) == "{");
 static_assert(symbol_of(punctuator::right_brace) == "}");
 static_assert(symbol_of(punctuator::comma) == ",");
 static_assert(symbol_of(punctuator::colon_colon) == "::");
-static_assert(symbol_of(punct(^^{ :: })) == stringize((^^{ :: })[0]));
+static_assert(symbol_of(punct(^^{ :: })) == display_string_of((^^{ :: })[0]));
 
 // The `is` helper of §3.12, verbatim.
 consteval auto is(token t, punctuator p) -> bool {

@@ -46,7 +46,7 @@ consteval seq is_ref(seq receiver, seq) { return ^^{ __is_reference(decltype(\(r
 consteval seq size_of(seq receiver, seq) { return ^^{ sizeof(\(receiver)) }; }
 // The receiver is still a token sequence.
 consteval seq text(seq receiver, seq) {
-  return ^^{ \(std::meta::str_lit(std::meta::stringize(receiver))) };
+  return ^^{ \(std::meta::str_lit(std::meta::display_string_of(receiver))) };
 }
 consteval seq count(seq receiver, seq) { return ^^{ \(receiver.size()) }; }
 

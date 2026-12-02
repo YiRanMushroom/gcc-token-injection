@@ -41,11 +41,11 @@ struct B {
 };
 
 // The same sequence printed first, as §2.11 does to find the cause.
-// TODO(api): std::constexpr_print_str is P2758; stringize spacing is by
+// TODO(api): std::constexpr_print_str is P2758; display_string_of spacing is by
 // example only.
 consteval auto inject_printed() -> void {
   auto bad = ^^{ int twice(int p0) { return q0 + q0; } };   // { dg-error "" }
-  std::constexpr_print_str(stringize(bad));                 // { dg-message "q0" }
+  std::constexpr_print_str(display_string_of(bad));                 // { dg-message "q0" }
   queue_injection(bad);                                     // { dg-message "injected here" }
 }
 

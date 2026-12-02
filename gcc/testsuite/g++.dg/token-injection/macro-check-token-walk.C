@@ -110,7 +110,7 @@ consteval auto check(token_sequence, token_sequence cond) -> token_sequence {
     // argument is unlikely to mention.  See raw-args-pitfalls.C.
     if (std::size_t at = comparison_at(cond); at != token_sequence::npos) {
         token op = cond[at];
-        char const* op_text = stringize(op);
+        char const* op_text = display_string_of(op).data();
         return ^^{
             do {
                 auto&& check_lhs_ = (\(cond.subseq(0, at)));

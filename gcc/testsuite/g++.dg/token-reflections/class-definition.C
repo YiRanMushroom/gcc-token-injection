@@ -85,7 +85,7 @@ static_assert(spec(^^Outer::Inner) == ^^{ int w{4}; Inner() : w(5) { ++w; } });
 static_assert(spec(^^Outer::Later) == ^^{ char c; });
 static_assert(spec(^^Derived) == ^^{ int d; });     // no class-head, no base-clause
 static_assert(spec(^^U) == ^^{ int i; float f; });  // DECIDED: unions too
-static_assert(std::string_view(stringize(spec(^^Outer::Inner))) == "int w{4}; Inner() : w(5) { ++w; }");
+static_assert(std::string_view(display_string_of(spec(^^Outer::Inner))) == "int w{4}; Inner() : w(5) { ++w; }");
 
 // A local class.
 consteval bool local() {

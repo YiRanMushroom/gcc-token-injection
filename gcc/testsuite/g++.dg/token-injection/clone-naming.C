@@ -61,7 +61,7 @@ struct NoSourceNames {
 consteval bool fragments_follow_prefix() {
   auto d = std::meta::declaration_of(^^S::mix, {.template_parameter_prefix = "X",
                                                 .parameter_prefix = "q"});
-  // TODO(api): exact spacing of stringize is unspecified; compare as tokens.
+  // TODO(api): exact spacing of display_string_of is unspecified; compare as tokens.
   return std::meta::template_argument_list_for(d) == ^^{ X0, X1 }
       && std::meta::argument_list_for(d, {.forward = false}) == ^^{ q0, q1 };
 }

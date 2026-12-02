@@ -89,5 +89,5 @@ static_assert(rebuild("P2", ^^Priv)
 static_assert(rebuild("Q2", ^^Pub) == ^^{ struct Q2 : Base { int shown = 2; }; });
 static_assert(rebuild("U2", ^^U) == ^^{ union U2 { int i; float f; }; });
 
-consteval { std::constexpr_print_str(stringize(rebuild("P2", ^^Priv))); }
+consteval { std::constexpr_print_str(display_string_of(rebuild("P2", ^^Priv))); }
 // { dg-message "constexpr message: class P2 : Base . int secret = 1; int peek.. const . return secret; . .;" "" { target *-*-* } .-1 }

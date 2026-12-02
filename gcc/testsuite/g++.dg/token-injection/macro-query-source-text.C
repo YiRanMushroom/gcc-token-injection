@@ -66,8 +66,9 @@ static_assert(named!(1 + 2).second == 3);
 // DECIDED (M5): the text exactly as written, from the first character of
 // the first token to the last character of the last one: whitespace,
 // newlines and comments in between included.  If a token comes from a
-// preprocessor macro, or the tokens are not one piece of source text, the
-// result is stringize(ts).
+// preprocessor macro, the text is that of the tokens after preprocessing
+// (spaced as display_string_of does).  If the tokens are not one piece of
+// source text, std::meta::exception is thrown (user, 2026-12-02).
 #define TWO 2
 static_assert(text!(f()   ==   g()) == "f()   ==   g()"sv);
 static_assert(text!(  f() /* c */ == g()  /* d */ ) == "f() /* c */ == g()"sv);
@@ -76,14 +77,14 @@ static_assert(text!(f() ==
 static_assert(text!(1 /* one */ + TWO) == "1 + 2"sv);
 static_assert(text!(1+2) == "1+2"sv);
 
-// DECISION NEEDED: source_text_of versus stringize — are they the same for a macro argument?
-// stringize(ts) (§2.3) rebuilds text from tokens and its spacing is shown
+// DECISION NEEDED: source_text_of versus display_string_of — are they the same for a macro argument?
+// display_string_of(ts) (§2.3) rebuilds text from tokens and its spacing is shown
 // only by example; source_text_of is "the argument's spelling".  Assumed:
 // they may differ in whitespace only, so nothing is asserted beyond that
 // both exist.
 consteval auto both(seq, seq e) -> seq {
     std::string_view a = source_text_of(e);
-    std::string_view b = stringize(e);
+    std::string_view b = display_string_of(e);
     return a.empty() == b.empty() ? ^^{ true } : ^^{ false };
 }
 static_assert(both!(f() == g()));
@@ -100,11 +101,14 @@ consteval auto lhs_text(seq, seq e) -> seq {            // text of the first tok
 static_assert(lhs_text!(alpha + beta) == "alpha"sv);
 constexpr std::string_view lit_text = source_text_of(^^{ a  +  b });
 static_assert(lit_text == "a  +  b"sv);
-// DECIDED (M5): not one piece of source text: the same as stringize.
-constexpr std::string_view cat_text = source_text_of(^^{ a } + ^^{ b });
-static_assert(cat_text == "a b"sv);
-constexpr std::string_view gap_text = source_text_of(^^{ a + b }.subseq(0, 1) + ^^{ a + b }.subseq(2, 1));
-static_assert(gap_text == "a b"sv);
+// DECIDED (user, 2026-12-02): not one piece of source text: an exception.
+consteval bool no_text(seq s) {
+    try { (void) source_text_of(s); } catch (std::meta::exception&) { return true; }
+    return false;
+}
+static_assert(no_text(^^{ a } + ^^{ b }));
+static_assert(no_text(^^{ a + b }.subseq(0, 1) + ^^{ a + b }.subseq(2, 1)));
+static_assert(!no_text(^^{ a + b }.subseq(0, 2)));
 
 // DECISION NEEDED: source_text_of an argument that contains a macro invocation
 // Assumed: the text as written at the call site, not the expansion.

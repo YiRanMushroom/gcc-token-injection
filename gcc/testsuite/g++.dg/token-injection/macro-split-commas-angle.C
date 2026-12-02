@@ -9,21 +9,21 @@
 #include <string_view>
 using namespace std::literals;
 using std::meta::split_commas;
-using std::meta::stringize;
+using std::meta::display_string_of;
 
 constexpr std::meta::split_options angle { .angle_brackets = true };
 
 // std::map<int, T>, x
 static_assert(split_commas(^^{ std::map<int, T>, x }).size() == 3);
 static_assert(split_commas(^^{ std::map<int, T>, x }, angle).size() == 2);
-static_assert(stringize(split_commas(^^{ std::map<int, T>, x }, angle)[0])
-	      == stringize(^^{ std::map<int, T> }));
-static_assert(stringize(split_commas(^^{ std::map<int, T>, x }, angle)[1]) == "x"sv);
+static_assert(display_string_of(split_commas(^^{ std::map<int, T>, x }, angle)[0])
+	      == display_string_of(^^{ std::map<int, T> }));
+static_assert(display_string_of(split_commas(^^{ std::map<int, T>, x }, angle)[1]) == "x"sv);
 static_assert(split_commas(^^{ std::map<int, T>, x }, { .angle_brackets = true }).size() == 2);
 
 // vector<vector<int>>, y : `>>` closes two
 static_assert(split_commas(^^{ vector<vector<int>>, y }, angle).size() == 2);
-static_assert(stringize(split_commas(^^{ vector<vector<int>>, y }, angle)[1]) == "y"sv);
+static_assert(display_string_of(split_commas(^^{ vector<vector<int>>, y }, angle)[1]) == "y"sv);
 static_assert(split_commas(^^{ a<b<c, d>>, e, f<g, h> }, angle).size() == 3);
 static_assert(split_commas(^^{ a<b<c, d>>, e, f<g, h> }).size() == 5);
 

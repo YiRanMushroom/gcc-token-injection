@@ -44,7 +44,7 @@ static_assert(default_argument_of(parm(^^f, 1)).size() == 3);
 static_assert(default_argument_of(parm(^^f, 1))[1] == ^^{ + });
 static_assert(^^{ x = \(default_argument_of(parm(^^f, 1))); } == ^^{ x = 1 + two; });
 static_assert(^^{ x = } + default_argument_of(parm(^^f, 1)) + ^^{ ; } == ^^{ x = 1 + two; });
-static_assert(std::string_view(stringize(default_argument_of(parm(^^f, 6)))) == "std::pair<int, int>(1, 2)");
+static_assert(std::string_view(display_string_of(default_argument_of(parm(^^f, 6)))) == "std::pair<int, int>(1, 2)");
 
 // Member functions: default arguments are parsed late (complete-class context),
 // their tokens are still recorded.

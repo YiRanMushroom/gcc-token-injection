@@ -63,7 +63,7 @@ static_assert(binary(std::meta::operators::op_pipe, std::meta::operators::op_pip
 // The §3.2 shape: the operator of a comparison, as a token and as text.
 consteval bool operator_text() {
   auto op = std::meta::operators::op_less_equals;
-  return std::string_view(stringize(^^{ \(op) })) == "<=";
+  return std::string_view(display_string_of(^^{ \(op) })) == "<=";
 }
 static_assert(operator_text());
 

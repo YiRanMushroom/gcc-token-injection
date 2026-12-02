@@ -31,7 +31,7 @@ static_assert(diff == 13);
 // Strings.
 // DECISION NEEDED: what an interpolated string value is after injection
 // The paper interpolates a std::string_view (§2.2, display_string_of) and a
-// char const* (§2.3, stringize) as values and passes them to functions; it
+// char const* (§2.3, display_string_of) as values and passes them to functions; it
 // does not say whether the token behaves as a string literal (const char[N])
 // or as an object of the interpolated type.  Only properties common to both
 // are checked.

@@ -37,7 +37,7 @@ static_assert(bases(^^Many)
 static_assert(bases(^^Final) == ^^{ Base, public ::Other });   // `final' is not part of it
 static_assert(bases(^^Attr) == ^^{ [[]] Base });
 static_assert(bases(^^Outer::In) == ^^{ Base, Other });
-static_assert(std::string_view(stringize(bases(^^Many)))
+static_assert(std::string_view(display_string_of(bases(^^Many)))
 	      == "public Base, private Mixin<int>, protected virtual Other, virtual public N::Deep");
 
 // A local class and a union.
@@ -101,5 +101,5 @@ static_assert(rebuild("New", ^^Src)
 	      == ^^{ struct New : public Base, private Mixin<long> { int s = 2; int sum() const { return s + b; } }; });
 static_assert(rebuild("New2", ^^NoBases) == ^^{ struct New2 { int v; }; });
 
-consteval { std::constexpr_print_str(stringize(rebuild("New", ^^Src))); }
+consteval { std::constexpr_print_str(display_string_of(rebuild("New", ^^Src))); }
 // { dg-message "constexpr message: struct New : public Base, private Mixin<long> . int s = 2; int sum.. const . return s . b; . .;" "" { target *-*-* } .-1 }

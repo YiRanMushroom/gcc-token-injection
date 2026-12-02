@@ -7,7 +7,7 @@
 
 using seq = std::meta::token_sequence;
 
-consteval std::string_view str(seq s) { return stringize(s); }
+consteval std::string_view str(seq s) { return display_string_of(s); }
 
 consteval seq params()
 {

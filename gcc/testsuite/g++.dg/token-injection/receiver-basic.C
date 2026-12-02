@@ -14,7 +14,7 @@ using namespace std::literals;
 
 // What the macro received, as text.
 consteval auto recv(seq receiver, seq) -> seq {
-  return ^^{ \(std::meta::str_lit(stringize(receiver))) };
+  return ^^{ \(std::meta::str_lit(display_string_of(receiver))) };
 }
 consteval auto recv_is(seq receiver, seq args) -> seq {
   return receiver == args ? ^^{ true } : ^^{ false };
@@ -57,7 +57,7 @@ static_assert((&a)->recv_is!((&a)));
 // Tokens as written: nothing is normalised, evaluated or resolved.
 #define OBJ a
 static_assert(OBJ.recv_is!(a));                         // after preprocessing, as everywhere
-static_assert(std::string_view(a.b.recv!()) == stringize(^^{ a.b }));
+static_assert(std::string_view(a.b.recv!()) == display_string_of(^^{ a.b }));
 static_assert(a.b.nrecv!() == 3);
 
 // The result of one invocation can be the receiver of the next.  Since

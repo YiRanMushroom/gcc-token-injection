@@ -1,4 +1,4 @@
-// P4380R1 §2.3 — M3 exit: literal testing — tokenize suffixed literals, stringize the calls, queue test statements into main
+// P4380R1 §2.3 — M3 exit: literal testing — tokenize suffixed literals, display_string_of the calls, queue test statements into main
 // Adapted from the paper (example by Peter Dimov):
 //  - the paper compares `v __uwb` (unsigned _BitInt) against `v ull`.  GCC's
 //    C++ front end has no _BitInt, so the two suffixes here are `ul` and
@@ -8,7 +8,7 @@
 //  - std::print to stderr is replaced by counters.
 // As in the paper, the generated tests are expected to FAIL (s_errors != 0):
 // that is what shows they were generated and run.
-// Needs tokenize / stringize from M2.
+// Needs tokenize / display_string_of from M2.
 // { dg-do run { target { c++26 && lp64 } } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
@@ -35,7 +35,7 @@ template<class T1, class T2>
 void test( char const* q1, char const* q2, T1 const& t1, T2 const& t2 )
 {
     ++s_tests;
-    // TODO(api): stringize's exact spacing is shown only by example
+    // TODO(api): display_string_of's exact spacing is shown only by example
     // ("popcount(6238072747940578789__uwb)"); only prefix and suffix are checked.
     std::string_view s1 = q1, s2 = q2;
     if( !s1.starts_with( "popcount" ) || !s1.ends_with( ")" ) ) s_text_ok = false;
@@ -71,7 +71,7 @@ int main()
             auto t2 = std::meta::tokenize( v, "ull" );
             auto q2 = ^^{ \(fn)(\(t2)) };
 
-            queue_injection( ^^{ test( \(stringize(q1)), \(stringize(q2)), \(q1), \(q2) ); } );
+            queue_injection( ^^{ test( \(display_string_of(q1)), \(display_string_of(q2)), \(q1), \(q2) ); } );
         }
     }
 
