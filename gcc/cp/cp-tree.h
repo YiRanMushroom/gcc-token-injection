@@ -464,6 +464,7 @@ extern GTY(()) tree cp_global_trees[CPTI_MAX];
       TI_PENDING_TEMPLATE_FLAG.
       TEMPLATE_PARMS_FOR_INLINE.
       DELETE_EXPR_USE_VEC (in DELETE_EXPR).
+      NEW_EXPR_SPLICED_CTOR_P (in NEW_EXPR).
       ICS_ELLIPSIS_FLAG (in _CONV)
       DECL_INITIALIZED_P (in VAR_DECL)
       TYPENAME_TYPE_TAG_BIT_1 (in TYPENAME_TYPE)
@@ -4599,6 +4600,10 @@ struct GTY(()) lang_decl {
 
 #define NEW_EXPR_USE_GLOBAL(NODE) \
   TREE_LANG_FLAG_0 (NEW_EXPR_CHECK (NODE))
+/* X5: new [:ctor:][n] in a template; the initializer operand holds the
+   spliced constructor instead of an initializer.  */
+#define NEW_EXPR_SPLICED_CTOR_P(NODE) \
+  TREE_LANG_FLAG_1 (NEW_EXPR_CHECK (NODE))
 #define DELETE_EXPR_USE_GLOBAL(NODE) \
   TREE_LANG_FLAG_0 (DELETE_EXPR_CHECK (NODE))
 #define DELETE_EXPR_USE_VEC(NODE) \

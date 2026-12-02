@@ -22686,15 +22686,38 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	   to be a constructor.  */
 	tree ctor = NULL_TREE;
 	tree type = TREE_OPERAND (t, 1);
-	if (flag_splice_ctor_dtor
-	    && TREE_CODE (type) == SPLICE_SCOPE
+	if (NEW_EXPR_SPLICED_CTOR_P (t))
+	  {
+	    /* new [:ctor:][n]: the initializer operand is the constructor.  */
+	    ctor = (*init_vec)[0];
+	    init_vec->truncate (0);
+	    release_tree_vector (init_vec);
+	    init_vec = NULL;
+	  }
+	else if (flag_splice_ctor_dtor
+		 && TREE_CODE (type) == SPLICE_SCOPE
 	    && SPLICE_SCOPE_TYPE_P (type))
 	  {
-	    ctor = tsubst (SPLICE_SCOPE_EXPR (type), args, complain, in_decl);
+	    /* new [:R:]<targs>(args): look at the splice alone first; the
+	       template-id is substituted only for a constructor template.  */
+	    tree e = SPLICE_SCOPE_EXPR (type);
+	    tree tid = NULL_TREE;
+	    if (TREE_CODE (e) == TEMPLATE_ID_EXPR)
+	      {
+		tid = e;
+		e = TREE_OPERAND (e, 0);
+	      }
+	    ctor = tsubst (e, args, complain, in_decl);
 	    if (ctor == error_mark_node)
 	      RETURN (error_mark_node);
 	    if (!spliced_ctor_p (ctor))
 	      ctor = NULL_TREE;
+	    else if (tid)
+	      {
+		ctor = tsubst_splice_expr (tid, args, complain, in_decl);
+		if (ctor == error_mark_node)
+		  RETURN (error_mark_node);
+	      }
 	  }
 	tree op1 = (ctor ? NULL_TREE
 		    : tsubst (TREE_OPERAND (t, 1), args, complain, in_decl));
