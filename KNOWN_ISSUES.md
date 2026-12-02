@@ -2221,7 +2221,9 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      into the header when the instantiation context has no point outside
      system headers (`std::is_trivially_copyable_v<C>`).
 360. **Classes from system headers never defer**; local classes, decorated
-     classes and classes an `on_definition` waits for complete at `}`.
+     classes and classes an `on_definition` waits for complete at `}`; with
+     `-fmodules` only classes in the purview of a named module defer (not
+     in importers, header units or the global module fragment).
 361. **Completion inside an unevaluated or SFINAE context** completes the
      class for good (like the implicit instantiation of a class template):
      errors in its member function bodies are hard errors there.

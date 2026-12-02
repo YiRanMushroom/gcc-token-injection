@@ -43654,7 +43654,13 @@ cp_class_may_defer_p (tree type, decorator_pending *decorators)
       /* on_definition metafunctions wait for it (a decorated declaration
 	 of the class): they run at the closing brace, as before.  */
       || (decorated_on_definition
-	  && decorated_on_definition->get (TYPE_MAIN_VARIANT (type))))
+	  && decorated_on_definition->get (TYPE_MAIN_VARIANT (type)))
+      /* With modules only in the purview of a named module: a class of
+	 the global module may also be defined by an import (its
+	 definition is read while the class is pending), and completing a
+	 class of the global module fragment at the end of the purview
+	 would attach what completion declares to the module.  */
+      || (modules_p () && !(named_module_p () && module_purview_p ())))
     return false;
   tree ctx = CP_DECL_CONTEXT (TYPE_MAIN_DECL (type));
   if (TYPE_P (ctx))

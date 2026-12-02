@@ -7317,7 +7317,7 @@ Branch `lazy-complete` on `64d610990d8`, then merged with mainline
 can be added to a completed class"). Tests:
 `token-injection/lazy-complete-*.C` (outside, triggers, eof, after, neg,
 nested, friends, lookup, noflag, template, decorators, base, base-neg,
-finalize, scope).
+finalize, scope) and `modules/lazy-complete-1_a.C` / `_b.C`.
 
 ### The rule
 
@@ -7341,6 +7341,13 @@ at its closing brace when all of these hold (`cp_class_may_defer_p`,
   waits for it (those keep running at `}`);
 - it is at namespace scope, or nested in a class that defers too
   (`CLASSTYPE_DEFER_COMPLETION`) and is still open (not complete);
+- with `-fmodules`, only in the purview of a named module: a class of the
+  global module may also be defined by an import (`read_class_def` then
+  finds a pending class with members, which asserted in
+  `modules/tokseq-1_b.C`, where the importer includes `<meta>` itself),
+  and a class of the global module fragment completed at the end of the
+  purview would attach what completion declares to the module
+  (`modules/lazy-complete-1_a.C` / `_b.C` check the purview case);
 - the token after `}` is `;` (a declarator after `}` needs the class at
   once: the optimization of the brief).
 
