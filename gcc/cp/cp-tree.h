@@ -464,6 +464,7 @@ extern GTY(()) tree cp_global_trees[CPTI_MAX];
       TI_PENDING_TEMPLATE_FLAG.
       TEMPLATE_PARMS_FOR_INLINE.
       DELETE_EXPR_USE_VEC (in DELETE_EXPR).
+      NEW_EXPR_SPLICED_CTOR_P (in NEW_EXPR).
       ICS_ELLIPSIS_FLAG (in _CONV)
       DECL_INITIALIZED_P (in VAR_DECL)
       TYPENAME_TYPE_TAG_BIT_1 (in TYPENAME_TYPE)
@@ -4599,6 +4600,10 @@ struct GTY(()) lang_decl {
 
 #define NEW_EXPR_USE_GLOBAL(NODE) \
   TREE_LANG_FLAG_0 (NEW_EXPR_CHECK (NODE))
+/* X5: new [:ctor:][n] in a template; the initializer operand holds the
+   spliced constructor instead of an initializer.  */
+#define NEW_EXPR_SPLICED_CTOR_P(NODE) \
+  TREE_LANG_FLAG_1 (NEW_EXPR_CHECK (NODE))
 #define DELETE_EXPR_USE_GLOBAL(NODE) \
   TREE_LANG_FLAG_0 (DELETE_EXPR_CHECK (NODE))
 #define DELETE_EXPR_USE_VEC(NODE) \
@@ -8053,6 +8058,10 @@ extern unsigned malloc_alignment		(void);
 extern bool std_placement_new_fn_p		(tree);
 extern tree build_new_constexpr_heap_type	(tree, tree, tree);
 extern tree build_new				(location_t,
+						 vec<tree, va_gc> **, tree,
+						 tree, vec<tree, va_gc> **,
+						 int, tsubst_flags_t);
+extern tree build_new_spliced_ctor		(location_t,
 						 vec<tree, va_gc> **, tree,
 						 tree, vec<tree, va_gc> **,
 						 int, tsubst_flags_t);

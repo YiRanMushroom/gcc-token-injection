@@ -18330,9 +18330,58 @@ cp_parser_new_expression (cp_parser* parser)
       placement = NULL;
     }
 
+  /* X5: new [:ctor:](args), new [:ctor:]{args}.  Parse the splice
+     tentatively and keep it only if it designates a constructor; anything
+     else (a type, a dependent splice) is reparsed as a new-type-id.  The
+     splice-specifier is parsed here and not by cp_parser_splice_specifier,
+     whose template argument list would replace tokens that the reparse
+     needs.  */
+  tree ctor = NULL_TREE;
+  if (flag_splice_ctor_dtor
+      && cp_lexer_next_token_is (parser->lexer, CPP_OPEN_SPLICE))
+    {
+      cp_parser_parse_tentatively (parser);
+      cp_lexer_consume_token (parser->lexer);
+      tree object_type = parser->context->object_type;
+      parser->context->object_type = NULL_TREE;
+      tree expr = cp_parser_constant_expression (parser,
+						 /*allow_non_constant_p=*/false,
+						 /*non_constant_p=*/nullptr,
+						 /*strict_p=*/true);
+      parser->context->object_type = object_type;
+      if (cp_parser_require (parser, CPP_CLOSE_SPLICE, RT_CLOSE_SPLICE))
+	{
+	  expr = splice (expr);
+	  STRIP_ANY_LOCATION_WRAPPER (expr);
+	  if (spliced_ctor_p (expr))
+	    ctor = expr;
+	}
+      if (!ctor)
+	cp_parser_simulate_error (parser);
+      if (!cp_parser_parse_definitely (parser))
+	ctor = NULL_TREE;
+      else if (cp_parser_nth_token_starts_template_argument_list_p (parser, 1))
+	/* new [:ctor_tmpl:]<targs>(args).  */
+	ctor = cp_parser_template_id (parser, /*template_keyword_p=*/false,
+				      /*check_dependency_p=*/true, none_type,
+				      /*is_declaration=*/false, ctor);
+    }
+
+  if (ctor)
+    {
+      /* An array bound is parsed for the error in build_new_spliced_ctor.  */
+      if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_SQUARE))
+	{
+	  cp_declarator *d = cp_parser_direct_new_declarator (parser);
+	  while (d->declarator)
+	    d = d->declarator;
+	  nelts = d->u.array.bounds ? d->u.array.bounds : integer_one_node;
+	}
+      type = NULL_TREE;
+    }
   /* If the next token is a `(', then we have a parenthesized
      type-id.  */
-  if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_PAREN))
+  else if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_PAREN))
     {
       cp_token *token;
       const char *saved_message = parser->type_definition_forbidden_message;
@@ -18384,6 +18433,11 @@ cp_parser_new_expression (cp_parser* parser)
      expression.  */
   if (cp_parser_non_integral_constant_expression (parser, NIC_NEW))
     ret = error_mark_node;
+  else if (ctor)
+    ret = build_new_spliced_ctor (make_location (start_loc, start_loc,
+						 parser->lexer),
+				  &placement, ctor, nelts, &initializer,
+				  global_scope_p, tf_warning_or_error);
   /* 5.3.4/2: "If the auto type-specifier appears in the type-specifier-seq
      of a new-type-id or type-id of a new-expression, the new-expression shall
      contain a new-initializer of the form ( assignment-expression )".

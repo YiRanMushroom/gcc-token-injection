@@ -2135,6 +2135,7 @@ expression") is issued from the same place with the same text.
 | `[:ctor:]{args}` | direct-list-initialization with exactly that constructor (ordered evaluation, no narrowing, `initializer_list` formed for an initializer-list constructor); only when the splice is not dependent |
 | `[:ctor_tmpl:](args)`, `template [:ctor_tmpl:]<targs>(args)` | constructor templates, with deduction or explicit template arguments |
 | `obj.[:dtor:]()`, `ptr->[:dtor:]()` | explicit destructor call, type `void` |
+| `new [:ctor:](args)`, `new [:ctor:]{args}`, `new [:ctor0:][n]`, placement and `::new` forms | since 2026-12-02, see "new with a constructor splice" |
 | dependent `[:R:](args)`, `template [:R:]<targs>(args)`, `p->[:R:]()` | checked at instantiation; work when `R` turns out to be a constructor or destructor |
 
 ```c++
@@ -2234,8 +2235,98 @@ p->[:^^S::~S:]();           // same as p->~S()
     not a member of 'O'". A non-class object: "request for member ... which
     is of non-class type". There is no pseudo-destructor form, since no
     reflection designates the destructor of a scalar type.
-14. **`new`**: no new syntax. `new T([:c:](...))` and
-    `new (p) T([:c:](...))` construct in place through elision.
+14. **`new`**: `new T([:c:](...))` and `new (p) T([:c:](...))` construct
+    in place through elision. Since 2026-12-02 the splice can also be the
+    new-type-id itself, see "new with a constructor splice" below.
+
+### new with a constructor splice (user decision 2026-12-02)
+
+| Construct | Status |
+|---|---|
+| `new [:ctor:](args)`, `new [:ctor:]{args}` | allocates the constructor's class, initializes with exactly that constructor |
+| `new (place) [:ctor:](args)` / `{args}`, `::new ...` | placement forms and global allocation functions |
+| `new [:ctor_tmpl:]<targs>(args)` | constructor template with template arguments |
+| dependent `new [:R:](args)` / `{args}` | checked at instantiation |
+| `new [:ctor:][n]`, `new (place) [:ctor:][n]`, `::new` | array of the class, every element initialized by the spliced constructor with no arguments (user change of 2026-12-02; it was an error first) |
+| `new [:ctor:][n]` with parameters, also all defaulted | error "a constructor splice in an array new-expression must name a constructor without parameters" |
+| `new [:ctor:][n](...)` / `{...}` | error "... cannot have an initializer" |
+| `new [:ctor_tmpl:](args)` | error "... needs template arguments" |
+
+- **Meaning: `new [:c:](args)` is `new C([:c:](args))`**, where `C` is the
+  class of the constructor, and `new [:c:]{args}` is `new C([:c:]{args})`.
+  The initializer is the prvalue of the expression form (decisions 2 to 8:
+  one candidate, explicit is fine, list semantics with left-to-right
+  evaluation and narrowing checks, value-initialization for a
+  non-user-provided default constructor), and guaranteed elision makes it
+  initialize the allocated object in place (a deleted copy constructor is
+  fine). `build_new` sees an ordinary `new C(prvalue)`: the allocation
+  function is looked up for `C` (class-specific `operator new`, placement
+  arguments, `align_val_t` for an over-aligned class), the matching
+  deallocation function is used if the constructor throws, and `delete`
+  is unchanged. Constant evaluation (constexpr `new`/`delete`, C++26
+  constexpr placement new into `std::allocator` storage) needs nothing
+  more.
+- **Constructor templates need template arguments** here (user decision),
+  `new [:t:]<char>(65, 9)`; `template` is not written (the new-type-id is a
+  type-only context, so `<` after the splice starts a template argument
+  list). The expression form `[:t:](args)` still deduces.
+- **Parser** (`cp_parser_new_expression`): with the flag, after the
+  optional placement, a `[:` starts a tentative parse of
+  `[: constant-expression :]`; it is kept only if the splice designates a
+  constructor (`spliced_ctor_p`), otherwise the tokens are reparsed as the
+  new-type-id, so `new [:^^T:](...)` and dependent splices behave as before.
+  The splice-specifier is parsed by hand there rather than by
+  `cp_parser_splice_specifier`: that function parses a following template
+  argument list with `cp_parser_template_id`, which replaces the tokens by
+  a `CPP_TEMPLATE_ID` that the reparse of `new [:^^tmpl:]<int>()` as a type
+  would not understand. Template arguments are parsed after the decision,
+  then an optional array declarator (`[n]`, also several bounds: only the
+  first is the run-time one, as for `new T[n][2]`; not tested).
+- **`build_new_spliced_ctor`** (`init.cc`, next to `build_new`): the
+  template-argument and array errors, `check_splice_expr` (no initializer
+  on a non-array form gives the existing "must be followed by an argument
+  list"), then `finish_call_expr` on the constructor (so templates get the
+  usual `CALL_EXPR` with the constructor as callee, rebuilt at
+  instantiation) and `build_new` of the class with that one initializer.
+- **Array form `new [:c:][n]`** (user change 2026-12-02): `c` must have no
+  parameters at all (`FUNCTION_FIRST_USER_PARMTYPE` is `void_list_node`); a
+  constructor whose parameters all have defaults is rejected. No
+  initializer. `n` may be a run-time value. Every element is initialized by
+  `[:c:]()`, so there is no overload resolution among default
+  constructors (`S(); S(int = 0);` makes `new S[n]` ambiguous, `new
+  [:c:][n]` is fine), and an implicit or defaulted default constructor
+  value-initializes each element (decision 6), where `new S[n]` would leave
+  a trivial `S` uninitialized. Mechanism: `build_new` of `new C[n]()` (the
+  value-initialization form, so that `build_new_1` calls `build_vec_init`
+  and its per-element loop runs even for a trivial class) while the file
+  static `spliced_array_ctor` / `spliced_array_type` are set
+  (`make_temp_override`); in the loop, an element of that type is
+  initialized by `cp_build_init_expr (elt, build_spliced_ctor_call (c,
+  {}))` instead of `build_value_init`. Everything else is `build_new_1` as
+  usual: `operator new[]` of the class or the global one, the array cookie
+  (none for the reserved placement form), the cleanup that destroys the
+  constructed elements when one constructor throws, `delete[]` unchanged.
+  In a template (non-dependent splice, any `n`), the `NEW_EXPR` is built
+  raw with the constructor in its initializer operand and
+  `NEW_EXPR_SPLICED_CTOR_P` (`TREE_LANG_FLAG_1`, new) set; the
+  `NEW_EXPR` case of `tsubst_expr` takes it from there and calls
+  `build_new_spliced_ctor` again. A dependent splice reaches the same
+  function through the `SPLICE_SCOPE` path below with the bound as
+  `nelts`.
+- **Dependent splice**: `new [:R:](args)` parses `[:R:]` as a dependent
+  type (`SPLICE_SCOPE`), as before. The `NEW_EXPR` case of `tsubst_expr`
+  (`pt.cc`) substitutes the splice expression first when the type is a
+  type `SPLICE_SCOPE`; if it designates a constructor it calls
+  `build_new_spliced_ctor` with the substituted initializer, which already
+  has the right shape (an expression list, or one direct-init list for
+  braces). Unlike the expression form (KNOWN_ISSUES 121), braces work after
+  a dependent splice here: after `new` there is no `requires` ambiguity.
+- Tests: `new1.C` (every form at run time, with a trace of which
+  constructor and which allocation function ran, overload resolution and
+  `T{...}` would pick others), `new2.C` (constant evaluation, also
+  `new[]`/`delete[]`), `new3.C` (templates), `new4.C` (array form at run
+  time: per-element trace, placement into a buffer, class `operator new[]`,
+  value-initialization, templates), `new-error1.C`.
 
 ### Where things happen
 

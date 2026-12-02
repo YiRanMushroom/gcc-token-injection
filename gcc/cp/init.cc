@@ -4028,6 +4028,97 @@ build_new_1 (vec<tree, va_gc> **placement, tree type, tree nelts,
   return convert (pointer_type, rval);
 }
 
+/* X5 (-fsplice-ctor-dtor): new [:ctor:](args) and new [:ctor:]{args}.
+   CTOR is what the splice designates: a constructor, possibly in a
+   BASELINK, or a TEMPLATE_ID_EXPR of a constructor template.  The
+   allocated type is the class of the constructor and the new object is
+   initialized by the prvalue [:ctor:](*INIT) (or [:ctor:]{...} when *INIT
+   is one direct-init list), i.e. in place, by exactly that constructor.
+   The allocation function is chosen by build_new as for new T(...).
+   NELTS is non-null for the array form new [:ctor:][n]: no initializer,
+   CTOR must have no parameters, and every element is initialized by
+   [:ctor:]() (build_vec_init, through spliced_array_ctor).  The other
+   arguments are as for build_new.  */
+
+/* While build_new_spliced_ctor builds new [:ctor:][n]: the constructor
+   that build_vec_init calls, with no arguments, for each element of type
+   SPLICED_ARRAY_TYPE.  */
+static tree spliced_array_ctor;
+static tree spliced_array_type;
+
+tree
+build_new_spliced_ctor (location_t loc, vec<tree, va_gc> **placement,
+			tree ctor, tree nelts, vec<tree, va_gc> **init,
+			int use_global_new, tsubst_flags_t complain)
+{
+  tree fns = MAYBE_BASELINK_FUNCTIONS (ctor);
+  const bool targs_p = TREE_CODE (fns) == TEMPLATE_ID_EXPR;
+  tree fn = OVL_FIRST (targs_p ? TREE_OPERAND (fns, 0) : fns);
+  tree type = DECL_CONTEXT (fn);
+  if (!targs_p && TREE_CODE (fn) == TEMPLATE_DECL)
+    {
+      if (complain & tf_error)
+	error_at (loc, "a splice of constructor template %qD in a "
+		  "new-expression needs template arguments", fn);
+      return error_mark_node;
+    }
+  if (nelts)
+    {
+      if (*init)
+	{
+	  if (complain & tf_error)
+	    error_at (loc, "a constructor splice in an array new-expression "
+		      "cannot have an initializer");
+	  return error_mark_node;
+	}
+      /* User decision: no parameters at all; a constructor whose parameters
+	 all have default arguments is not accepted.  */
+      if (FUNCTION_FIRST_USER_PARMTYPE (STRIP_TEMPLATE (fn)) != void_list_node)
+	{
+	  if (complain & tf_error)
+	    error_at (loc, "a constructor splice in an array new-expression "
+		      "must name a constructor without parameters");
+	  return error_mark_node;
+	}
+    }
+  if (!check_splice_expr (loc, UNKNOWN_LOCATION, ctor, /*address_p=*/false,
+			  /*member_access_p=*/false, /*template_p=*/false,
+			  targs_p, (complain & tf_error),
+			  nelts || *init != NULL))
+    return error_mark_node;
+  if (nelts)
+    {
+      if (abstract_virtuals_error (NULL_TREE, type, complain))
+	return error_mark_node;
+      if (processing_template_decl)
+	{
+	  /* Keep the constructor in the initializer operand; tsubst_expr
+	     comes back here.  */
+	  tree r = build_raw_new_expr (loc, *placement, type, nelts,
+				       make_tree_vector_single (ctor),
+				       use_global_new);
+	  NEW_EXPR_SPLICED_CTOR_P (r) = true;
+	  return r;
+	}
+      /* Built as new C[n]() (value-initialization, so that every element
+	 goes through build_vec_init's loop), with each element initialized
+	 by [:ctor:]() instead.  */
+      vec<tree, va_gc> *noinit = make_tree_vector ();
+      auto o1 = make_temp_override (spliced_array_ctor, ctor);
+      auto o2 = make_temp_override (spliced_array_type, type);
+      return build_new (loc, placement, type, nelts, &noinit,
+			use_global_new, complain);
+    }
+  tree obj = finish_call_expr (ctor, init, /*disallow_virtual=*/false,
+			       /*koenig_p=*/false, complain);
+  if (obj == error_mark_node)
+    return error_mark_node;
+  releasing_vec args;
+  vec_safe_push (args, obj);
+  return build_new (loc, placement, type, NULL_TREE, &args,
+		    use_global_new, complain);
+}
+
 /* Generate a representation for a C++ "new" expression.  *PLACEMENT
    is a vector of placement-new arguments (or NULL if none).  If NELTS
    is NULL, TYPE is the type of the storage to be allocated.  If NELTS
@@ -5280,6 +5371,18 @@ build_vec_init (tree base, tree maxindex, tree init,
 				       0, init,
 				       explicit_value_init_p,
 				       0, complain);
+	}
+      else if (spliced_array_ctor && !init
+	       && same_type_ignoring_top_level_qualifiers_p (type,
+							     spliced_array_type))
+	{
+	  /* X5: new [:ctor:][n]; each element is [:ctor:]().  */
+	  tree ctor = spliced_array_ctor;
+	  auto o = make_temp_override (spliced_array_ctor, NULL_TREE);
+	  releasing_vec noargs;
+	  elt_init = build_spliced_ctor_call (ctor, &noargs, complain);
+	  if (elt_init != error_mark_node)
+	    elt_init = cp_build_init_expr (to, elt_init);
 	}
       else if (explicit_value_init_p)
 	{
