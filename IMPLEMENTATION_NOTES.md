@@ -5379,3 +5379,30 @@ and `<` follows, so `^^` applies to the template-id
 ### Known limits
 
 KNOWN_ISSUES 282-286.
+
+## Upstream fixes
+
+Fixes to upstream GCC code (not to this project's additions), each a small
+commit of its own so it can be sent upstream or dropped when upstream has it.
+
+### Expansion statement outside a template: clobber with `error_mark_node` type
+
+`template for (constexpr lit n : arr) return n.c_str ();` in a non-template
+function ICEd in `useless_type_conversion_p` (tree check, checking builds
+only; `verify_gimple_in_seq` after gimplification).  Outside a template the
+parser parses the body as a template, then `finish_expansion_stmt`
+(`cp/pt.cc`) lowers it with a new decl per iteration and sets the type of the
+original for-range-declaration decls to `error_mark_node`.  Those decls stay
+in the `BIND_EXPR_VARS` of the enclosing `sk_template_for` scope.  The
+implicit object argument `&n` of the member call made the original `n`
+`TREE_ADDRESSABLE`, so `is_gimple_reg` is false and `gimplify_bind_expr`
+emits an end-of-scope clobber `n = {CLOBBER(eos)}` with `error_mark_node`
+type.  Reading `n.p` does not take the address, so it compiled.
+
+Fix: `finish_expansion_stmt` also clears `TREE_ADDRESSABLE` on those decls
+(the range decl and the structured-binding decls).  Not fixed upstream as of
+the base 871ec62eab32 (2026-11-22, which has PR124488); no upstream report
+found.  Test: `g++.dg/cpp26/expansion-stmt46.C` (destructuring over an
+array and a tuple, iterating over `std::array`, non-constexpr and
+structured-binding range decls, member functions returning pointers and
+class values, a function template).  Found by metalib's `class_test`.
