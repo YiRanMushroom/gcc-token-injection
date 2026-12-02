@@ -1,15 +1,19 @@
-// Decorated constructors: the prototype is parsed in a reserved class named
-// like the class, so it is a constructor there.  The bodies and
-// mem-initializers of member prototypes are not parsed (they name members
-// of the real class).  Combination test round 2.
+// Decorated constructors and member functions run on the real member of
+// the open class, before its body and mem-initializers are parsed (they
+// wait for the class, as always); the member is a constructor of its class.
+// Combination test round 2 (open-entity design; the case that replaced a
+// constructor is in ctor-member-bodies-needs-set_body.C).
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
-using seq = std::meta::token_sequence;
-consteval seq same(std::meta::info p) { return declaration_tokens_of(p); }
-consteval seq add1(std::meta::info p) {
-  return ^^{ \(std::meta::id(identifier_of(parent_of(p)))) (\(type_of(parameters_of(p)[0])) x) : v(x + 1) {} };
+using namespace std::meta;
+consteval decorator_result same(info) { return keep(); }
+consteval decorator_result is_ctor(info p) {
+  if (!is_constructor(p) || parameters_of(p).size() != 1
+      || type_of(parameters_of(p)[0]) != ^^int)
+    throw "not the constructor";
+  return keep();
 }
 struct WithCtor {
   int v;
@@ -18,7 +22,7 @@ struct WithCtor {
 };
 struct C2 {
   int v;
-  @add1 constexpr C2(int x) : v(x) {}
+  @is_ctor constexpr C2(int x) : v(x + 1) {}
 };
 struct M {
   int v = 4;

@@ -1,4 +1,4 @@
-// X2 decorators round 2 exit — void and replacing decorators together: replacing ones run first (bottom-up), void ones after them on the final real entity; a void decorator written below a replacing one is warned about; a void decorator on a class template runs once per specialization; on a function it registers the function in a table
+// X2 decorators round 2 exit — decorators that add members and on_finalize together: add_members takes effect at once, on_finalize runs on the complete class whatever the order of the decorators; on a class template it runs once per specialization; on a function it registers the function in a table (the version whose decorator renames the data members is exit-void-order-needs-remove.C)
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 
@@ -7,21 +7,19 @@
 #include <cstdio>
 #include <cstring>
 
-using seq = std::meta::token_sequence;
-
-// Replacing: data members become private `name_` with getters.
-consteval seq value(std::meta::info proto) {
-  auto name = std::meta::id(identifier_of(proto));
-  seq body = ^^{ };
-  for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked())) {
-    auto id = std::meta::id(identifier_of(m));
+// Adds a member `name_` and a getter for each data member of the open
+// class.
+consteval std::meta::decorator_result value(std::meta::info cls) {
+  std::meta::token_sequence body = ^^{ };
+  for (auto m : nonstatic_data_members_of(cls, std::meta::access_context::unchecked())) {
     auto member = std::meta::id(identifier_of(m), "_");
-    body += ^^{ private: \(type_of(m)) \(member) = 0; public: constexpr \(type_of(m)) \(id)() const { return \(member); } };
+    auto getter = std::meta::id("get_", identifier_of(m));
+    body += ^^{ \(type_of(m)) \(member) = 0; constexpr \(type_of(m)) \(getter)() const { return \(member); } };
   }
-  return ^^{ struct \(name) { \(body) }; };
+  return std::meta::add_members(body);
 }
 
-// Void: records the data member names of the class it is given.
+// on_finalize: records the data member names of the class it is given.
 template <class T> constexpr const char* members = "";
 consteval void describe_fin(std::meta::info cls) {
   std::string names;
@@ -33,8 +31,8 @@ consteval void describe_fin(std::meta::info cls) {
 }
 consteval std::meta::decorator_result describe(std::meta::info) { return std::meta::on_finalize(^^describe_fin); }
 
-@describe @value struct P { int x; int y; };          // describe sees value's output
-@value @describe struct Q { int a; };                 // on_finalize: describe also sees value's output
+@describe @value struct P { int x; int y; };          // describe sees what value added
+@value @describe struct Q { int a; };                 // describe also sees what value added
 
 // A class template: once per specialization, after it is complete.
 template <class T>
@@ -60,7 +58,7 @@ namespace tools { @reg int world() { return 2; } }
 
 int main() {
   std::printf("P: %s; Q: %s\n", members<P>, members<Q>);
-  if (std::strcmp(members<P>, "x_ y_") or std::strcmp(members<Q>, "a_")) __builtin_abort();
+  if (std::strcmp(members<P>, "x y x_ y_") or std::strcmp(members<Q>, "a a_")) __builtin_abort();
   Box<int> bi{1, 2};
   Box<double> bd{1.5, 2.5};
   if (std::strcmp(members<Box<int>>, "v w") or std::strcmp(members<Box<double>>, "v w")) __builtin_abort();
@@ -75,4 +73,4 @@ int main() {
   }
   if (sum != 3 or bi.v + bd.w != 3.5) __builtin_abort();
 }
-// { dg-output "P: x_ y_; Q: a_" }
+// { dg-output "P: x y x_ y_; Q: a a_" }

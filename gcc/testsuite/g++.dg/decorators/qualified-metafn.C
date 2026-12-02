@@ -6,17 +6,17 @@
 #include <type_traits>
 
 namespace lib {
-  consteval auto one_int(std::meta::info p) -> std::meta::token_sequence {
-    return ^^{ struct \(std::meta::id(identifier_of(p))) { int v; }; };
+  consteval auto one_int(std::meta::info) -> std::meta::decorator_result {
+    return std::meta::add_members(^^{ int v; });
   }
   namespace detail {
-    consteval auto one_int2(std::meta::info p) -> std::meta::token_sequence {
-      return ^^{ class \(std::meta::id(identifier_of(p))) { int v; }; };
+    consteval auto one_int2(std::meta::info) -> std::meta::decorator_result {
+      return std::meta::add_members(^^{ int w; });
     }
   }
   struct Tools {
-    static consteval auto member_fn(std::meta::info p) -> std::meta::token_sequence {
-      return ^^{ struct \(std::meta::id(identifier_of(p))) { int v; }; };
+    static consteval auto member_fn(std::meta::info) -> std::meta::decorator_result {
+      return std::meta::add_members(^^{ int v; });
     }
   };
 }
@@ -31,10 +31,11 @@ namespace user {
 }
 
 static_assert(std::is_class_v<A> and std::is_class_v<B> and std::is_class_v<C> and std::is_class_v<user::D>);
-static_assert(std::is_aggregate_v<A> and not std::is_aggregate_v<B>);   // B: `class`, v is private
+static_assert(std::is_aggregate_v<A> and not std::is_aggregate_v<B>);   // B: `class`, w is private
 
 // In a chain each name is looked up separately.
 @lib::one_int @lib::detail::one_int2 struct Chain { };
+static_assert(sizeof(Chain) == 2 * sizeof(int));
 
 // Whitespace and newlines after @ are immaterial.
 @ lib::one_int struct E { };

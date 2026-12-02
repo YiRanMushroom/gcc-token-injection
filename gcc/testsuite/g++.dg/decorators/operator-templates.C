@@ -3,6 +3,7 @@
 // (also the discard and re-resolution rule); member operator() and
 // operator[] templates (operator-function-ids are renamed like names).
 // { dg-do run }
+// { dg-skip-if "needs std::meta::set_body (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>

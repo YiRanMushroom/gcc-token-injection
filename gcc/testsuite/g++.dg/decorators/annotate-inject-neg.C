@@ -1,4 +1,4 @@
-// An on_finalize metafunction of a per-instantiation decorator may only change its own class: injecting into a namespace is an error (without -fdecorator-eager-instantiation); queue_injection (cls, ...) adds only friend declarations; injecting into another class, or into a class from a consteval block, is an error
+// An on_finalize metafunction of a per-instantiation decorator may only change its own class: injecting into a namespace is an error (without -fdecorator-eager-instantiation); queue_injection (cls, ...) is an error, the class is complete once its work queue is done; injecting into another class, or into a class from a consteval block, is an error
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -14,7 +14,7 @@ template <class T> @to_namespace struct A { T v; };
 A<int> a;
 
 consteval void member_fin(info cls) {
-  queue_injection(cls, ^^{ int extra; });  // { dg-error "only friend declarations can be added to a complete class" }
+  queue_injection(cls, ^^{ int extra; });  // { dg-error "class .B<int>. is already complete: .queue_injection. after its work queue" }
 }
 consteval std::meta::decorator_result member(std::meta::info) { return std::meta::on_finalize(^^member_fin); }
 template <class T> @member struct B { T v; };

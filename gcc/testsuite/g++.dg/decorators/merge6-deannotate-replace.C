@@ -1,8 +1,9 @@
-// Annotations survive replacement, but one that a decorator removed with
-// std::meta::deannotate does not come back (annotate-extras with
-// decorator-grammar): written annotations, annotations added by an earlier
-// decorator of the chain, across a redefine; a result that writes the
-// annotation again has it.
+// std::meta::deannotate in a decorator removes the annotation from the
+// real entity at once (annotate-extras with decorator-grammar): written
+// annotations, annotations added by an earlier decorator of the chain; a
+// later decorator may add it again; on a class with add_members.
+// (Formerly: annotations removed before a redefine do not come back, moot
+// without redefine.)
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -20,59 +21,54 @@ consteval int count(info r, int v) {
   return n;
 }
 
-// A written annotation, deannotated by the replacing decorator.
+// A written annotation, deannotated by the decorator.
 consteval decorator_result drop1(info p) {
   deannotate(p, reflect_constant(tag{1}));
-  return redefine(^^{ int \(id(identifier_of(p)))() { return 1; } });
+  return keep();
 }
 [[=tag{1}, =tag{9}]] @drop1 int f();
 static_assert(count(^^f, 1) == 0 && count(^^f, 9) == 1);
 
-// Added by the first decorator (which redefines now), removed by the
-// second on the new prototype.
+// Added by the first decorator, removed by the second.
 consteval decorator_result add2(info p) {
   annotate(p, reflect_constant(tag{2}));
-  return redefine(^^{ int \(id(identifier_of(p)))() { return 2; } });
+  return keep();
 }
 consteval decorator_result drop2(info p) {
+  if (count(p, 2) != 1) throw "annotation not visible";
   deannotate(p, reflect_constant(tag{2}));
   return keep();
 }
 @drop2 @add2 int g();
 static_assert(count(^^g, 2) == 0);
 
-// A written annotation removed by the first decorator; the second
-// redefines: still gone.
+// A written annotation removed by the first decorator and added again by
+// the second.
 consteval decorator_result drop3(info p) {
   deannotate(p, reflect_constant(tag{3}));
   return keep();
 }
-consteval decorator_result redef(info p) {
-  return redefine(^^{ int \(id(identifier_of(p)))() { return 3; } });
+consteval decorator_result add3(info p) {
+  if (count(p, 3) != 0) throw "annotation not removed";
+  annotate(p, reflect_constant(tag{3}));
+  return keep();
 }
-[[=tag{3}]] @redef @drop3 int h();
-static_assert(count(^^h, 3) == 0);
+[[=tag{3}]] @add3 @drop3 int h();
+static_assert(count(^^h, 3) == 1);
 
-// Deannotated, but the result writes it again.
-consteval decorator_result drop_rewrite(info p) {
-  deannotate(p, reflect_constant(tag{4}));
-  return redefine(^^{ [[=tag{4}]] int \(id(identifier_of(p)))(); });
-}
-[[=tag{4}]] @drop_rewrite int k();
-static_assert(count(^^k, 4) == 1);
-
-// On a class, with add_members (now).
+// On a class, with add_members.
 consteval decorator_result drop5(info p) {
   deannotate(p, reflect_constant(tag{5}));
-  return add_members(^^{ int m; }, when::now);
+  return add_members(^^{ int m; });
 }
 @drop5 struct [[=tag{5}, =tag{6}]] S { };
 static_assert(count(^^S, 5) == 0 && count(^^S, 6) == 1);
+static_assert(nonstatic_data_members_of(^^S, access_context::unchecked()).size() == 1);
 
-// keep: the declaration is parsed again as written, without it.
-consteval decorator_result drop7(info p) {
-  deannotate(p, reflect_constant(tag{7}));
-  return keep();
-}
-[[=tag{7}, =tag{8}]] @drop7 int m();
-static_assert(count(^^m, 7) == 0 && count(^^m, 8) == 1);
+// On a member function of a plain class.
+struct C {
+  [[=tag{7}, =tag{8}]] @drop1 @drop3 int m();
+  [[=tag{1}, =tag{3}]] @drop1 @drop3 int n();
+};
+static_assert(count(^^C::m, 7) == 1 && count(^^C::m, 8) == 1);
+static_assert(count(^^C::n, 1) == 0 && count(^^C::n, 3) == 0);

@@ -1,4 +1,4 @@
-// queue_injection in a decorator (every decorator returns a result): queue_injection (ts) is define_outside (ts) (right after the final declaration, in the namespace enclosing it), queue_injection (ns, ts) is define_outside (ts, ns), queue_injection (cls, ts) for the decorated class is add_members (ts, deferred); also in a token_sequence decorator and in a decorator macro
+// queue_injection in a decorator (every decorator returns a result): queue_injection (ts) is define_outside (ts) (right after the declaration, in the namespace enclosing it), queue_injection (ns, ts) is define_outside (ts, ns), queue_injection (cls, ts) for the decorated class is add_members (ts), parsed into the open class at once; also in a decorator macro.  The token_sequence decorator that replaced the function is in queue-injection-result-needs-set_body.C.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -8,11 +8,11 @@ using namespace std::meta;
 
 namespace other { }
 
-// A token_sequence decorator: the declaration is replaced, the queued tokens
-// follow it (they may name the final function).
-consteval token_sequence twice(info f) {
+// A decorator of a function: the queued tokens follow the declaration (they
+// may name the function).
+consteval decorator_result twice(info f) {
   queue_injection(^^{ int call_twice() { return 2 * \id(identifier_of(f))(); } });
-  return ^^{ int \id(identifier_of(f))() { return 21; } };
+  return keep();
 }
 
 // A decorator_result decorator: keep, and the queued tokens (into the
@@ -23,9 +23,15 @@ consteval decorator_result counted(info v) {
   return keep();
 }
 
-// queue_injection into the decorated class: add_members (deferred).
+// queue_injection into the decorated class: add_members, at once (the next
+// decorator sees the member).
 consteval decorator_result with_size(info cls) {
   queue_injection(cls, ^^{ static constexpr int size = 3; });
+  return keep();
+}
+consteval decorator_result sees_size(info cls) {
+  if (static_data_members_of(cls, access_context::unchecked()).size() != 1)
+    throw "the queued member is not there yet";
   return keep();
 }
 
@@ -36,9 +42,9 @@ consteval token_sequence noted(token_sequence, info target) {
 }
 
 namespace lib {
-  @twice int f();
+  @twice int f() { return 21; }
   @counted int v = 7;
-  @with_size struct S { int a; };
+  @sees_size @with_size struct S { int a; };
   @noted!() int w;
 }
 

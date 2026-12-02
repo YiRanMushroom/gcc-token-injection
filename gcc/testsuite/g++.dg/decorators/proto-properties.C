@@ -1,30 +1,24 @@
-// project extension (milestones-r1.md X2) — the prototype is a complete class that no name lookup finds; the metafunction runs once, right after `}`
+// X2 decorators on the open entity — the decorators of a class run once, at its closing brace, on the real class: a class that lookup finds, whose members declared so far are visible, before it is completed (no layout yet); its member function bodies are parsed after the class is complete (formerly: a complete hidden prototype)
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 #include <type_traits>
 
-using seq = std::meta::token_sequence;
+using std::meta::info;
+using result = std::meta::decorator_result;
 
-// Decorators return declarations: the class definition with the
-// prototype's name around BODY.
-consteval std::meta::token_sequence as_class(std::meta::info p, std::meta::token_sequence body) {
-  return ^^{ struct \(std::meta::id(identifier_of(p))) { \(body) }; };
-}
-
-// Fails the compilation (uncaught exception) unless the prototype looks right.
-consteval auto checked(std::meta::info proto) -> seq {
+// Fails the compilation (uncaught exception) unless the class looks right.
+consteval result checked(info cls) {
   auto ctx = std::meta::access_context::unchecked();
-  if (not is_class_type(proto)) throw "prototype is not a class";
-  if (not is_complete_type(proto)) throw "prototype is not complete";
-  if (nonstatic_data_members_of(proto, ctx).size() != 2) throw "members missing";
-  if (size_of(proto) != 2 * sizeof(int)) throw "layout not done";
+  if (not is_class_type(cls)) throw "not a class";
+  if (is_complete_type(cls)) throw "already complete";
+  if (nonstatic_data_members_of(cls, ctx).size() != 2) throw "members missing";
   int functions = 0;
-  for (auto m : members_of(proto, ctx))
+  for (auto m : members_of(cls, ctx))
     if (is_function(m) and has_identifier(m)) ++functions;
   if (functions != 2) throw "member functions missing";
-  return as_class(proto, ^^{ });
+  return std::meta::keep();
 }
 
 int helper_seen_by_body() { return 1; }
@@ -32,33 +26,38 @@ int helper_seen_by_body() { return 1; }
 @checked struct P {
   int a;
   int b = helper_seen_by_body();
-  int f() { return a + later(); }       // bodies are checked as part of the prototype
+  int f() { return a + later(); }       // bodies are parsed after the class is complete
   int later() { return b; }
 };
-static_assert(std::is_empty_v<P>);
+static_assert(sizeof(P) == 2 * sizeof(int));
 
-// identifier_of(proto) is the name the user wrote (X2 细则).  No name lookup
-// finds the prototype; a metafunction uses the name to refer to the final
-// class (proto-is-separate.C, exit-interface.C).
-consteval auto name_check(std::meta::info proto) -> seq {
-  if (not has_identifier(proto) or identifier_of(proto) != "Named") throw "unexpected prototype name";
-  return as_class(proto, ^^{ });
+// The size is not known while the class is open.
+consteval result asks_size(info cls) {
+  (void) size_of(cls);
+  return std::meta::keep();
+}
+@asks_size struct Open { int x; };      // { dg-error "uncaught exception" }
+
+// identifier_of is the name the user wrote.
+consteval result name_check(info cls) {
+  if (not has_identifier(cls) or identifier_of(cls) != "Named") throw "unexpected name";
+  return std::meta::keep();
 }
 @name_check struct Named {};
 
-// The prototype lives in the scope where the definition was written.
+// The class is a member of the scope where the definition was written.
 namespace N {
-  consteval auto in_n(std::meta::info proto) -> seq {
-    if (parent_of(parent_of(parent_of(proto))) != ^^N) throw "unexpected parent";
-    return as_class(proto, ^^{ });
+  consteval result in_n(info cls) {
+    if (parent_of(cls) != ^^N) throw "unexpected parent";
+    return std::meta::keep();
   }
   @in_n struct Q {};
 }
 
-// The prototype is not a member of its scope as far as anyone can tell.
+// Only the real class exists: one type in the namespace.
 namespace M {
-  consteval auto keep(std::meta::info p) -> seq { return as_class(p, ^^{ int v; }); }
-  @keep struct Only {};
+  consteval result add_v(info) { return std::meta::add_members(^^{ int v; }); }
+  @add_v struct Only {};
   consteval int count_types() {
     int n = 0;
     for (auto m : members_of(^^M, std::meta::access_context::unchecked()))
@@ -66,27 +65,25 @@ namespace M {
     return n;
   }
   static_assert(count_types() == 1);
+  static_assert(sizeof(Only) == sizeof(int));
 }
 
-// Name is incomplete while the metafunction runs and while the written body
-// is parsed there is only the prototype.
-// Side effects of parsing the prototype happen once, for the prototype:
-// they are not repeated or undone; a friend function defined in the
-// written body is a friend of the prototype only, exists, and takes the
-// prototype.
-consteval auto drop(std::meta::info p) -> seq { return as_class(p, ^^{ }); }
-@drop struct Effects {
+// The written body is parsed once, as the real class: a friend function
+// defined there takes the real class and ADL finds it.
+consteval result nothing(info) { return std::meta::keep(); }
+@nothing struct Effects {
   static_assert(sizeof(int) >= 2);
   friend constexpr int befriended(Effects*) { return 1; }
-  using proto_alias = Effects;
+  using self_alias = Effects;
 };
-int e1 = befriended(static_cast<Effects*>(nullptr));   // { dg-error "" }  the friend takes the prototype, and ADL on the final class does not find it
+int e1 = befriended(static_cast<Effects*>(nullptr));
+static_assert(std::is_same_v<Effects::self_alias, Effects>);
 
-// The returned body is parsed where the written body was: same lookup
+// Added members are parsed where the written body was: same lookup
 // context, with the class's own members.
 constexpr int at_namespace_scope = 5;
-consteval auto uses_context(std::meta::info p) -> seq {
-  return as_class(p, ^^{ int v = at_namespace_scope; int w = v; });
+consteval result uses_context(info) {
+  return std::meta::add_members(^^{ int v = at_namespace_scope; int w = v; });
 }
 @uses_context struct Ctx {};
 static_assert(Ctx{}.w == 5);

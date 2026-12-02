@@ -1,62 +1,41 @@
-// X2 decorators round 2 — errors for function and variable templates and void decorators
+// X2 decorators round 2 — errors for function templates and for decorators that throw.  Decorators after the template-head run on each specialization that is used, for their effects; the tests of transformed forms (a specialization replaced by what its decorators declare) are in neg-templates-needs-remove.C.
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass -ftoken-reflections" }
 
 #include <meta>
-#include <string_view>
 
-using seq = std::meta::token_sequence;
+using result = std::meta::decorator_result;
 
-consteval std::string_view name_of(std::meta::info f) {
-  return has_template_arguments(f) ? identifier_of(template_of(f)) : identifier_of(f);
+// Asks for the return type of what it decorates.
+consteval result asks_return(std::meta::info f) {
+  (void) return_type_of(f);
+  return std::meta::keep();
 }
 
-struct no_match { };
-consteval seq unusable(std::meta::info f) {
-  return ^^{ void \(std::meta::id(name_of(f)))(no_match); };
-}
+// A decorator before the template-head gets the template itself, which has
+// no return type.
+@asks_return template <class T> T whole(T x) { return x; }   // { dg-error "uncaught exception" }
 
-// Every candidate discarded: the diagnostic names them.
+// After the template-head: each specialization that is used, which has one.
 template <class T>
-@unusable T only(T x) { return x; }             // { dg-message "candidate 'T only\\(T\\) \\\[with T = int\\\]' discarded" }
-int a = only(1);                                // { dg-error "the remaining candidates were discarded after their decorators transformed them" }
+@asks_return T fine(T x) { return x; }
+int d = fine(3);
 
-// Address of a specialization whose transformed form has another type.
-consteval seq by_ref(std::meta::info f) {
-  return ^^{ \(return_type_of(f)) \(std::meta::id(name_of(f)))(const \(type_of(parameters_of(f)[0]))& x) { return x; } };
-}
-template <class T>
-@by_ref T ident(T x) { return x; }
-int ok = ident(2);
-int (*p)(int) = &ident<int>;                    // { dg-error "has no function of type" }
-template long ident<long>(long);                // { dg-error "has no function of type" }
-
-// A variable template whose transformed form is not a variable.
-consteval seq to_function(std::meta::info v) {
-  return ^^{ int \(std::meta::id(identifier_of(template_of(v))))(); };
-}
-template <class T>
-@to_function constexpr T value = T();
-int b = value<int>;                             // { dg-error "the transformed form of .* is not a variable" }
-
-// The result must declare the name.
-consteval seq other_name(std::meta::info) { return ^^{ int unrelated(int); }; }
-template <class T>
-@other_name T named(T x) { return x; }          // { dg-error "does not declare 'named'" }
-int c = named(1);                               // { dg-error "discarded" }
-
-// A decorator before the template-head gets the template itself: by_ref
-// asks for its return type, which a template does not have.
-@by_ref template <class T> T whole(T x) { return x; }   // { dg-error "uncaught exception" }
-
-// Member templates are supported (round 3, exit-member-template.C).
+// Member templates (round 3, exit-member-template.C).
 struct S {
   template <class T>
-  @by_ref T member(T x) { return x; }
+  @asks_return T member(T x) { return x; }
 };
+int e = S{}.member(4);
 
-// A void decorator that throws: reported at the decorator.
+// add_members on a specialization of a function template: reported at the
+// decorator when the specialization is used.
+consteval result members(std::meta::info) { return std::meta::add_members(^^{ int y; }); }
+template <class T>
+@members T used(T x) { return x; }              // { dg-error "'add_members' applies to the definition of a class" }
+int f = used(5);
+
+// A metafunction that throws: reported at the decorator.
 consteval void refuse_fin(std::meta::info) { throw "refused"; }
 consteval std::meta::decorator_result refuse(std::meta::info) { return std::meta::on_finalize(^^refuse_fin); }
 @refuse int refused_variable = 1;               // { dg-error "uncaught exception" }
-// { dg-prune-output "in token sequence injected here" }

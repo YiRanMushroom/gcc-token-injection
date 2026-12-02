@@ -1,7 +1,8 @@
-// Annotations survive replacement, also those that std::meta::annotate adds
-// to the prototype during the decorators (decorator-grammar with annotate):
-// a decorator that returns a token_sequence or a decorator_result is a
-// decorator evaluation, where annotate may annotate its prototype.
+// std::meta::annotate in a decorator (a decorator evaluation) annotates the
+// real entity at once: a function, a class with a chain of decorators (the
+// second sees the first's annotation and added member), a member function;
+// a written annotation stays; an equal annotation is not added twice.
+// (Formerly: annotations survive replacement, moot without redefine.)
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -19,29 +20,24 @@ consteval int count(info r, int v) {
   return n;
 }
 
-// annotate, then redefine (decorator_result).
-consteval decorator_result tag_redefine(info p) {
+consteval decorator_result tag1(info p) {
   annotate(p, reflect_constant(tag{1}));
-  return redefine(^^{ int \(id(identifier_of(p)))() { return 1; } });
+  return keep();
 }
-@tag_redefine int f();
+@tag1 int f();
 static_assert(count(^^f, 1) == 1);
 
-// annotate, then a token_sequence result.
-consteval token_sequence tag_ts(info p) {
-  annotate(p, reflect_constant(tag{2}));
-  return ^^{ int \(id(identifier_of(p)))() { return 2; } };
-}
-@tag_ts int g();
-static_assert(count(^^g, 2) == 1);
-
-// A chain on a class: the first decorator annotates and redefines now, the
-// second annotates the new prototype and keeps it; a written annotation.
+// A chain on a class: the first decorator annotates and adds a member,
+// the second sees both on the open class and annotates too; a written
+// annotation.
 consteval decorator_result t3(info p) {
   annotate(p, reflect_constant(tag{3}));
-  return redefine(^^{ struct \(id(identifier_of(p))) { int a; }; });
+  return add_members(^^{ int a; });
 }
 consteval decorator_result t4(info p) {
+  if (count(p, 3) != 1 || count(p, 5) != 1) throw "annotations not visible";
+  if (nonstatic_data_members_of(p, access_context::unchecked()).size() != 1)
+    throw "added member not visible";
   annotate(p, reflect_constant(tag{4}));
   return keep();
 }
@@ -49,24 +45,16 @@ consteval decorator_result t4(info p) {
 static_assert(count(^^S, 3) == 1 && count(^^S, 4) == 1 && count(^^S, 5) == 1);
 static_assert(nonstatic_data_members_of(^^S, access_context::unchecked()).size() == 1);
 
-// The result writes the annotation that annotate added: not duplicated.
+// The declaration writes the annotation that annotate adds: not duplicated.
 consteval decorator_result t6(info p) {
   annotate(p, reflect_constant(tag{6}));
-  return redefine(^^{ [[=tag{6}]] int \(id(identifier_of(p)))(); });
+  return keep();
 }
-@t6 int h();
+@t6 [[=tag{6}]] int h();
 static_assert(count(^^h, 6) == 1);
 
 // A member function of a plain class.
 struct C {
-  @tag_redefine int f();
+  @tag1 int f();
 };
 static_assert(count(^^C::f, 1) == 1);
-
-// A renaming result loses them, with the warning.
-consteval decorator_result tag_rename(info p) {
-  annotate(p, reflect_constant(tag{7}));
-  return redefine(^^{ int \(id(identifier_of(p), "_2"))(); });
-}
-@tag_rename int r(); // { dg-warning "annotations of 'r' are lost" }
-static_assert(count(^^r_2, 7) == 0);
