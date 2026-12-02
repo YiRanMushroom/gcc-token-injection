@@ -126,8 +126,20 @@ struct P
   }
 };
 
+// A removed static data member is not initialized.
+int inits;
+int init () { return ++inits; }
+struct SI
+{
+  static inline int s = init ();
+  int k;
+  consteval { remove (^^SI::s); }
+};
+
 int main ()
 {
+  if (inits != 0)
+    return 4;
   S s1 { 3 };
   S s2 = s1;
   s2 = s1;

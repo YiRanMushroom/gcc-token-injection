@@ -4672,6 +4672,16 @@ remove_class_member (tree cls, tree field)
     else
       p = &TREE_CHAIN (*p);
 
+  /* The dynamic initialization of a static data member defined in the
+     class (inline, or of a template specialization).  */
+  if (VAR_P (field))
+    for (tree *list : { &static_aggregates, &tls_aggregates })
+      for (tree *p = list; *p; )
+	if (TREE_VALUE (*p) == field)
+	  *p = TREE_CHAIN (*p);
+	else
+	  p = &TREE_CHAIN (*p);
+
   tree name = DECL_NAME (field);
   if (DECL_DECLARES_FUNCTION_P (field) && name)
     {
