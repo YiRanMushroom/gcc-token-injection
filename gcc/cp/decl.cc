@@ -9987,6 +9987,12 @@ cp_finish_decl (tree decl, tree init, bool init_const_expr_p,
 	     its definition and makes no body.  */
 	  DECL_INITIAL (decl) = NULL_TREE;
 	  macro_expr_set_defaulted (decl);
+	  /* The annotation of a template is not handled at its declaration
+	     (handle_annotation_attribute gives the error otherwise).  */
+	  if (flag_macro_lookup == 1 && processing_template_decl)
+	    error_at (DECL_SOURCE_LOCATION (decl),
+		      "expression macros are not available with "
+		      "%<-fmacro-lookup=lexical%>");
 	}
       else if (init == ridpointers[(int)RID_DEFAULT])
 	{
