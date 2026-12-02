@@ -2031,7 +2031,7 @@ template-head or in a templated entity), 299 (no second parse), 300 to
 than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 306, 308 to 311, 315, 317 to 320.
 
-323. **Tests waiting for new operations** (dg-skip-if "needs std::meta::<op>
+354. **Tests waiting for new operations** (dg-skip-if "needs std::meta::<op>
    (open-entity)"; the original test unchanged, to be ported when the
    operation exists):
    - remove: `basic-needs-remove.C`, `chain-needs-remove.C`,
@@ -2055,18 +2055,18 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
    (redefine), which no planned operation does exactly; they need a new
    formulation, not only the operation. add_base: no test needed it alone
    (base-clause changes were part of whole-class replacements).
-324. **One declaration, several declarators**: only the first
+355. **One declaration, several declarators**: only the first
    init-declarator gets the decorators (`@d int a, b;` decorates `a`); for
    a member-declaration the fallback picks one entity. No diagnostic.
-325. **Variables are decorated after their initializer**, so a decorator
+356. **Variables are decorated after their initializer**, so a decorator
    cannot see or change a variable before it is initialized; set_initializer
    will need a hook after `start_decl`.
-326. **A redeclaration that adds nothing to its scope** is not found by
+357. **A redeclaration that adds nothing to its scope** is not found by
    the fallback: `struct S; @d struct S;` and a decorated member
    redeclaration give "a decorator must be followed by a declaration".
    Namespace-scope function and variable redeclarations are found
    (init-declarator hook).
-327. **The class-specifier is recognized lexically** (`cp_decorated_class_key`).
+358. **The class-specifier is recognized lexically** (`cp_decorated_class_key`).
    A class-key reached through a macro expansion, `alignas`, or another
    decl-specifier before it makes the decorators run after the declaration
    (the class complete), so add_members there is "already complete".
