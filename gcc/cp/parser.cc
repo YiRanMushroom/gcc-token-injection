@@ -8108,6 +8108,9 @@ cp_note_dependent_operator (tree expr, cp_token *first1, cp_token *last1,
 			   current_template_parms };
   late_operator_sites->put (expr, s);
   vec_safe_push (late_operator_exprs, expr);
+  /* The site map is not seen by the GC; current_template_parms can be
+     replaced (synthesized parameters) and collected.  */
+  vec_safe_push (late_operator_exprs, current_template_parms);
 }
 
 /* In a region: the operator function that the type-dependent operator
