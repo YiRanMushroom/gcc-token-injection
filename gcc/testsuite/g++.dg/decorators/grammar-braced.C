@@ -1,0 +1,40 @@
+// Decorator grammar: after the name, one braced-init-list instead of the
+// call makes the decorator object (designated initializers allowed); a
+// class template is deduced or given template arguments.
+// { dg-do run }
+// { dg-options "-std=c++26 -fmetaclass" }
+
+#include <meta>
+
+using seq = std::meta::token_sequence;
+
+namespace mixin {
+  enum class at { front, back };
+  struct inject {
+    int predicate = 0;
+    at where = at::back;
+    consteval seq operator()(std::meta::info p) const {
+      int v = predicate * 10 + (where == at::front ? 1 : 2);
+      return ^^{ int \(std::meta::id(identifier_of(p)))() { return \(v); } };
+    }
+  };
+}
+
+template <class T>
+struct tag {
+  T a, b;
+  consteval seq operator()(std::meta::info p) const {
+    return ^^{ int \(std::meta::id(identifier_of(p)))() { return \(a + b); } };
+  }
+};
+
+@mixin::inject{ .predicate = 3, .where = mixin::at::front } int f();
+@mixin::inject{} int g();
+@tag<int>{1, 2} int h();
+@tag{4, 5} int k();
+@(mixin::inject{ .predicate = 7 }) int m();
+
+int main() {
+  if (f() != 31 || g() != 2 || h() != 3 || k() != 9 || m() != 72)
+    __builtin_abort ();
+}

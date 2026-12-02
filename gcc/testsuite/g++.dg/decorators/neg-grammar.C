@@ -18,6 +18,11 @@ struct T { };
 @ns::same ::T x4(); // { dg-error "after .@., .::. continues the qualified name" }
 // { dg-message "follows a parenthesized decorator" "" { target *-*-* } .-1 }
 @1 int x5; // { dg-error "expected a name or '\\(' after '@'" }
+struct D { consteval seq operator()(std::meta::info p) const { return declaration_tokens_of(p); } };
+@D{}{} int x6; // { dg-error "a decorator is a name, possibly qualified" }
+@D{}() int x7; // { dg-error "a decorator is a name, possibly qualified" }
+@f(){} int x8; // { dg-error "a decorator is a name, possibly qualified" }
 @(a.b) int ok1;
+@(D{}) int ok4;
 @(f()) int ok2;
 @(ns::same) ::T ok3();

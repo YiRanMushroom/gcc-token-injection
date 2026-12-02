@@ -38296,9 +38296,12 @@ cp_decorator_skip_attributes (cp_parser *parser, unsigned n)
 
 static void
 cp_decorator_extent (cp_parser *parser, unsigned n, unsigned *end,
-		     bool *ws_scope, unsigned *ws_at = NULL)
+		     bool *ws_scope, unsigned *ws_at = NULL,
+		     bool *braced = NULL)
 {
   *ws_scope = false;
+  if (braced)
+    *braced = false;
   ++n;
   cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
   if (t->type == CPP_OPEN_PAREN)
@@ -38363,8 +38366,14 @@ cp_decorator_extent (cp_parser *parser, unsigned n, unsigned *end,
 	}
       ++n;
     }
-  if (cp_lexer_peek_nth_token (parser->lexer, n)->type == CPP_OPEN_PAREN)
-    n = cp_decorator_skip_group (parser, n);
+  /* One call, or one braced-init-list that makes the decorator object.  */
+  cpp_ttype ty = cp_lexer_peek_nth_token (parser->lexer, n)->type;
+  if (ty == CPP_OPEN_PAREN || ty == CPP_OPEN_BRACE)
+    {
+      if (braced)
+	*braced = ty == CPP_OPEN_BRACE;
+      n = cp_decorator_skip_group (parser, n);
+    }
   *end = n;
 }
 
@@ -38519,12 +38528,12 @@ static tree
 cp_parser_decorator (cp_parser *parser)
 {
   /* Whether a `::' with white space before it continues the name.  */
+  cp_lexer_consume_token (parser->lexer);
   unsigned end, ws_at = 0;
-  bool ws_scope;
-  cp_decorator_extent (parser, 1, &end, &ws_scope, &ws_at);
+  bool ws_scope, braced;
+  cp_decorator_extent (parser, 0, &end, &ws_scope, &ws_at, &braced);
   cp_token *ws_tok = ws_scope ? cp_lexer_peek_nth_token (parser->lexer, ws_at)
 		     : NULL;
-  cp_lexer_consume_token (parser->lexer);
   cp_token *t = cp_lexer_peek_token (parser->lexer);
   if (t->type == CPP_OPEN_PAREN)
     {
@@ -38546,7 +38555,22 @@ cp_parser_decorator (cp_parser *parser)
   /* The name, possibly qualified, possibly a template-id ...  */
   cp_id_kind idk = CP_ID_KIND_NONE;
   tree e;
-  if (ws_scope)
+  if (braced && !ws_scope)
+    {
+      /* ... followed by one braced-init-list: the name is a type (or a
+	 class template, deduced), and the object made with the list is
+	 the decorator.  */
+      tree type = cp_parser_simple_type_specifier (parser, NULL,
+						   CP_PARSER_FLAGS_NONE);
+      if (type == error_mark_node
+	  || cp_lexer_next_token_is_not (parser->lexer, CPP_OPEN_BRACE))
+	{
+	  cp_parser_skip_bad_decorator (parser);
+	  return error_mark_node;
+	}
+      e = cp_parser_functional_cast (parser, type);
+    }
+  else if (ws_scope)
     {
       /* @ns::d ::T f(): the name ns::d::T is not one.  */
       cp_parser_parse_tentatively (parser);
@@ -38569,7 +38593,7 @@ cp_parser_decorator (cp_parser *parser)
   else
     e = cp_parser_primary_expression (parser, false, false, false, &idk);
   /* ... and at most one call.  */
-  if (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_PAREN))
+  if (!braced && cp_lexer_next_token_is (parser->lexer, CPP_OPEN_PAREN))
     {
       vec<tree, va_gc> *args
 	= cp_parser_parenthesized_expression_list (parser, non_attr,
@@ -38615,8 +38639,9 @@ cp_parser_decorator (cp_parser *parser)
     {
       error_at (make_location (t->location, t->location, next->location),
 		"a decorator is a name, possibly qualified and with template "
-		"arguments, and at most one call of it; write any other "
-		"expression in parentheses: %<@(...)%>");
+		"arguments, and at most one call of it or one braced-init-list "
+		"after it; write any other expression in parentheses: "
+		"%<@(...)%>");
       cp_parser_skip_bad_decorator (parser);
       return error_mark_node;
     }
