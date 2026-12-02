@@ -14852,7 +14852,7 @@ cp_parser_token_interpolator_operand (cp_parser *parser, location_t loc)
    std::meta::token_sequence in TREE_VALUE.  */
 
 static tree
-cp_parser_token_interpolator (cp_parser *parser)
+cp_parser_token_interpolator_1 (cp_parser *parser)
 {
   cp_token *first = cp_lexer_peek_token (parser->lexer);
   location_t loc = first->location;
@@ -14927,6 +14927,10 @@ cp_parser_token_interpolator (cp_parser *parser)
     }
 
   cp_lexer_consume_token (parser->lexer);
+  /* The level: \^( ... ), \^^( ... ).  */
+  while (cp_lexer_next_token_is (parser->lexer, CPP_XOR)
+	 || cp_lexer_next_token_is (parser->lexer, CPP_REFLECT_OP))
+    cp_lexer_consume_token (parser->lexer);
   cp_token *token = cp_lexer_peek_token (parser->lexer);
   bool id_p = token->type == CPP_NAME && id_equal (token->u.value, "id");
   bool tokens_p = (token->type == CPP_NAME
@@ -14977,16 +14981,57 @@ cp_parser_token_interpolator (cp_parser *parser)
   return build_tree_list (NULL_TREE, r);
 }
 
+/* The number of levels an interpolator names: the next token is its
+   backslash, and each '^' after it counts one, each '^^' two.  */
+
+static unsigned
+cp_parser_token_interpolator_level (cp_parser *parser)
+{
+  unsigned k = 0;
+  for (unsigned n = 2; ; ++n)
+    {
+      cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
+      if (t->type == CPP_XOR)
+	k += 1;
+      else if (t->type == CPP_REFLECT_OP)
+	k += 2;
+      else
+	return k;
+    }
+}
+
+static tree
+cp_parser_token_interpolator (cp_parser *parser)
+{
+  cp_token *first = cp_lexer_peek_token (parser->lexer);
+  unsigned level = (first->type == CPP_OTHER
+		    ? cp_parser_token_interpolator_level (parser) : 0);
+  int errs = errorcount;
+  tree r = cp_parser_token_interpolator_1 (parser);
+  if (level && errorcount > errs)
+    inform (first->location, "this interpolator belongs to the literal %u "
+	    "level%s outward of the innermost one where it is finally "
+	    "parsed; if a name is not found, the tokens may have been put "
+	    "into a further token sequence literal", level,
+	    level == 1 ? "" : "s");
+  return r;
+}
+
 /* Parse a token sequence literal; the '^^' has been consumed and the next
    token is the '{'.
 
    token-sequence-literal:
      ^^ { balanced-brace-token-seq [opt] }
 
-   The tokens are copied, not parsed, except for the interpolators.  An
-   interpolator belongs to the innermost literal around it (P4380R1 3.10),
-   so a nested literal is copied whole, its interpolators as the tokens
-   they are written with; they are parsed when the nested literal is.
+   The tokens are copied, not parsed, except for the interpolators.
+   \( e ), $name and ${ e } belong to the innermost literal around them
+   (P4380R1 3.10); \^( e ) belongs to the next literal outward, \^^( e )
+   to the one after that, and so on ('^' counts one, '^^' two).  So of the
+   interpolators inside a nested literal, this literal takes those whose
+   level is the nesting depth; those of a lower level are copied as the
+   tokens they are written with and parsed when the literal they belong
+   to is; a higher level than the depth is an error.  The depth is that
+   of the tokens as they are parsed here, wherever they come from.
 
    The result is a call to std::meta::__tokens_literal, which gives it the
    type std::meta::token_sequence.  */
@@ -15002,6 +15047,8 @@ cp_parser_token_sequence (cp_parser *parser)
   tree *tail = &interps;
   bool ok = true;
   unsigned depth = 0;
+  /* The nested literals we are in: the brace depth inside each.  */
+  auto_vec<unsigned, 4> nested;
   while (true)
     {
       cp_token *token = cp_lexer_peek_token (parser->lexer);
@@ -15009,28 +15056,23 @@ cp_parser_token_sequence (cp_parser *parser)
 	break;
       if (token->type == CPP_OPEN_BRACE)
 	++depth;
-      else if (token->type == CPP_CLOSE_BRACE && depth-- == 0)
-	break;
+      else if (token->type == CPP_CLOSE_BRACE)
+	{
+	  if (depth == 0)
+	    break;
+	  if (!nested.is_empty () && nested.last () == depth)
+	    nested.pop ();
+	  --depth;
+	}
 
       if (token->type == CPP_REFLECT_OP
 	  && cp_lexer_nth_token_is (parser->lexer, 2, CPP_OPEN_BRACE))
 	{
-	  /* A nested literal.  */
-	  unsigned inner = 0;
+	  /* A nested literal: up to the brace that brings the depth below
+	     the one its opening brace makes.  */
 	  vec_safe_push (toks, *token);
 	  cp_lexer_consume_token (parser->lexer);
-	  while (true)
-	    {
-	      token = cp_lexer_peek_token (parser->lexer);
-	      if (token->type == CPP_EOF)
-		break;
-	      vec_safe_push (toks, *token);
-	      cp_lexer_consume_token (parser->lexer);
-	      if (token->type == CPP_OPEN_BRACE)
-		++inner;
-	      else if (token->type == CPP_CLOSE_BRACE && --inner == 0)
-		break;
-	    }
+	  nested.safe_push (depth + 1);
 	  continue;
 	}
 
@@ -15041,14 +15083,42 @@ cp_parser_token_sequence (cp_parser *parser)
 	  if (next->type == CPP_NAME
 	      && IDENTIFIER_POINTER (next->u.value)[0] == '$')
 	    {
-	      /* \$name is the identifier $name.  */
+	      /* \$name is the identifier $name; in a nested literal that
+		 is for that literal to say.  */
+	      if (!nested.is_empty ())
+		vec_safe_push (toks, *token);
 	      cp_lexer_consume_token (parser->lexer);
 	      vec_safe_push (toks, *next);
 	      cp_lexer_consume_token (parser->lexer);
 	      continue;
 	    }
-	  interp_p = true;
+	  unsigned level = cp_parser_token_interpolator_level (parser);
+	  if (level > nested.length ())
+	    {
+	      auto_diagnostic_group g;
+	      error_at (token->location, "this interpolator belongs to the "
+			"literal %u level%s outward, but only %u literal%s "
+			"enclose%s the one it is in", level,
+			level == 1 ? "" : "s", nested.length (),
+			nested.length () == 1 ? "" : "s",
+			nested.length () == 1 ? "s" : "");
+	      inform (token->location, "%<\\(...)%> belongs to the innermost "
+		      "literal, each %<^%> after the backslash goes one "
+		      "literal outward; the levels are counted where the "
+		      "tokens are finally parsed");
+	      int b = cp_current_injection_buffer ();
+	      if (b >= 0 && (*injected_buffers)[b].macro)
+		inform ((*injected_buffers)[b].site, "the tokens come from "
+			"the expansion of macro %qE",
+			(*injected_buffers)[b].macro);
+	      ok = false;
+	      cp_lexer_consume_token (parser->lexer);
+	      continue;
+	    }
+	  interp_p = level == nested.length ();
 	}
+      else if (!nested.is_empty ())
+	/* $name and ${ } belong to the innermost literal.  */;
       else if (token->type == CPP_NAME
 	       && IDENTIFIER_POINTER (token->u.value)[0] == '$')
 	{
