@@ -1403,3 +1403,38 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     available in them; a void-only decorator on a redeclaration that adds
     nothing to its scope is not found; void decorators on a class nested in
     another class run before the member function bodies are parsed.
+
+## X5 round 2026-12-02: new with a constructor splice
+
+221. **`new ([:ctor:])(args)` is not supported** (the parenthesized
+    type-id form): "a splice of constructor ... must be followed by an
+    argument list", then parse errors. Write `new [:ctor:](args)`.
+222. **The splice operand is evaluated twice when it is not a constructor**:
+    after `new`, `[: e :]` is parsed tentatively and reparsed as a type
+    when it does not designate a constructor, and at instantiation a
+    dependent `new [:R:](...)` substitutes `R` once to look and once as the
+    type. Harmless for constant expressions; a diagnostic inside `e` can be
+    issued twice.
+223. **A constructor template needs template arguments after `new`**
+    (`new [:t:]<char>(1)`, user decision), although the expression form
+    `[:t:](1)` deduces them. `new [:t:](1)` is the error "a splice of
+    constructor template ... in a new-expression needs template arguments".
+224. **No cv-qualifiers or other specifiers with the splice**:
+    `new const [:ctor:](1)` takes the type path and gives misleading errors
+    ("ISO C++ forbids declaration of 'type name' with no type",
+    "uninitialized const in 'new' of 'const int'"); the allocated type is
+    always the unqualified class.
+225. **Array form corners, not tested**: several bounds
+    (`new [:c:][n][2]` would allocate `C[n][2]` and the per-element hook
+    only matches elements of type `C`, so the inner arrays go through
+    `build_vec_init` recursively, untested); a constructor template with
+    no function parameters and explicit template arguments
+    (`new [:t:]<int>[n]`) is accepted by the check and untested. With an
+    implicit or defaulted default constructor every element is
+    value-initialized (zeroed), as `[:c:]()` is (X5 decision 6), not
+    default-initialized as `new C[n]` would be.
+226. **`new [:c:][n]` in a template keeps the constructor in the
+    `NEW_EXPR` initializer operand** (`NEW_EXPR_SPLICED_CTOR_P`); code that
+    walks a `NEW_EXPR` and expects an initializer list there (mangling of
+    `decltype(new [:c:][n])`, modules streaming of the new flag,
+    `-fdump-tree-original` printing) was not checked.
