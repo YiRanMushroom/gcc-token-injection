@@ -909,7 +909,13 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     After the integration merge the copy is shared with M7's when
     `-fproc-macro` is also given (item 61), so it exists at most once.
 
-141. **Only tokens of the main buffer are recorded.** A function, default
+141. **Only tokens of the main buffer are recorded**: resolved by
+    `decorators-2` (2026-12-02) for buffers of injected tokens (queued
+    injections, macro expansions, decorator results, copies of user code
+    that decorators re-emit): see IMPLEMENTATION_NOTES, "X2 round 1 b".
+    Still not recorded: a range that spans two buffers (a splice jump
+    between its ends) and tokens of buffers that are not injected buffers.
+    What it was: a function, default
     argument or initializer whose tokens the parser reads from any other
     buffer has no token reflection and the query throws. No ordinary
     declaration in this tree is parsed from another buffer (not checked
@@ -1244,8 +1250,11 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
 192. **Not supported: `class(...)` on a member class of a class template
     and on a local class of a function template** (`sorry`), and on
     explicit or partial specializations (error).
-193. **A class(metafn) definition that is itself in injected tokens or a
-    macro expansion**: its first prototype is parsed from that buffer, so
+193. **Resolved (decorators-2)**: X1 records ranges in injected buffers
+    now, so a decorated class in injected tokens, a macro expansion or a
+    copied body has its tokens. What it was: a class(metafn) definition
+    that is itself in injected tokens or a
+    macro expansion: its first prototype is parsed from that buffer, so
     X1 has no tokens for it and `member_specification_tokens_of` on it
     throws (item 141). Prototypes of later stages and of class templates
     are recorded explicitly and are not affected.

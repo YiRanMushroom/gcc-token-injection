@@ -1,4 +1,4 @@
-// Integration (X1 with M3, M4 and M6): token reflections build injected code, also inside a class template and with a raw-token macro in the reflected body; declarations made from injected tokens have no token reflections
+// Integration (X1 with M3, M4 and M6): token reflections build injected code, also inside a class template and with a raw-token macro in the reflected body; declarations made from injected tokens have token reflections too (decorators-2)
 // { dg-do run }
 // { dg-options "-std=c++26 -ftoken-reflections -fproc-macro" }
 
@@ -44,14 +44,19 @@ template <class T> struct TH {
   }
 };
 
-// A function made from injected tokens has no recorded body.
+// A function made from injected tokens has its body recorded (in the
+// injected buffer; decorators-2): the tokens copied from compute.
 consteval bool body_throws(std::meta::info f)
 {
   try { (void) function_body_of(f); return false; }
   catch (std::meta::exception &) { return true; }
 }
-static_assert(body_throws(^^Holder::compute2));
+static_assert(!body_throws(^^Holder::compute2));
 static_assert(!body_throws(^^compute));
+static_assert(body_tokens_of(function_body_of(^^Holder::compute2))
+	      == body_tokens_of(function_body_of(^^compute)));
+static_assert(default_argument_of(parameters_of(^^Holder::compute2)[1])
+	      == default_argument_of(parameters_of(^^compute)[1]));
 
 int main()
 {

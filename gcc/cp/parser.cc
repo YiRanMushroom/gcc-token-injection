@@ -935,21 +935,25 @@ note_token_reflection_range (tree decl, unsigned first, unsigned last,
   map->put (decl, build_tree_list (size_int (first), size_int (last)));
 }
 
-/* Likewise for the tokens [FIRST, LAST) of the main lexer's buffer.  Tokens
-   of any other buffer are not recorded.  */
+static bool token_refl_base (cp_token *, cp_token *, cp_token **,
+			     unsigned *);
+
+/* Likewise for the tokens [FIRST, LAST) of the main lexer's buffer or of
+   one buffer of injected tokens (token_refl_base).  */
 
 static void
 cp_parser_note_tokens (tree decl, cp_token *first, cp_token *last,
 		       bool minit = false)
 {
+  cp_token *base;
+  unsigned off;
   if (!flag_token_reflections
       || !decl
-      || first < token_refl_first
-      || last > token_refl_last
-      || last < first)
+      || last < first
+      || !token_refl_base (first, last, &base, &off))
     return;
-  note_token_reflection_range (decl, first - token_refl_first,
-			       last - token_refl_first, minit);
+  note_token_reflection_range (decl, off + (first - base),
+			       off + (last - base), minit);
 }
 
 /* Create a new main C++ lexer, the lexer that gets tokens from the
@@ -5150,6 +5154,57 @@ cp_parser_new (cp_lexer *lexer)
    outermost class is complete.  */
 static GTY(()) vec<injected_buffer, va_gc> *injected_buffers;
 
+/* Token reflections of code parsed from injected tokens (a copy of user
+   code that a decorator or macro re-emits, a queued injection): for each
+   injected buffer whose pristine tokens have been appended to
+   TOKEN_REFL_PRISTINE, 1 + the index where they start; 0 if not yet.  */
+static vec<unsigned> token_refl_injected_offsets;
+
+/* The tokens [FIRST, LAST) are in the main buffer or all in one buffer of
+   injected tokens: set *BASE and *OFF so that the token P of that buffer
+   is TOKEN_REFL_PRISTINE[*OFF + (P - *BASE)], and return true.  The
+   pristine tokens of an injected buffer are appended to
+   TOKEN_REFL_PRISTINE the first time a range in it is recorded.  Return
+   false for any other range.  */
+
+static bool
+token_refl_base (cp_token *first, cp_token *last, cp_token **base,
+		 unsigned *off)
+{
+  if (!token_refl_pristine)
+    return false;
+  if (first >= token_refl_first && last <= token_refl_last)
+    {
+      *base = token_refl_first;
+      *off = 0;
+      return true;
+    }
+  for (unsigned i = vec_safe_length (injected_buffers); i-- > 0;)
+    {
+      injected_buffer &b = (*injected_buffers)[i];
+      cp_token *start = b.tokens->address ();
+      cp_token *end = start + b.tokens->length ();
+      if (first < start || first >= end)
+	continue;
+      if (last > end || !b.pristine)
+	return false;
+      if (token_refl_injected_offsets.length () <= i)
+	token_refl_injected_offsets.safe_grow_cleared (i + 1);
+      if (!token_refl_injected_offsets[i])
+	{
+	  /* Our own copy, if it is shared with M7's snapshot.  */
+	  if (token_refl_pristine == main_pristine_tokens)
+	    token_refl_pristine = vec_safe_copy (main_pristine_tokens);
+	  token_refl_injected_offsets[i] = 1 + token_refl_pristine->length ();
+	  vec_safe_splice (token_refl_pristine, b.pristine);
+	}
+      *base = start;
+      *off = token_refl_injected_offsets[i] - 1;
+      return true;
+    }
+  return false;
+}
+
 /* The injections being parsed: a lexer reading from an injected buffer
    and the index of that buffer in INJECTED_BUFFERS.  */
 struct injection_frame
@@ -5575,7 +5630,8 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
   vec_safe_push (buf, eof);
 
   vec<cp_token, va_gc> *pristine
-    = (flag_proc_macro || flag_metaclass) ? vec_safe_copy (buf) : NULL;
+    = ((flag_proc_macro || flag_metaclass || flag_token_reflections)
+       ? vec_safe_copy (buf) : NULL);
   for (run &r : runs)
     {
       cp_token &t = (*buf)[pos[r.first]];
@@ -26642,10 +26698,12 @@ cp_parser_mem_initializer_list (cp_parser* parser)
       /* If the next token is a `...', we're expanding member initializers. */
       bool ellipsis = cp_lexer_next_token_is (parser->lexer, CPP_ELLIPSIS);
       /* For std::meta::member_initializers_of.  */
+      cp_token *refl_base;
+      unsigned refl_off;
       if (flag_token_reflections
 	  && mem_initializer != error_mark_node
-	  && token >= token_refl_first
-	  && parser->lexer->next_token < token_refl_last)
+	  && token_refl_base (token, parser->lexer->next_token, &refl_base,
+			      &refl_off))
 	{
 	  tree who = TREE_PURPOSE (mem_initializer);
 	  if (who && TREE_CODE (who) == TREE_BINFO)
@@ -26667,9 +26725,10 @@ cp_parser_mem_initializer_list (cp_parser* parser)
 	    who = NULL_TREE;
 	  /* The initializer, and where the whole mem-initializer starts.  */
 	  tree range
-	    = tree_cons (size_int (first - token_refl_first),
-			 size_int (last - token_refl_first),
-			 build_tree_list (size_int (token - token_refl_first),
+	    = tree_cons (size_int (refl_off + (first - refl_base)),
+			 size_int (refl_off + (last - refl_base)),
+			 build_tree_list (size_int (refl_off
+						    + (token - refl_base)),
 					  ellipsis ? integer_one_node
 					  : integer_zero_node));
 	  minit_entries = tree_cons (who, range, minit_entries);
@@ -35807,14 +35866,15 @@ cp_parser_parameter_declaration (cp_parser *parser,
 				 param_loc,
 				 template_parameter_pack_p);
   /* For std::meta::default_argument_of: the tokens after the `='.  */
+  cp_token *refl_base;
+  unsigned refl_off;
   if (flag_token_reflections
       && default_argument
       && !xobj_param_p
-      && eq_token >= token_refl_first
-      && defarg_last <= token_refl_last)
+      && token_refl_base (eq_token, defarg_last, &refl_base, &refl_off))
     {
-      parm->defarg_tok_first = eq_token + 1 - token_refl_first;
-      parm->defarg_tok_last = defarg_last - token_refl_first;
+      parm->defarg_tok_first = refl_off + (eq_token + 1 - refl_base);
+      parm->defarg_tok_last = refl_off + (defarg_last - refl_base);
     }
   return parm;
 }

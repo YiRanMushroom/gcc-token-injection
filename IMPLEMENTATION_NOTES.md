@@ -316,10 +316,9 @@ Same design as function bodies.
 - With `-fproc-macro` as well, M7 already takes a snapshot of the main
   buffer (`main_pristine_tokens`); `token_refl_pristine` then points at
   the same vector instead of copying again. Neither is ever written.
-- Tokens are still recorded only for the main buffer (`token_refl_first` /
-  `token_refl_last` bounds): declarations parsed from injected tokens,
-  from macro expansions and from M6 instantiation-time parsers have no
-  token reflections and the queries throw (KNOWN_ISSUES 141).
+- Tokens were recorded only for the main buffer until `decorators-2`;
+  since then also for buffers of injected tokens (section "X2 round 1 b"
+  at the end).
 - `REFLECT_FUNCTION_BODY` and `REFLECT_CLASS_DEFINITION` follow M10's
   `REFLECT_DECL_SPEC` in `reflect_kind` (8 bits, 12 kinds).
 
@@ -3502,3 +3501,54 @@ migrated `exit-value.C`, `exit-mixins.C`, `exit-chain.C`.
 ### Known limits
 
 KNOWN_ISSUES 204-207.
+
+## X2 round 1 b: token reflections of code parsed from injected tokens
+
+Branch `decorators-2` on `d6ba443af39`, coordinator follow-up of
+2026-12-02 (combination test t06: a decorated class nested in a decorated
+class whose decorator copies the body).
+
+- **Problem.** The outer decorator re-emits the outer body as tokens
+  (`member_specification_tokens_of`, `declaration_tokens_of`); the inner
+  definition is then parsed from that injected buffer, the inner decorator
+  runs on a prototype parsed there, and X1 recorded ranges only in the
+  main buffer, so `class_definition_of` threw "class has no definition
+  written in this translation unit" for a class the user wrote.
+- **Fix: every X1 range in an injected buffer is recorded too.**
+  `token_refl_base (first, last, &base, &off)` maps a range that lies in
+  the main buffer or in one injected buffer to indices into
+  `token_refl_pristine`: the main buffer as before; for an injected buffer,
+  its pristine copy (made at materialization, now also with
+  `-ftoken-reflections`) is appended to `token_refl_pristine` the first time
+  a range in it is recorded (`token_refl_injected_offsets`; the store is
+  copied first if it is shared with M7's snapshot). The three places that
+  turned pointers into indices use it: `cp_parser_note_tokens` (class
+  member-specifications, base-clauses, function bodies, mem-initializer
+  lists, default member initializers), the mem-initializer entries, and
+  default arguments. All queries then work unchanged: `class_definition_of`,
+  `member_specification_tokens_of`, `base_clause_tokens_of`,
+  `class_key_of`, `function_body_of` / `body_tokens_of`,
+  `member_initializers_of`, `default_argument_of`,
+  `default_initializer_of`; `declaration_tokens_of` already read injected
+  buffers. This also covers classes and functions made by
+  `queue_injection` and by macro expansions (KNOWN_ISSUES 141, 193).
+- The tokens are those of the injected buffer as materialized: an entity
+  token is the `[: r :]` / `CPP_DECLTYPE` form the materialization made,
+  not the original interpolation; copied user code comes back as written.
+  A range that spans two buffers (a splice jump between its ends) is
+  still not recorded.
+- **Decision: a decorated declaration in a copied body is decorated again
+  in every outer stage.** Each re-parse makes a new class (a new prototype
+  in a new reserved scope and a new class from the result), so the inner
+  decorator runs once per outer stage: for `@same @same struct Outer {
+  @inner struct Deep { ... }; };` three times (in the written outer
+  prototype, in the second outer prototype, in the real `Outer`). Only the
+  last run's result is in the real class.
+- Unchanged limit (KNOWN_ISSUES 204): in a class nested in another class
+  the member function bodies are parsed at the end of the outermost class,
+  so a decorator on the nested class cannot ask `function_body_of` of its
+  member functions; a class parsed from a decorator's result at namespace
+  scope can (`nested-copy.C`, `Top`).
+- Test: `decorators/nested-copy.C` (t06 ported to `@`; two outer stages
+  with all class queries; function body and default argument of a class
+  parsed from a copy; a queued injection).
