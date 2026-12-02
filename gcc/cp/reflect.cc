@@ -1911,7 +1911,7 @@ eval_has_default_argument (tree r, reflect_kind kind)
   if (eval_is_function_parameter (r, kind) == boolean_false_node)
     return boolean_false_node;
   r = maybe_update_function_parm (r);
-  if (DECL_HAS_DEFAULT_ARGUMENT_P (r))
+  if (DECL_HAS_DEFAULT_ARGUMENT_P (r) || cp_open_default_argument_p (r))
     return boolean_true_node;
   tree fn = DECL_CONTEXT (r);
   tree args = FUNCTION_FIRST_USER_PARM (fn);
@@ -3245,6 +3245,10 @@ static tree
 eval_parameters_of (location_t loc, const constexpr_ctx *ctx, tree r,
 		    bool *non_constant_p, tree *jump_target, tree fun)
 {
+  /* Decorators (extension X2): the parameters of the pattern of a function
+     template, for set_initializer on them.  */
+  if (flag_metaclass && DECL_FUNCTION_TEMPLATE_P (maybe_get_first_fn (r)))
+    r = DECL_TEMPLATE_RESULT (maybe_get_first_fn (r));
   if (eval_is_function (r) != boolean_true_node
       && eval_is_function_type (r) != boolean_true_node)
     return throw_exception_nofn (loc, ctx, fun, non_constant_p, jump_target);
@@ -3383,12 +3387,18 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
       break;
     case 10:
       /* __initializer_tokens.  */
-      ok = (kind == REFLECT_UNDEF
-	    && (VAR_P (r) || TREE_CODE (r) == FIELD_DECL));
+      if (kind == REFLECT_UNDEF && variable_template_p (r))
+	r = DECL_TEMPLATE_RESULT (r);
+      ok = ((kind == REFLECT_UNDEF
+	     && (VAR_P (r) || TREE_CODE (r) == FIELD_DECL))
+	    || eval_is_function_parameter (r, kind) == boolean_true_node);
       if (!ok)
-	msg = "reflection does not represent a variable or data member";
+	msg = "reflection does not represent a variable, data member or "
+	      "function parameter";
       else
 	{
+	  if (TREE_CODE (r) == PARM_DECL)
+	    r = maybe_update_function_parm (r);
 	  if (tree t = cp_initializer_tokens (loc, r))
 	    return t;
 	  return throw_exception (loc, ctx, "the initializer is not recorded "
@@ -10042,7 +10052,8 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
       return eval_token_reflection (loc, ctx, h, kind, 9, non_constant_p,
 				    jump_target, fun);
     case METAFN_IS_OPEN:
-      return (kind == REFLECT_UNDEF && cp_entity_open_p (h)
+      return ((kind == REFLECT_UNDEF || kind == REFLECT_PARM)
+	      && cp_entity_open_p (h)
 	      ? boolean_true_node : boolean_false_node);
     case METAFN_INITIALIZER_TOKENS:
       return eval_token_reflection (loc, ctx, h, kind, 10, non_constant_p,

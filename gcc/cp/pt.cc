@@ -29390,11 +29390,19 @@ regenerate_decl_from_template (tree decl, tree tmpl, tree args)
     }
   else if (VAR_P (decl))
     {
-      start_lambda_scope (decl);
-      DECL_INITIAL (decl) =
-	tsubst_init (DECL_INITIAL (code_pattern), decl, args,
-		     tf_error, DECL_TI_TEMPLATE (decl));
-      finish_lambda_scope ();
+      /* std::meta::set_initializer gave the specialization its own
+	 initializer (cp_set_init_instantiate): the template's is not
+	 substituted.  */
+      if (cp_set_init_pending_p (decl))
+	DECL_INITIAL (decl) = NULL_TREE;
+      else
+	{
+	  start_lambda_scope (decl);
+	  DECL_INITIAL (decl) =
+	    tsubst_init (DECL_INITIAL (code_pattern), decl, args,
+			 tf_error, DECL_TI_TEMPLATE (decl));
+	  finish_lambda_scope ();
+	}
       if (VAR_HAD_UNKNOWN_BOUND (decl))
 	TREE_TYPE (decl) = tsubst (TREE_TYPE (code_pattern), args,
 				   tf_error, DECL_TI_TEMPLATE (decl));
@@ -29748,7 +29756,7 @@ instantiate_body (tree pattern, tree args, tree d, bool nested_p)
       int flags = 0;
       /* std::meta::set_initializer gave the specialization its own
 	 initializer.  */
-      if (td && !enter_context)
+      if (td)
 	cp_set_init_instantiate (d, td, args, &init, &const_init, &flags);
       cp_finish_decl (d, init, const_init, NULL_TREE, flags);
 

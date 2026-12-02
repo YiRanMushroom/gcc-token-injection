@@ -9807,6 +9807,9 @@ extern bool next_token_injection_site (int *, location_t *, tree *,
 /* set_body, set_initializer, is_open (parser.cc).  */
 extern bool cp_set_body (location_t, tree, tree);
 extern bool cp_set_initializer (location_t, tree, tree);
+extern bool cp_set_init_pending_p (tree);
+extern bool cp_open_default_argument_p (tree);
+extern tree cp_set_nsdmi_instantiate (tree);
 extern bool cp_entity_open_p (tree);
 extern bool cp_set_body_instantiate (tree, tree, tree);
 extern bool cp_set_init_instantiate (tree, tree, tree, tree *, bool *,

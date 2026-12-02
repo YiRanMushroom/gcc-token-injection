@@ -14,7 +14,7 @@ int var = 1;				// { dg-message "declared here" }
 consteval { set_initializer(^^var, ^^{ = 2 }); }	// { dg-error "the initializer of 'var' has already been parsed" }
 
 consteval { set_body(^^int, ^^{ { } }); }	// { dg-error "'set_body' applies to a function" }
-consteval { set_initializer(^^done, ^^{ = 1 }); }	// { dg-error "applies to a variable or a non-static data member" }
+consteval { set_initializer(^^done, ^^{ = 1 }); }	// { dg-error "applies to a variable, a non-static data member or a function parameter" }
 
 consteval decorator_result bad_tokens(info f) {
   set_body(f, ^^{ { return 1 +; } });	// { dg-error "expected primary-expression" }
@@ -53,8 +53,8 @@ struct S {
 void declared();			// { dg-message "needs a function definition" }
 consteval { set_body(^^declared, ^^{ { } }); }	// { dg-error "has no definition whose body is still to be parsed" }
 
-void with_param(int p = 1);
-consteval { set_initializer(parameters_of(^^with_param)[0], ^^{ = 2 }); }	// { dg-error "function parameter" }
+void with_param(int p = 1);		// { dg-message "declared here" }
+consteval { set_initializer(parameters_of(^^with_param)[0], ^^{ = 2 }); }	// { dg-error "default arguments of 'void with_param\\(int\\)' have already been parsed" }
 
 static_assert((set_body(^^done, ^^{ { } }), true));	// { dg-error "not evaluated from 'consteval' block|non-constant" }
 

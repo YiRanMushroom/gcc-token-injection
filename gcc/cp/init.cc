@@ -635,10 +635,13 @@ maybe_instantiate_nsdmi_init (tree member, tsubst_flags_t complain)
 	 should be independent of the substitution context.  */
       complain &= tf_warning_or_error;
 
-      init = DECL_INITIAL (DECL_TI_TEMPLATE (member));
+      /* std::meta::set_initializer gave a member of a class template
+	 specialization its own initializer (cp_set_nsdmi_instantiate).  */
+      bool set_p = cp_set_init_pending_p (member);
+      init = set_p ? NULL_TREE : DECL_INITIAL (DECL_TI_TEMPLATE (member));
       location_t expr_loc
 	= cp_expr_loc_or_loc (init, DECL_SOURCE_LOCATION (member));
-      if (TREE_CODE (init) == DEFERRED_PARSE)
+      if (!set_p && TREE_CODE (init) == DEFERRED_PARSE)
 	/* Unparsed.  */;
       /* Check recursive instantiation.  */
       else if (DECL_INSTANTIATING_NSDMI_P (member))
@@ -673,14 +676,18 @@ maybe_instantiate_nsdmi_init (tree member, tsubst_flags_t complain)
 	  start_lambda_scope (member);
 
 	  /* Do deferred instantiation of the NSDMI.  */
-	  init = tsubst_expr (init, DECL_TI_ARGS (member), complain, member);
-	  init = digest_nsdmi_init (member, init, complain);
+	  if (set_p)
+	    init = cp_set_nsdmi_instantiate (member);
+	  else
+	    init = tsubst_expr (init, DECL_TI_ARGS (member), complain, member);
+	  if (init != error_mark_node)
+	    init = digest_nsdmi_init (member, init, complain);
 
 	  finish_lambda_scope ();
 
 	  DECL_INSTANTIATING_NSDMI_P (member) = 0;
 
-	  if (init != error_mark_node)
+	  if (init != error_mark_node || set_p)
 	    DECL_INITIAL (member) = init;
 
 	  if (pushed)
