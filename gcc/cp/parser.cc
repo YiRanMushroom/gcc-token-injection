@@ -7202,10 +7202,14 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
 tree cp_macro_evaluating_name;
 location_t cp_macro_evaluating_site;
 
+template<typename F>
+static tree cp_template_macro_call (tree, location_t, vec<cp_token, va_gc> *,
+				    vec<cp_token, va_gc> *, F);
+
 static tree
-cp_macro_evaluate (tree decl, tree name, location_t site, location_t name_loc,
-		   vec<cp_token, va_gc> *receiver, vec<cp_token, va_gc> *toks,
-		   bool arrow)
+cp_macro_evaluate_1 (tree decl, tree name, location_t site,
+		     location_t name_loc, vec<cp_token, va_gc> *receiver,
+		     vec<cp_token, va_gc> *toks, bool arrow)
 {
   tree result = error_mark_node;
   temp_override<tree> ovn (cp_macro_evaluating_name,
@@ -7264,6 +7268,19 @@ cp_macro_evaluate (tree decl, tree name, location_t site, location_t name_loc,
     error_at (name_loc, "macro %qE does not return a "
 	      "%<std::meta::token_sequence%>", name);
   return seq;
+}
+
+static tree
+cp_macro_evaluate (tree decl, tree name, location_t site, location_t name_loc,
+		   vec<cp_token, va_gc> *receiver, vec<cp_token, va_gc> *toks,
+		   bool arrow)
+{
+  return cp_template_macro_call
+    (decl, site, receiver, toks,
+     [&] (vec<cp_token, va_gc> *r, vec<cp_token, va_gc> *t)
+     {
+       return cp_macro_evaluate_1 (decl, name, site, name_loc, r, t, arrow);
+     });
 }
 
 /* M8: the calls of expression macros that wait for an instantiation.  */
@@ -19598,6 +19615,260 @@ cxx_token_meta_call_same_p (tree r1, tree r2)
 	return false;
     }
   return true;
+}
+
+/* Template macros.  A raw-token or receiver macro whose body is only
+     return ^^{ ... };
+   where the interpolators, if any, are only its parameters, \(receiver)
+   and \(args), expands to the tokens of the literal with those of the
+   receiver and of the arguments in place of the interpolators.  Such a
+   call is expanded by doing just that, as cxx_eval_token_seq_expr would
+   (the same sequences, so the same tokens, bound elements and parse
+   cache included), without evaluating the macro.  The first call of
+   each macro is evaluated, and decides.
+
+   For each macro called so far, whether it is a template macro: if so a
+   TREE_VEC of the literal (a TOKEN_SEQ_EXPR, or the REFLECT_EXPR of a
+   literal without interpolators) and the two lists of parameters its
+   interpolators may name (those of the function and those of its
+   constexpr definition), otherwise error_mark_node.  */
+
+static GTY(()) hash_map<tree, tree> *template_macro_literals;
+
+/* How many template macro calls have been checked against the evaluation
+   (with -fchecking).  */
+static unsigned template_macro_checks;
+
+/* If the interpolator operand E is std::meta::__interp (p) for a
+   std::meta::token_sequence lvalue P that is a PARM_DECL, return P.  */
+
+static tree
+template_macro_interp_parm (tree e)
+{
+  if (TREE_CODE (e) == TARGET_EXPR)
+    e = TARGET_EXPR_INITIAL (e);
+  if (TREE_CODE (e) != CALL_EXPR || call_expr_nargs (e) != 1)
+    return NULL_TREE;
+  tree fn = cp_get_callee_fndecl_nofold (e);
+  if (!fn
+      || DECL_NAME (fn) != meta_interp_id
+      || CP_DECL_CONTEXT (fn) != std_meta_node
+      || !DECL_TEMPLATE_INFO (fn))
+    return NULL_TREE;
+  tree targs = INNERMOST_TEMPLATE_ARGS (DECL_TI_ARGS (fn));
+  if (TREE_VEC_LENGTH (targs) != 1 || !TYPE_P (TREE_VEC_ELT (targs, 0)))
+    return NULL_TREE;
+  tree otype = non_reference (TREE_VEC_ELT (targs, 0));
+  if (TYPE_VOLATILE (otype)
+      || TYPE_MAIN_VARIANT (otype) != meta_token_sequence_type)
+    return NULL_TREE;
+  tree a = CALL_EXPR_ARG (e, 0);
+  STRIP_NOPS (a);
+  if (TREE_CODE (a) == ADDR_EXPR)
+    a = TREE_OPERAND (a, 0);
+  STRIP_ANY_LOCATION_WRAPPER (a);
+  return TREE_CODE (a) == PARM_DECL ? a : NULL_TREE;
+}
+
+/* Whether the parameter P is the first (0) or second (1) of the list
+   PARMS, otherwise -1.  */
+
+static int
+template_macro_parm_index (tree p, tree parms)
+{
+  if (p == parms)
+    return 0;
+  if (parms && p == DECL_CHAIN (parms))
+    return 1;
+  return -1;
+}
+
+/* If the macro FN is a template macro, the TREE_VEC described above,
+   otherwise NULL_TREE.  */
+
+static tree
+template_macro_literal (tree fn)
+{
+  if (!meta_tokens_literal_id)
+    {
+      meta_tokens_literal_id = get_identifier ("__tokens_literal");
+      meta_interp_id = get_identifier ("__interp");
+    }
+  tree ts = meta_type (meta_token_sequence_type, "token_sequence");
+  if (!ts
+      || TREE_CODE (fn) != FUNCTION_DECL
+      || !DECL_IMMEDIATE_FUNCTION_P (fn)
+      || DECL_FUNCTION_MEMBER_P (fn)
+      || DECL_TEMPLATE_INFO (fn)
+      || TREE_DEPRECATED (fn)
+      || TREE_UNAVAILABLE (fn)
+      || TYPE_MAIN_VARIANT (TREE_TYPE (TREE_TYPE (fn))) != ts)
+    return NULL_TREE;
+  int n = 0;
+  for (tree p = DECL_ARGUMENTS (fn); p; p = DECL_CHAIN (p), ++n)
+    if (TYPE_MAIN_VARIANT (TREE_TYPE (p)) != ts)
+      return NULL_TREE;
+  if (n != 2)
+    return NULL_TREE;
+  constexpr_fundef *fd = retrieve_constexpr_fundef (fn);
+  if (!fd || !fd->body || fd->result == error_mark_node)
+    return NULL_TREE;
+
+  /* return <retval> = std::meta::__tokens_literal (literal);  */
+  tree b = fd->body;
+  while (true)
+    {
+      if (TREE_CODE (b) == BIND_EXPR && !BIND_EXPR_VARS (b))
+	b = BIND_EXPR_BODY (b);
+      else if (TREE_CODE (b) == STATEMENT_LIST)
+	{
+	  tree only = NULL_TREE;
+	  for (tree s : tsi_range (b))
+	    if (TREE_CODE (s) == DEBUG_BEGIN_STMT)
+	      continue;
+	    else if (only)
+	      return NULL_TREE;
+	    else
+	      only = s;
+	  if (!only)
+	    return NULL_TREE;
+	  b = only;
+	}
+      else if (TREE_CODE (b) == CLEANUP_POINT_EXPR
+	       || TREE_CODE (b) == EXPR_STMT
+	       || TREE_CODE (b) == RETURN_EXPR)
+	b = TREE_OPERAND (b, 0);
+      else if ((TREE_CODE (b) == INIT_EXPR || TREE_CODE (b) == MODIFY_EXPR)
+	       && TREE_CODE (TREE_OPERAND (b, 0)) == RESULT_DECL)
+	b = TREE_OPERAND (b, 1);
+      else if (TREE_CODE (b) == TARGET_EXPR)
+	b = TARGET_EXPR_INITIAL (b);
+      else
+	break;
+      if (!b)
+	return NULL_TREE;
+    }
+  if (TREE_CODE (b) != CALL_EXPR || call_expr_nargs (b) != 1)
+    return NULL_TREE;
+  tree callee = cp_get_callee_fndecl_nofold (b);
+  if (!callee
+      || DECL_NAME (callee) != meta_tokens_literal_id
+      || CP_DECL_CONTEXT (callee) != std_meta_node
+      || DECL_TEMPLATE_INFO (callee))
+    return NULL_TREE;
+  tree lit = CALL_EXPR_ARG (b, 0);
+  if (REFLECT_EXPR_P (lit) && REFLECT_TOKENS_P (lit))
+    ;
+  else if (TREE_CODE (lit) == TOKEN_SEQ_EXPR)
+    for (tree i = TOKEN_SEQ_EXPR_INTERPOLATORS (lit); i; i = TREE_CHAIN (i))
+      {
+	tree p = template_macro_interp_parm (TREE_VALUE (i));
+	if (!p
+	    || (template_macro_parm_index (p, DECL_ARGUMENTS (fn)) < 0
+		&& template_macro_parm_index (p, fd->parms) < 0))
+	  return NULL_TREE;
+      }
+  else
+    return NULL_TREE;
+  tree r = make_tree_vec (3);
+  TREE_VEC_ELT (r, 0) = lit;
+  TREE_VEC_ELT (r, 1) = DECL_ARGUMENTS (fn);
+  TREE_VEC_ELT (r, 2) = fd->parms;
+  return r;
+}
+
+/* The expansion, a TOKEN_SEQ, of the call at SITE of the template macro
+   whose TREE_VEC is INFO, with the tokens RECEIVER and TOKS.  */
+
+static tree
+cp_template_macro_expand (tree info, location_t site,
+			  vec<cp_token, va_gc> *receiver,
+			  vec<cp_token, va_gc> *toks)
+{
+  tree lit = TREE_VEC_ELT (info, 0);
+  if (TREE_CODE (lit) == REFLECT_EXPR)
+    return REFLECT_EXPR_HANDLE (lit);
+  /* The values of the parameters, made only if used.  */
+  tree seqs[2] = { NULL_TREE, NULL_TREE };
+  tree r = token_seq_expr_substitute (lit, [&] (tree e) -> tree
+    {
+      tree p = template_macro_interp_parm (e);
+      int i = template_macro_parm_index (p, TREE_VEC_ELT (info, 1));
+      if (i < 0)
+	i = template_macro_parm_index (p, TREE_VEC_ELT (info, 2));
+      if (!seqs[i])
+	seqs[i] = REFLECT_EXPR_HANDLE (build_token_seq_reflection
+				       (site, i ? toks : receiver));
+      return seqs[i];
+    });
+  return REFLECT_EXPR_HANDLE (r);
+}
+
+/* Whether the TOKEN_SEQs A and B have the same tokens, exactly.  */
+
+static bool
+token_seqs_identical_p (tree a, tree b)
+{
+  vec<cp_token, va_gc> *v1 = TOKEN_SEQ_TOKENS (a);
+  vec<cp_token, va_gc> *v2 = TOKEN_SEQ_TOKENS (b);
+  if (vec_safe_length (v1) != vec_safe_length (v2))
+    return false;
+  for (unsigned i = 0; i < vec_safe_length (v1); ++i)
+    {
+      const cp_token &x = (*v1)[i], &y = (*v2)[i];
+      if (x.type != y.type || x.keyword != y.keyword || x.flags != y.flags
+	  || x.implicit_extern_c != y.implicit_extern_c
+	  || x.error_reported != y.error_reported
+	  || x.purged_p != y.purged_p
+	  || x.tree_check_p != y.tree_check_p
+	  || x.main_source_p != y.main_source_p
+	  || x.location != y.location
+	  || x.u.value != y.u.value)
+	return false;
+    }
+  return true;
+}
+
+/* The expansion (a TOKEN_SEQ, or NULL_TREE after an error) of the call
+   at SITE of the macro DECL with the tokens RECEIVER and TOKS: made
+   directly if DECL is a template macro, otherwise EVALUATE (RECEIVER,
+   TOKS), after which DECL is known to be a template macro or not.  */
+
+template<typename F>
+static tree
+cp_template_macro_call (tree decl, location_t site,
+			vec<cp_token, va_gc> *receiver,
+			vec<cp_token, va_gc> *toks, F evaluate)
+{
+  tree fn = decl;
+  if (TREE_CODE (fn) == OVERLOAD && OVL_SINGLE_P (fn))
+    fn = OVL_FIRST (fn);
+  if (TREE_CODE (fn) != FUNCTION_DECL)
+    return evaluate (receiver, toks);
+  tree *slot = (template_macro_literals
+		? template_macro_literals->get (fn) : NULL);
+  if (slot && *slot != error_mark_node)
+    {
+      tree seq = cp_template_macro_expand (*slot, site, receiver, toks);
+      if (flag_checking && template_macro_checks < 16)
+	{
+	  /* The expansion is that of the evaluation, token for token.  */
+	  ++template_macro_checks;
+	  tree s2 = evaluate (vec_safe_copy (receiver), vec_safe_copy (toks));
+	  gcc_assert (s2 && token_seqs_identical_p (seq, s2));
+	}
+      cp_macro_last_fn = fn;
+      return seq;
+    }
+  tree seq = evaluate (receiver, toks);
+  if (!slot && seq && cp_macro_last_fn == fn)
+    {
+      if (!template_macro_literals)
+	template_macro_literals = hash_map<tree, tree>::create_ggc (16);
+      tree info = template_macro_literal (fn);
+      template_macro_literals->put (fn, info ? info : error_mark_node);
+    }
+  return seq;
 }
 
 /* Parse a reflect-expression.
