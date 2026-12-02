@@ -4081,14 +4081,84 @@ write_expression (tree expr)
 	    case MACRO_EXPR_CALL:
 	      {
 		/* A macro call that waits for the instantiation, in a
-		   signature: a vendor extended expression named by the
-		   number of the call in this translation unit.  */
-		char buf[40];
-		sprintf (buf, "__macro_call%u",
-			 (unsigned) tree_to_uhwi (TREE_OPERAND (expr, 0)));
-		write_char (0x75);
-		write_source_name (get_identifier (buf));
-		write_char (0x45);
+		   signature: a vendor extended expression that depends
+		   only on the call as written (KNOWN_ISSUES 209),
+
+		     u 12__macro_call X <callee> E [<hash>] <arg>* E
+		     <callee> ::= dt <object> <name>	   obj.m!(...)
+			      ::= pt <object> <name>	   obj->m!(...)
+			      ::= <unresolved-name>	   m!(...), ns::m!(...)
+		     <name>   ::= <source-name> [<template-args>]
+		     <hash>   ::= Lj <token count> E Ly <FNV-1a 64> E
+				  <template-arg>*	   (entity tokens)
+		     <arg>    ::= X <expression> E	   (parsed arguments)
+
+		   The hash covers the canonical spelling of the unparsed
+		   tokens (cp_macro_call_mangle_parts): the arguments of a
+		   raw-token macro of a type-dependent receiver.  */
+		cp_macro_mangle_parts p;
+		if (!cp_macro_call_mangle_parts (expr, &p))
+		  {
+		    sorry ("mangling %C", code);
+		    break;
+		  }
+		write_char ('u');
+		write_source_name (get_identifier ("__macro_call"));
+		write_char ('X');
+		tree object = TREE_OPERAND (expr, 1);
+		if (object)
+		  {
+		    write_string (p.arrow ? "pt" : "dt");
+		    write_expression (object);
+		  }
+		else if (p.scope && TYPE_P (p.scope))
+		  {
+		    write_string ("sr");
+		    write_type (p.scope);
+		  }
+		else if (p.scope && p.scope != global_namespace)
+		  {
+		    write_string ("sr");
+		    auto_vec<tree, 4> levels;
+		    for (tree s = p.scope; s != global_namespace;
+			 s = CP_DECL_CONTEXT (s))
+		      levels.safe_push (s);
+		    while (!levels.is_empty ())
+		      write_unqualified_name (levels.pop ());
+		    write_char ('E');
+		  }
+		write_unqualified_id (p.name);
+		if (p.targs)
+		  write_template_args (p.targs);
+		write_char ('E');
+		if (p.hashed_p)
+		  {
+		    write_string ("Lj");
+		    write_unsigned_number (p.ntoks);
+		    write_char ('E');
+		    write_string ("Ly");
+		    write_unsigned_number (p.hash);
+		    write_char ('E');
+		    unsigned ix;
+		    tree ent;
+		    FOR_EACH_VEC_SAFE_ELT (p.ents, ix, ent)
+		      if (TREE_CODE (ent) == PARM_DECL)
+			{
+			  write_char ('X');
+			  write_expression (ent);
+			  write_char ('E');
+			}
+		      else
+			write_template_arg (ent);
+		  }
+		tree args = TREE_OPERAND (expr, 2);
+		for (int i = 0; i < TREE_VEC_LENGTH (args); ++i)
+		  {
+		    write_char ('X');
+		    write_expression (TREE_VEC_ELT (args, i));
+		    write_char ('E');
+		  }
+		write_char ('E');
 	      }
 	      break;
 

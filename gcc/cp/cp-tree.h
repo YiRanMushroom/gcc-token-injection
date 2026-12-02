@@ -9741,6 +9741,25 @@ extern tree cp_macro_expansion_context (location_t);
 extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);
+/* What the mangling of a MACRO_EXPR_CALL depends on, besides its object
+   expression and parsed arguments (parser.cc).  */
+struct cp_macro_mangle_parts {
+  /* The macro name, its explicit template arguments or null, and for a
+     qualified name the scope of the macro found or null.  */
+  tree name;
+  tree targs;
+  tree scope;
+  bool arrow;
+  /* Tokens are hashed: NTOKS of them, FNV-1a 64 HASH of their canonical
+     spelling; ENTS are the entities and values among them.  */
+  bool hashed_p;
+  unsigned ntoks;
+  unsigned HOST_WIDE_INT hash;
+  vec<tree, va_gc> *ents;
+};
+extern bool cp_macro_call_mangle_parts (tree, cp_macro_mangle_parts *);
+extern bool cp_macro_calls_equal_p (tree, tree);
+extern hashval_t cp_macro_call_hash (tree);
 extern int cp_late_decltype_mode;
 extern tree cp_macro_evaluating_name;
 extern location_t cp_macro_evaluating_site;

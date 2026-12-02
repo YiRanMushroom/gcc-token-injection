@@ -7110,6 +7110,151 @@ cp_macro_call_parts (tree t, tree *name, tree *receiver, tree *args,
   return true;
 }
 
+static void print_token (cxx_pretty_printer *, const cp_token *);
+
+/* Feed the canonical spelling of the tokens TOKS to the FNV-1a hash
+   *HASH: each token as print_token spells it, one space between tokens.
+   A token that holds an entity or a value made by the compiler (an
+   interpolated reflection or constant, a parsed template-id, decltype or
+   nested-name-specifier) is the byte 1 in the text and its tree is pushed
+   on *ENTS; the mangling writes it with its own encoding.  */
+
+static void
+cp_macro_mangle_tokens (vec<cp_token, va_gc> *toks, unsigned *n,
+			unsigned HOST_WIDE_INT *hash, vec<tree, va_gc> **ents)
+{
+  auto feed = [&] (const char *p, size_t len)
+    {
+      for (size_t i = 0; i < len; ++i)
+	{
+	  *hash ^= (unsigned char) p[i];
+	  *hash *= HOST_WIDE_INT_UC (0x100000001b3);
+	}
+    };
+  cxx_pretty_printer pp;
+  cp_token *tok;
+  unsigned i;
+  FOR_EACH_VEC_SAFE_ELT (toks, i, tok)
+    {
+      if ((*n)++)
+	feed (" ", 1);
+      tree ent = NULL_TREE;
+      if (tok->tree_check_p)
+	ent = tok->u.tree_check_value->value;
+      else if (tok->type == CPP_PREPARSED_EXPR)
+	ent = tok->u.value;
+      if (ent && TREE_CODE (ent) == NAMESPACE_DECL)
+	{
+	  /* A namespace has no encoding as a template argument: its
+	     qualified name.  */
+	  const char *text = decl_as_string (ent, TFF_PLAIN_IDENTIFIER);
+	  feed (text, strlen (text));
+	  continue;
+	}
+      if (ent)
+	{
+	  if (TREE_CODE (ent) == TYPE_DECL)
+	    ent = TREE_TYPE (ent);
+	  vec_safe_push (*ents, ent);
+	  feed ("\1", 1);
+	  continue;
+	}
+      print_token (&pp, tok);
+      const char *text = pp_formatted_text (&pp);
+      feed (text, strlen (text));
+      pp_clear_output_area (&pp);
+    }
+}
+
+/* The parts of the call T that its mangling depends on (mangle.cc); false
+   if T stands for statements.  The hash covers the receiver tokens when
+   the call has no object expression, and the argument tokens of a call
+   with unparsed arguments (a raw-token macro of a type-dependent
+   receiver); the object expression and parsed arguments are mangled as
+   expressions by the caller.  */
+
+bool
+cp_macro_call_mangle_parts (tree t, cp_macro_mangle_parts *p)
+{
+  late_macro_entry &e
+    = (*late_macro_table)[tree_to_uhwi (TREE_OPERAND (t, 0))];
+  if (e.mark_p || e.block_p || !e.name)
+    return false;
+  p->name = e.name;
+  p->targs = e.targs;
+  p->arrow = e.arrow;
+  p->scope = NULL_TREE;
+  if (e.qualified_p && e.fns)
+    {
+      tree f = OVL_FIRST (e.fns);
+      if (BASELINK_P (e.fns))
+	f = OVL_FIRST (BASELINK_FUNCTIONS (e.fns));
+      p->scope = CP_DECL_CONTEXT (f);
+    }
+  p->hashed_p = e.raw_args_p || (e.receiver && !TREE_OPERAND (t, 1));
+  p->ntoks = 0;
+  p->hash = HOST_WIDE_INT_UC (0xcbf29ce484222325);
+  p->ents = NULL;
+  if (e.receiver && !TREE_OPERAND (t, 1))
+    {
+      cp_macro_mangle_tokens (e.receiver, &p->ntoks, &p->hash, &p->ents);
+      cp_token dot = {};
+      dot.type = e.arrow ? CPP_DEREF : CPP_DOT;
+      vec<cp_token, va_gc> *v = NULL;
+      vec_safe_push (v, dot);
+      cp_macro_mangle_tokens (v, &p->ntoks, &p->hash, &p->ents);
+    }
+  if (e.raw_args_p)
+    cp_macro_mangle_tokens (e.toks, &p->ntoks, &p->hash, &p->ents);
+  return true;
+}
+
+static bool token_vecs_equal_p (vec<cp_token, va_gc> *,
+				vec<cp_token, va_gc> *);
+
+/* Whether the MACRO_EXPR_CALLs A and B are the same call as written (for
+   cp_tree_equal: a redeclaration has its own call).  */
+
+bool
+cp_macro_calls_equal_p (tree a, tree b)
+{
+  if (!cp_tree_equal (TREE_OPERAND (a, 1), TREE_OPERAND (b, 1))
+      || !cp_tree_equal (TREE_OPERAND (a, 2), TREE_OPERAND (b, 2)))
+    return false;
+  if (tree_int_cst_equal (TREE_OPERAND (a, 0), TREE_OPERAND (b, 0)))
+    return true;
+  cp_macro_mangle_parts x, y;
+  if (!cp_macro_call_mangle_parts (a, &x)
+      || !cp_macro_call_mangle_parts (b, &y))
+    return false;
+  late_macro_entry &ex
+    = (*late_macro_table)[tree_to_uhwi (TREE_OPERAND (a, 0))];
+  late_macro_entry &ey
+    = (*late_macro_table)[tree_to_uhwi (TREE_OPERAND (b, 0))];
+  return (x.name == y.name
+	  && x.arrow == y.arrow
+	  && x.scope == y.scope
+	  && x.hashed_p == y.hashed_p
+	  && ex.raw_args_p == ey.raw_args_p
+	  && cp_tree_equal (x.targs, y.targs)
+	  && (TREE_OPERAND (a, 1)
+	      || token_vecs_equal_p (ex.receiver, ey.receiver))
+	  && (!ex.raw_args_p || token_vecs_equal_p (ex.toks, ey.toks)));
+}
+
+/* A hash of the MACRO_EXPR_CALL T that agrees with
+   cp_macro_calls_equal_p, without its object and arguments.  */
+
+hashval_t
+cp_macro_call_hash (tree t)
+{
+  cp_macro_mangle_parts p;
+  if (!cp_macro_call_mangle_parts (t, &p))
+    return tree_to_uhwi (TREE_OPERAND (t, 0));
+  return iterative_hash_host_wide_int (p.hash,
+				       IDENTIFIER_HASH_VALUE (p.name));
+}
+
 /* M8: instantiate the MACRO_EXPR_CALL T: OBJECT and ARGV are its object
    and arguments after substitution of TARGS.  Select the declaration,
    evaluate its implementation on the tokens saved at the call, and parse
@@ -14262,13 +14407,22 @@ token_values_equal_p (tree x, tree y)
 /* Return true if the TOKEN_SEQs A and B hold the same tokens: same kinds
    and same values, in order.  Locations and whitespace are ignored.  */
 
+static bool token_vecs_equal_p (vec<cp_token, va_gc> *,
+				vec<cp_token, va_gc> *);
+
 bool
 token_seqs_equal_p (tree a, tree b)
 {
   if (a == b)
     return true;
-  vec<cp_token, va_gc> *va = TOKEN_SEQ_TOKENS (a);
-  vec<cp_token, va_gc> *vb = TOKEN_SEQ_TOKENS (b);
+  return token_vecs_equal_p (TOKEN_SEQ_TOKENS (a), TOKEN_SEQ_TOKENS (b));
+}
+
+/* The same for the tokens VA and VB.  */
+
+static bool
+token_vecs_equal_p (vec<cp_token, va_gc> *va, vec<cp_token, va_gc> *vb)
+{
   if (vec_safe_length (va) != vec_safe_length (vb))
     return false;
   /* Copies of one value: the constant evaluator compares the arguments
@@ -14331,6 +14485,8 @@ token_needs_space_p (const cp_token &prev, const cp_token &cur)
   return prev.type == CPP_NUMBER || cur.type == CPP_NUMBER;
 }
 
+static void print_token (cxx_pretty_printer *, const cp_token *);
+
 /* Print the tokens of the TOKEN_SEQ SEQ on PP.  */
 
 void
@@ -14342,66 +14498,74 @@ print_token_seq (cxx_pretty_printer *pp, tree seq)
     {
       if (i && token_needs_space_p ((*TOKEN_SEQ_TOKENS (seq))[i - 1], *tok))
 	pp_space (pp);
-      switch (tok->type)
+      print_token (pp, tok);
+    }
+}
+
+/* Print the token TOK on PP.  */
+
+static void
+print_token (cxx_pretty_printer *pp, const cp_token *tok)
+{
+  switch (tok->type)
+    {
+    case CPP_NAME:
+    case CPP_KEYWORD:
+      pp_string (pp, IDENTIFIER_POINTER (tok->u.value));
+      break;
+
+    case CPP_OTHER:
+      /* An interpolator in the operand of a TOKEN_SEQ_EXPR, or the
+	 backslash of one in a nested literal.  */
+      pp_string (pp, tok->u.value ? "\\(...)" : "\\");
+      break;
+
+    case CPP_EOF:
+    case CPP_PRAGMA:
+    case CPP_PRAGMA_EOL:
+      pp_string (pp, "<pragma>");
+      break;
+
+    default:
+      if (tok->u.value == NULL_TREE)
+	pp_string (pp, cpp_type2name (tok->type, tok->flags));
+      else
 	{
-	case CPP_NAME:
-	case CPP_KEYWORD:
-	  pp_string (pp, IDENTIFIER_POINTER (tok->u.value));
-	  break;
-
-	case CPP_OTHER:
-	  /* An interpolator in the operand of a TOKEN_SEQ_EXPR, or the
-	     backslash of one in a nested literal.  */
-	  pp_string (pp, tok->u.value ? "\\(...)" : "\\");
-	  break;
-
-	case CPP_EOF:
-	case CPP_PRAGMA:
-	case CPP_PRAGMA_EOL:
-	  pp_string (pp, "<pragma>");
-	  break;
-
-	default:
-	  if (tok->u.value == NULL_TREE)
-	    pp_string (pp, cpp_type2name (tok->type, tok->flags));
+	  tree v = tok->u.value;
+	  tree suffix = NULL_TREE;
+	  if (TREE_CODE (v) == USERDEF_LITERAL)
+	    {
+	      suffix = USERDEF_LITERAL_SUFFIX_ID (v);
+	      v = USERDEF_LITERAL_VALUE (v);
+	    }
+	  if (TREE_CODE (v) == STRING_CST)
+	    /* String tokens hold their source spelling.  */
+	    pp_string (pp, TREE_STRING_POINTER (v));
 	  else
 	    {
-	      tree v = tok->u.value;
-	      tree suffix = NULL_TREE;
-	      if (TREE_CODE (v) == USERDEF_LITERAL)
+	      pp->set_padding (pp_none);
+	      dump_token_value (pp, v);
+	      pp->set_padding (pp_none);
+	      if (tok->type == CPP_NUMBER && !suffix)
 		{
-		  suffix = USERDEF_LITERAL_SUFFIX_ID (v);
-		  v = USERDEF_LITERAL_VALUE (v);
+		  /* The literal suffix that gives this type.  */
+		  tree type = TYPE_MAIN_VARIANT (TREE_TYPE (v));
+		  if (type == unsigned_type_node)
+		    pp_string (pp, "u");
+		  else if (type == long_integer_type_node)
+		    pp_string (pp, "l");
+		  else if (type == long_unsigned_type_node)
+		    pp_string (pp, "ul");
+		  else if (type == long_long_integer_type_node)
+		    pp_string (pp, "ll");
+		  else if (type == long_long_unsigned_type_node)
+		    pp_string (pp, "ull");
 		}
-	      if (TREE_CODE (v) == STRING_CST)
-		/* String tokens hold their source spelling.  */
-		pp_string (pp, TREE_STRING_POINTER (v));
-	      else
-		{
-		  pp->set_padding (pp_none);
-		  dump_token_value (pp, v);
-		  pp->set_padding (pp_none);
-		  if (tok->type == CPP_NUMBER && !suffix)
-		    {
-		      /* The literal suffix that gives this type.  */
-		      tree type = TYPE_MAIN_VARIANT (TREE_TYPE (v));
-		      if (type == unsigned_type_node)
-			pp_string (pp, "u");
-		      else if (type == long_integer_type_node)
-			pp_string (pp, "l");
-		      else if (type == long_unsigned_type_node)
-			pp_string (pp, "ul");
-		      else if (type == long_long_integer_type_node)
-			pp_string (pp, "ll");
-		      else if (type == long_long_unsigned_type_node)
-			pp_string (pp, "ull");
-		    }
-		}
-	      if (suffix)
-		pp_string (pp, IDENTIFIER_POINTER (suffix));
 	    }
-	  break;
+	  if (suffix)
+	    pp_string (pp, IDENTIFIER_POINTER (suffix));
 	}
+      break;
     }
 }
 
