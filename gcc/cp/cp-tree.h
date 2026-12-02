@@ -7409,6 +7409,7 @@ enum cp_built_in_function {
   CP_BUILT_IN_START_LIFETIME,
   CP_BUILT_IN_DEFINE_BASE,
   CP_BUILT_IN_ADD_BASE,
+  CP_BUILT_IN_TOKEN_PRETTY,
   CP_BUILT_IN_LAST
 };
 
@@ -7443,6 +7444,8 @@ extern int module_dump_id;
 extern int raw_dump_id;
 extern int coro_dump_id;
 extern int tinst_dump_id;
+extern int injection_dump_id;
+extern int class_final_dump_id;
 
 /* Whether the current context is manifestly constant-evaluated.
    Used by the constexpr machinery to control folding of
@@ -9781,6 +9784,20 @@ extern int meta_operator_from_symbol (location_t, const char *);
 extern const char *meta_operator_symbol (location_t, unsigned HOST_WIDE_INT);
 class cxx_pretty_printer;
 extern void print_token_seq (cxx_pretty_printer *, tree);
+/* Dumps (-fdump-lang-injection, -fdump-lang-class-final), in parser.cc.
+   Every hook is guarded by one of the two flags.  */
+extern bool cp_injection_dump_p;
+extern bool cp_class_final_dump_p;
+extern const char *token_seq_pretty_string (tree);
+extern void cp_dump_injection_builtin (const char *, location_t, tree, tree,
+				       const char * = NULL);
+extern void cp_dump_class_member (tree);
+extern void cp_dump_class_touched (tree, location_t = UNKNOWN_LOCATION);
+extern void cp_dump_class_removed (tree, tree, location_t);
+extern void cp_dump_class_base_added (tree, tree, location_t);
+extern void cp_dump_class_set (tree, tree, location_t, int);
+extern void cp_dump_class_final (tree);
+extern const char *cp_dump_caller_name (void);
 /* M3: queued injection.  In constexpr.cc and parser.cc.  */
 extern tree cxx_take_pending_injections (void);
 extern int cxx_decorator_evaluation;

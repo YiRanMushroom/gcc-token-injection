@@ -4665,6 +4665,8 @@ remove_annotation (location_t loc, tree a)
     }
   remove_annotations_if (node, [target] (tree x) { return x == target; });
   record_removal (id, node, loc, removed_annotations);
+  if (cp_class_final_dump_p)
+    cp_dump_class_touched (node, loc);
   return true;
 }
 
@@ -4898,6 +4900,8 @@ cp_meta_remove (location_t loc, tree handle, reflect_kind kind)
 		"removed", decl, cls);
       return false;
     }
+  if (cp_class_final_dump_p)
+    cp_dump_class_removed (cls, field, loc);
   remove_class_member (cls, field);
   record_removal (field, cls, loc);
   if (TREE_CODE (field) == TEMPLATE_DECL)

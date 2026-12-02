@@ -6079,6 +6079,13 @@ cxx_init_decl_processing (void)
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      /* consteval const char *__builtin_token_pretty (info seq):
+	 std::meta::pretty_string_of, the text of the dumps.  */
+      fn = add_builtin_function ("__builtin_token_pretty", ftype,
+				 CP_BUILT_IN_TOKEN_PRETTY,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
     }
 
   make_fname_decl = cp_make_fname_decl;

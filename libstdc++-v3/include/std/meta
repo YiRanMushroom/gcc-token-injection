@@ -987,6 +987,16 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     display_string_of(token __t)
     { return string_view(__builtin_token_stringize(__t._M_info())); }
 
+    /// The same tokens on several lines, as -fdump-lang-injection prints
+    /// them: a new line after ';', '{' and '}', two spaces of indentation
+    /// per brace level (braced lists stay on one line), entity tokens as
+    /// the qualified name of the entity followed by /*entity*/, value
+    /// tokens as their value followed by /*value*/.  For debugging; no
+    /// guarantee that the text can be parsed again.
+    consteval string_view
+    pretty_string_of(token_sequence __s)
+    { return string_view(__builtin_token_pretty(__s._M_info())); }
+
     /// The text of a sequence as it is written in the source.  The
     /// sequence has to be one piece of source text: all of its tokens
     /// written in one file, in order and with nothing left out, none of
@@ -1097,6 +1107,12 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     consteval void
     note_at(token __t, string_view __msg)
     { (void) __builtin_token_seq(11, __t._M_info(), 2, __msg); }
+
+    /// A note at the first token of __t whose text is pretty_string_of(__t):
+    /// shows a sequence a macro made, and where its tokens come from.
+    consteval void
+    note_at(token_sequence __t)
+    { note_at(__t, pretty_string_of(__t)); }
 
     /// Whether a definition of the function, member function,
     /// constructor or destructor (or of the function template) that __r

@@ -167,6 +167,9 @@ struct GTY(()) injected_buffer {
   /* A body given by std::meta::set_body (1) or an initializer given by
      std::meta::set_initializer (2); SITE is the call.  */
   unsigned char set_what;
+  /* With -fdump-lang-class-final: who caused the injection (an
+     IDENTIFIER_NODE), for "added by".  */
+  tree dump_by;
 };
 
 struct cp_token_ident

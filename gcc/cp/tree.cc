@@ -585,6 +585,7 @@ builtin_valid_in_constant_expr_p (const_tree decl)
 	  case CP_BUILT_IN_TOKEN_SEQ:
 	  case CP_BUILT_IN_TOKEN_QUERY:
 	  case CP_BUILT_IN_TOKEN_STRINGIZE:
+	  case CP_BUILT_IN_TOKEN_PRETTY:
 	  case CP_BUILT_IN_QUEUE_INJECTION:
 	  case CP_BUILT_IN_QUEUE_INJECTION_NS:
 	  case CP_BUILT_IN_ANNOTATE:
