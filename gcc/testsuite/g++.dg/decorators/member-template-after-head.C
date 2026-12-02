@@ -11,8 +11,10 @@ struct mark {
   int n;
   consteval void operator()(info f) const { annotate(f, reflect_constant(n)); }
 };
+// The result is template code with the parameters of the member template
+// in scope (decorator-grammar): no template-head of its own.
 consteval token_sequence twice(info) {
-  return ^^{ template <class U> int g(U u) const { return 2 * u; } };
+  return ^^{ int g(U u) const { return 2 * u; } };
 }
 
 template <class T> struct M {

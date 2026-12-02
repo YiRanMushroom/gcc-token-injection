@@ -5775,3 +5775,42 @@ are lost: the decorator's result does not declare 'x'" (warning).
 `std::meta::annotate` does not exist on this branch; annotations it would
 add to a prototype are collected the same way. Only at namespace and class
 scope (the chain of section 5). Test `decorators/annotations-survive.C`.
+
+## Integration of decorator-grammar (integration-6)
+
+decorator-grammar was based on combo2-fixes; merged after annotate and
+template-member-decorators (up to a01a6d23df4). Changes beyond the textual
+merge (commit "Merge fix: decorator-grammar with annotate and member
+decorators"):
+
+- `cp_decorated_class_instantiated` (parser.cc) does, in order: the
+  operations of the class's own decorators of the specialization
+  (`cp_decorated_specialization_ops`: add_members, then, on_instantiation),
+  the void decorators of its members (template-member-decorators), its own
+  void decorators. Void decorators run last (KNOWN_ISSUES 300).
+- define_outside from a decorator of a specialization (after the
+  template-head, a `then` of it, `on_instantiation`): allowed with
+  `-fdecorator-eager-instantiation`, else the own-class error
+  (`cp_spec_define_outside_ok`); injected by `cp_spec_define_outside` into
+  the given namespace or the namespace of the class.
+- The add_members and define_outside of a decorator after the
+  template-head are kept with the prototype they ran on;
+  `cp_remap_proto_tokens` makes entity tokens that name the prototype name
+  the completed specialization (an `add_members` hidden friend taking
+  `const \(cls)&` was a friend of the prototype type before; the branch's
+  test only used `sizeof(\(cls))`).
+- `cp_metaclass_apply_ops` evaluates with `cxx_decorator_evaluation` and
+  `cxx_eval_outermost_constant_expr` (constexpr.cc) marks a non-void
+  immediate call made in a decorator evaluation as one that may have
+  effects (as it did for void ones): `std::meta::annotate` works in
+  decorators that return a result and in `then` / `on_instantiation`
+  metafunctions; `cp_metaclass_chain` collects the prototype's annotations
+  after each decorator, so annotations added by annotate survive
+  replacement. `queue_injection` there is an error (nothing drains it).
+- `decorators/member-template-after-head.C` (template-member-decorators):
+  the replacing decorator's result has no template-head of its own (the
+  result is template code with the member template's parameters in
+  scope, decorator-grammar).
+- Tests: `decorators/merge6-annotate-redefine.C`,
+  `merge6-eager-define-outside.C`, `merge6-own-class-neg.C`,
+  `merge6-member-forms.C`.

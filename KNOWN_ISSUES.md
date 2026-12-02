@@ -1870,11 +1870,27 @@ interface only; the structured interface carries bound elements both ways.
      specialization) may only be member functions, static data members and
      friends, like transformed members (240); `redefine` from a
      metafunction attached by `on_instantiation` is an error.
-305. **`-fdecorator-eager-instantiation` does not exist on this branch**:
-     define_outside per specialization is always an error.
+305. **define_outside per specialization needs
+     `-fdecorator-eager-instantiation`** (integration-6; on the branch it
+     was always an error): from a decorator written after the
+     template-head, a `then` of it, or a metafunction attached by
+     `on_instantiation` it is annotate's own-class rule ("a decorator that
+     runs per instantiation may only change its own class"). With the flag
+     it is injected into the namespace of the class (or the given one) when
+     each specialization is completed, so what it defines depends on the
+     order of instantiation as for void decorators. The tokens of
+     `add_members` and `define_outside` of a decorator after the
+     template-head ran on the per-instantiation prototype: only entity
+     tokens that name the prototype (`\(cls)`) are made to name the
+     specialization; a reflection of the prototype kept in a value (a
+     constant, `reflect_constant(cls)`) still names the prototype.
 306. **define_outside of a member is parsed while the class is
      incomplete** (right after the member, in the enclosing namespace).
 307. **Annotations survive replacement only at namespace and class scope**
      (not at block scope, for decorated class templates' specializations or
-     transformed function templates); `std::meta::annotate` is not on this
-     branch.
+     transformed function templates). Since integration-6 a decorator that
+     returns a `token_sequence` or a `decorator_result` (and a `then` or
+     `on_instantiation` metafunction) is a decorator evaluation:
+     `std::meta::annotate` works there, and what it adds to the prototype
+     is carried like written annotations; `queue_injection` there is an
+     error ("in a decorator that returns a result").

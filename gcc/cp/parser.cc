@@ -39733,10 +39733,21 @@ cp_metaclass_apply_ops (tree fn, tree proto, location_t loc,
     }
   tree result = error_mark_node;
   bool dr = false;
+  /* A decorator evaluation (std::meta::annotate may annotate the prototype:
+     its annotations survive replacement, cp_collect_annotations).  What it
+     queues with queue_injection has no place to go: an error.  */
+  auto no_injections = [loc] ()
+    {
+      if (cxx_take_pending_injections ())
+	error_at (loc, "%<queue_injection%> in a decorator that returns a "
+		  "result; use %<define_outside%> or %<add_members%>, or a "
+		  "decorator that returns %<void%>");
+    };
   {
     processing_template_decl_sentinel ptds;
     cp_evaluated ev;
     iloc_sentinel ils (loc);
+    temp_override<int> ovd (cxx_decorator_evaluation, 1);
     STRIP_ANY_LOCATION_WRAPPER (fn);
     if (TREE_CODE (proto) == TYPE_DECL)
       proto = TREE_TYPE (proto);
@@ -39748,6 +39759,7 @@ cp_metaclass_apply_ops (tree fn, tree proto, location_t loc,
     if (!error_operand_p (call) && void_ok && VOID_TYPE_P (TREE_TYPE (call)))
       {
 	cxx_constant_value (call);
+	no_injections ();
 	return true;
       }
     if (!error_operand_p (call) && drt
@@ -39764,6 +39776,7 @@ cp_metaclass_apply_ops (tree fn, tree proto, location_t loc,
 	  result = cxx_constant_value (call);
       }
   }
+  no_injections ();
   if (error_operand_p (result))
     return false;
   if (dr)
@@ -39777,6 +39790,26 @@ cp_metaclass_apply_ops (tree fn, tree proto, location_t loc,
     }
   ops->safe_push ({ 1, seq, false, NULL_TREE, NULL_TREE });
   return true;
+}
+
+/* A decorator of a specialization of a class template (after the
+   template-head or attached by on_instantiation) returned define_outside:
+   it runs per instantiation, so it may only change its own class unless
+   -fdecorator-eager-instantiation (as for queue_injection into a namespace
+   from a per-instantiation void decorator).  Returns whether it may.  */
+
+static bool
+cp_spec_define_outside_ok (location_t loc)
+{
+  if (flag_decorator_eager_instantiation)
+    return true;
+  auto_diagnostic_group d;
+  error_at (loc, "a decorator that runs per instantiation may only change "
+	    "its own class: %<define_outside%> for a specialization needs "
+	    "%<-fdecorator-eager-instantiation%>");
+  inform (loc, "use a partial specialization and %<std::meta::annotate%>, "
+	  "or %<define_outside%> from a decorator before the template-head");
+  return false;
 }
 
 /* The tokens of PROTO's declaration, as noted (cp_metaclass_note_decl).  */
@@ -39810,16 +39843,23 @@ cp_metaclass_apply (tree fn, tree proto, location_t loc,
       seq = op.tokens;
     else if (op.kind == 0)
       seq = seq ? seq : cp_metaclass_decl_seq (proto);
-    else if (pending && (op.kind == 2 || op.kind == 4))
+    else if (pending && op.kind == 4)
       /* A decorator after the template-head: done when the
 	 specialization is complete (cp_decorated_class_instantiated).  */
       *pending = tree_cons (build_int_cst (integer_type_node, op.kind),
-			    op.kind == 2 ? op.tokens : op.metafn, *pending);
-    else if (pending && op.kind == 3)
+			    op.metafn, *pending);
+    else if (pending && (op.kind == 2 || op.kind == 3))
       {
-	error_at (loc, "%<define_outside%> from a decorator of a "
-		  "specialization needs %<-fdecorator-eager-instantiation%>");
-	return NULL_TREE;
+	/* add_members, define_outside: the tokens name the prototype,
+	   which stands for the specialization (cp_remap_proto_tokens).  */
+	if (op.kind == 3 && !cp_spec_define_outside_ok (loc))
+	  return NULL_TREE;
+	tree v = make_tree_vec (3);
+	TREE_VEC_ELT (v, 0) = op.tokens;
+	TREE_VEC_ELT (v, 1) = TYPE_P (proto) ? TYPE_MAIN_VARIANT (proto) : proto;
+	TREE_VEC_ELT (v, 2) = op.ns;
+	*pending = tree_cons (build_int_cst (integer_type_node, op.kind), v,
+			      *pending);
       }
     else
       {
@@ -40893,6 +40933,8 @@ cp_metaclass_chain (cp_parser *parser, bool member_p, tree proto,
 	  ok = false;
 	  break;
 	}
+      /* What the decorator added with std::meta::annotate.  */
+      cp_collect_annotations (proto);
       location_t fl = EXPR_LOCATION (fn) != UNKNOWN_LOCATION
 		      ? EXPR_LOCATION (fn) : loc;
       for (decorator_op &op : ops)
@@ -41038,6 +41080,49 @@ cp_decorator_define_outside (tree ns, tree tokens, location_t loc)
 
 static void cp_decorated_add_members_now (tree, tree, location_t);
 
+/* TOKENS, the tokens of an operation of a decorator written after the
+   template-head, which ran on the per-instantiation prototype PROTO of the
+   specialization TYPE: the entity tokens that name PROTO name TYPE.  */
+
+static tree
+cp_remap_proto_tokens (tree tokens, tree proto, tree type, location_t loc)
+{
+  vec<cp_token, va_gc> *v = TOKEN_SEQ_TOKENS (tokens);
+  vec<cp_token, va_gc> *r = NULL;
+  for (unsigned i = 0; i < vec_safe_length (v); ++i)
+    {
+      cp_token tok = (*v)[i];
+      if (tok.type == CPP_PREPARSED_EXPR && REFLECT_EXPR_P (tok.u.value))
+	{
+	  tree h = REFLECT_EXPR_HANDLE (tok.u.value);
+	  if (TREE_CODE (h) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (h))
+	    h = TREE_TYPE (h);
+	  if (TYPE_P (h) && TYPE_MAIN_VARIANT (h) == proto)
+	    {
+	      if (!r)
+		r = vec_safe_copy (v);
+	      tree nr = copy_node (tok.u.value);
+	      REFLECT_EXPR_HANDLE (nr) = type;
+	      (*r)[i].u.value = nr;
+	    }
+	}
+    }
+  return r ? REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, r)) : tokens;
+}
+
+/* define_outside (TOKENS, NS) from a decorator of the completed
+   specialization ENTITY (allowed by cp_spec_define_outside_ok): into NS or
+   the namespace that encloses the class.  */
+
+static void
+cp_spec_define_outside (tree entity, tree ns, tree tokens, location_t loc)
+{
+  if (!ns)
+    ns = decl_namespace_context (TYPE_P (entity) ? TYPE_MAIN_DECL (entity)
+				 : entity);
+  cp_decorator_define_outside (ns, tokens, loc);
+}
+
 /* Run the define_outside, on_instantiation and then operations THENS (a
    TREE_LIST in order: purpose 3 define_outside, 5 on_instantiation, null
    then) of the decorators of a declaration on its final ENTITY.  The
@@ -41078,8 +41163,10 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 	else if (op.kind == 2 && spec)
 	  cp_decorated_add_members_now (entity, op.tokens, loc);
 	else if (op.kind == 3)
-	  error_at (loc, "%<define_outside%> for a specialization needs "
-		    "%<-fdecorator-eager-instantiation%>");
+	  {
+	    if (cp_spec_define_outside_ok (loc))
+	      cp_spec_define_outside (entity, op.ns, op.tokens, loc);
+	  }
 	else
 	  error_at (loc, "a metafunction run by %<then%> may return only "
 		    "%<keep%>, %<define_outside%>, %<then%> and, for a class "
@@ -41099,10 +41186,20 @@ cp_decorated_specialization_ops (tree type, tree pending, location_t loc)
 {
   tree thens = NULL_TREE;
   for (tree p = pending; p; p = TREE_CHAIN (p))
-    if (tree_to_shwi (TREE_PURPOSE (p)) == 2)
-      cp_decorated_add_members_now (type, TREE_VALUE (p), loc);
-    else
+    if (tree_to_shwi (TREE_PURPOSE (p)) == 4)
       thens = tree_cons (NULL_TREE, TREE_VALUE (p), thens);
+    else
+      {
+	tree v = TREE_VALUE (p);
+	tree tokens = cp_remap_proto_tokens (TREE_VEC_ELT (v, 0),
+					     TREE_VEC_ELT (v, 1), type, loc);
+	if (tree_to_shwi (TREE_PURPOSE (p)) == 2)
+	  cp_decorated_add_members_now (type, tokens, loc);
+	else
+	  /* define_outside, -fdecorator-eager-instantiation
+	     (cp_metaclass_apply).  */
+	  cp_spec_define_outside (type, TREE_VEC_ELT (v, 2), tokens, loc);
+      }
   if (thens)
     cp_metaclass_run_thens (NULL, 1, nreverse (thens), type, loc, true);
   tree tmpl = CLASSTYPE_TEMPLATE_INFO (type)
@@ -41127,8 +41224,10 @@ cp_decorated_specialization_ops (tree type, tree pending, location_t loc)
 	else if (op.kind == 4)
 	  more = tree_cons (NULL_TREE, op.metafn, more);
 	else if (op.kind == 3)
-	  error_at (eloc, "%<define_outside%> for a specialization needs "
-		    "%<-fdecorator-eager-instantiation%>");
+	  {
+	    if (cp_spec_define_outside_ok (eloc))
+	      cp_spec_define_outside (type, op.ns, op.tokens, eloc);
+	  }
 	else
 	  error_at (eloc, "a decorator of a specialization added by "
 		    "%<on_instantiation%> may return only %<keep%>, "

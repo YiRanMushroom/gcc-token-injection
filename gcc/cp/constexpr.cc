@@ -12120,7 +12120,13 @@ cxx_eval_outermost_constant_expr (tree t, bool allow_non_constant,
 	x = TARGET_EXPR_INITIAL (x);
       tree fndecl = cp_get_callee_fndecl_nofold (x);
       if (fndecl && DECL_IMMEDIATE_FUNCTION_P (fndecl))
-	is_consteval = true;
+	{
+	  is_consteval = true;
+	  /* X2: a decorator that returns a result (token_sequence,
+	     decorator_result) may have effects too (std::meta::annotate).  */
+	  if (manifestly_const_eval == mce_true && cxx_decorator_evaluation)
+	    global_ctx.consteval_block = fndecl;
+	}
       /* Don't try to evaluate a std::vector constructor taking an integer, it
 	 will fail in the 'if (heap_var)' block below after doing all the work
 	 (c++/113835).  This will need adjustment if P3554 is accepted.  Note
