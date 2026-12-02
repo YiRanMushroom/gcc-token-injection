@@ -15766,6 +15766,13 @@ lex_text_into_tokens (location_t loc, const std::string &text,
 		   /*from_stage3=*/true);
   c_lex_text_location = loc;
   c_cpp_lex_only (parse_in, true);
+  /* After the main file has been read the line table is at depth 0, and a
+     long line of TEXT makes the lexer start a new map (LC_RENAME of the
+     last file), which linemap_add refuses at depth 0 ("entering the file
+     for the first time").  The locations are replaced by LOC anyway.  */
+  unsigned saved_depth = line_table->depth;
+  if (!line_table->depth)
+    line_table->depth = 1;
   while (true)
     {
       cp_token tok;
@@ -15775,6 +15782,7 @@ lex_text_into_tokens (location_t loc, const std::string &text,
       tok.location = loc;
       vec_safe_push (dst, tok);
     }
+  line_table->depth = saved_depth;
   c_cpp_lex_only (parse_in, false);
   c_lex_text_location = UNKNOWN_LOCATION;
   free (buf);
