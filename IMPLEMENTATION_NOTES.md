@@ -4313,3 +4313,96 @@ the default, 1 = lexical).  Default mode unchanged.  Tests:
 - A macro declared after the template is not found (ordinary lookup at
   the definition): "macro %qE has not been declared" at the definition.
 - The option does not imply `-fproc-macro`; without it nothing changes.
+
+## Token sequences and macro state in modules
+
+Before: any `TOKEN_SEQ` reaching a CMI (a `^^{...}` literal in an
+exported function body, a default member initializer, a constexpr
+variable) was "sorry, unimplemented: token sequences in modules"; and with
+`-fproc-macro` the CMI carried `MACRO_EXPR_CALL` nodes whose operand 0
+indexes `late_macro_table`, a table private to the translation unit, so an
+importer that instantiated such a template indexed a table that does not
+exist there (ICE in `cp_operator_mark_p`). Now both are streamed with the
+trees that refer to them (`module.cc`, `trees_out::core_vals` /
+`trees_in::core_vals`; helpers in `parser.cc`). Test:
+`g++.dg/modules/tokseq-1_a.C`, `tokseq-1_b.C`.
+
+### Token sequences
+
+- `TOKEN_SEQ`: the token count, then per token one number (kind, keyword,
+  flags and the five bits of `cp_token`), the location, and the value
+  through the tree streamer: identifiers, literals, the `TREE_VEC` of a
+  parse-cache element, the reflection or constant of an entity or value
+  token (`CPP_PREPARSED_EXPR`), `void_node` of a placeholder. A token with
+  `tree_check_p` writes its value and qualifying scope; its deferred access
+  checks are dropped. The reader gives the node a vector of its own (no
+  shared store).
+- `REFLECT_EXPR`: the kind (`REFLECT_EXPR_KIND`, in
+  `base.u.bits.address_space`) was not streamed at all, so every reflection
+  came back as `REFLECT_UNDEF`; it is now written after the operand. This
+  also keeps the kind of parameter, variable and other reflections, which
+  were lost before.
+- Locations: the module location machinery (`state->write_location`), as
+  for expressions. Tokens keep their locations in the importer, so a
+  diagnostic in an expansion points into the module's source ("In module
+  m, imported at u.cpp:2: ... m.cppm:6:14: error: expected
+  primary-expression").
+
+### Macro state of templates (streamed, option 1 of the task)
+
+All state a template body needs at instantiation that is not in its trees
+is in two tables:
+
+- `late_macro_table` (waiting macro calls, rest-of-block regions, operator
+  marks; reached through operand 0 of `MACRO_EXPR_CALL`). Writing a
+  `MACRO_EXPR_CALL` writes the entry as a `TREE_VEC`
+  (`cp_late_macro_entry_tree`: name, lookup result, receiver and argument
+  tokens as `TOKEN_SEQ`s, argument token list, template parameters,
+  explicit template arguments, flags, the `;` token, function parameters
+  in scope, qualifying class). A mark's token range in the pristine buffer
+  (`op_start`, `op_close`) becomes its tokens. The tree is made once per
+  entry (`late_macro_entry_trees`), so the dependency walk and the
+  streaming see the same node. The reader makes a new entry
+  (`cp_late_macro_entry_from_tree`) and puts its index in operand 0.
+- `late_operator_sites` (type-dependent operator expressions of templates:
+  token ranges of the operands, keyed by the expression). An expression
+  that is a site has a bit in `tree_node_bools` (one bit per expression in
+  every CMI) and, after its operands, a `TREE_VEC` of the two operands'
+  tokens and the template parameters (`cp_operator_site_tree`). The reader
+  records it in `late_operator_saved` (`cp_set_operator_site_tree`), which
+  `cp_dependent_operator_site_p`, `cp_dependent_operator_copy` and
+  `cp_operator_macro_instantiate` consult when the expression is not in
+  `late_operator_sites`. Without sites an importer would never select an
+  operator macro inside an imported template (selection is only attempted
+  at sites), so streaming the marks alone would not be enough.
+- The operand tokens of all sites are taken at the end of the parse of a
+  module interface (`cp_save_operator_sites` in `c_parse_file`), while the
+  main token buffer is still alive: a range that crosses into an expansion
+  dereferences tokens of that buffer.
+- In an importer everything behaves as in the defining translation unit:
+  waiting calls expand at instantiation; a mark re-parses the rest of the
+  block when an operator macro is selected (`twice_inc(W{5})` is
+  `5 + 1 * 2 + 10`, not `(5 + 1) * 2 + 10`), also for an operator macro
+  declared only in the importer; positions without a mark (default member
+  initializers) replace the whole expression, as in one translation unit.
+- Bug fixed on the way: the `parms` of a site (`current_template_parms`)
+  was not seen by the GC (the site map is a plain `hash_map`); the list can
+  be replaced (synthesized template parameters) and collected. It is now
+  kept in `late_operator_exprs` with the expression. Writing a CMI with
+  libstdc++ headers in the global module fragment hit it.
+
+### Cost
+
+One bit per expression node in every CMI, plus the tokens of every
+type-dependent operator expression of the module's templates, global
+module fragment included, when the interface is compiled with
+`-fproc-macro`: `cppsyn.gcm` 4.90 MB before, 6.21 MB now (4.81 MB without
+`-fproc-macro`).
+
+### Not covered
+
+Other translation-unit-private tables are not streamed (KNOWN_ISSUES
+245-247): token reflections of imported declarations (X1 `token_refl_*`),
+decorated templates and `class(metafn)` tables (X2), lazily parsed bodies
+of member functions injected into template specializations (M6
+`lazy_injected_bodies`). Header units were not tried.

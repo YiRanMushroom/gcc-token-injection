@@ -44,8 +44,8 @@ was found and a way to reproduce it. All commands assume
    `TOKEN_SEQ_EXPR` has no case in `cp_genericize_r`; whether one can reach
    the gimplifier and ICE there was not established.
 
-6. **Mangling and modules are `sorry`**, and the `sorry` paths have no
-   test. `template <std::meta::info I> struct X { void f () {} };
+6. **Mangling is `sorry`**, and the `sorry` path has no test (modules:
+   fixed, streamed since "Token sequences and macro state in modules"). `template <std::meta::info I> struct X { void f () {} };
    void g () { X<^^{ a }> x; x.f (); }` compiled without reaching the
    mangler in a quick try. All token sequences hash alike as template
    arguments (`iterative_hash_template_arg`), which is correct but slow for
@@ -1543,3 +1543,36 @@ the arguments of an expression macro call that waits (223).
      friend step is off.
 244. **`cp_parser_macro_call_expr_macro_p`** (parser.cc) has no caller
      (older than this mode).
+
+## Token sequences and macro state in modules
+
+Token sequences, `late_macro_table` entries and operator sites are now
+streamed (IMPLEMENTATION_NOTES, last section); item 6 is fixed for
+modules.
+
+245. **Token reflections of imported declarations are empty.** The X1
+     tables (`token_refl_ranges`, `token_refl_minit_*`,
+     `token_refl_delegation_targets`, `metaclass_decl_tokens`) map a
+     declaration to tokens of this translation unit and are not streamed:
+     `function_body_of` / `body_tokens_of` / `member_initializers_of` /
+     `class_definition_of` of an entity from a module behave as for an
+     entity without recorded tokens. Not tried.
+246. **Decorators and `class(metafn)` on templates exported from a module**
+     (`decorated_templates`, `decorated_specializations`,
+     `metaclass_templates`, `decorated_class_voids`) and **lazily parsed
+     bodies of member functions injected into template specializations**
+     (`lazy_injected_bodies`, M6) are translation-unit-private and not
+     streamed. Not tried; an importer that instantiates such a template
+     probably misses the transformation or the body.
+247. **CMI size with `-fproc-macro`**: every type-dependent operator
+     expression of the module's templates, those of the global module
+     fragment included (libstdc++), carries the tokens of its operands
+     (`cppsyn.gcm` 4.90 MB -> 6.21 MB). The tokens are copies, not shared
+     with the token buffer; nothing is written for a module compiled
+     without `-fproc-macro` except one bit per expression.
+248. **Dropped and duplicated details**: the deferred access checks of a
+     token with `tree_check_p` (not expected in token sequence values) are
+     not streamed; a `MACRO_EXPR_CALL` reached from two clusters of one CMI
+     gets two table entries in the importer (harmless). A token sequence
+     read from a module owns its vector (an append in the importer copies
+     it once). Header units were not tried.
