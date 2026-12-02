@@ -5379,3 +5379,62 @@ and `<` follows, so `^^` applies to the template-id
 ### Known limits
 
 KNOWN_ISSUES 282-286.
+
+## Decorators on members of class templates; access of spliced functions
+
+Branch `template-member-decorators` on `a35b6f74241` (integration-5),
+user decisions of 2026-12-02. Tests: `decorators/member-template-void.C`,
+`member-template-neg.C`, `token-injection/splice-access-fn.C`; the
+motivating case is examples/mixin (`vector_mixin<T>` now uses decorators,
+mixin.hpp calls spliced functions directly).
+
+### 1. Void decorators on members of class templates
+
+`template <class T> class M { @mark void f(); };` gave "sorry,
+unimplemented: decorators in a templated entity".
+
+- **Parse** (`cp_parser_decorated_declaration`, `where == 1` with
+  `processing_template_decl` in a class with template info: a class
+  template, a partial specialization, a class nested in one): the member
+  is parsed as written; the new member (`cp_decorated_new_entity`) and the
+  decorators are registered under the class pattern
+  (`decorated_template_members`, `cp_decorated_register_template_member`).
+  All decorators are taken as void here: whether a call returns void may
+  depend on the template parameters (a lambda in the operand,
+  `mixin::inject{ .predicate = [](info) consteval {...} }`).
+- **Run**: `cp_decorated_class_instantiated` (end of
+  `instantiate_class_template`) runs, in the order of declaration, the
+  decorators of each registered member on the member of the instantiation
+  (`cp_decorated_instantiated_member`: same `DECL_TI_TEMPLATE` for
+  functions and static data members, same name for data members), with the
+  decorator expressions substituted with the class's arguments, then the
+  void decorators of the class itself (so a class decorator sees what the
+  member decorators annotated). Once per specialization, when it is
+  completed.
+- A decorator whose call (after substitution) does not return void:
+  "decorators that replace a member of a class template are not
+  implemented yet", at the instantiation. A replacing decorator would have
+  to add members to a complete class.
+- They run per instantiation (`cp_metaclass_run_void` with `member_p`):
+  injecting into a namespace is the error of "annotate and query-driven
+  completion" (unless `-fdecorator-eager-instantiation`); `annotate` on the
+  member (or anything) is the intended use.
+- Decorated member templates (`@d template <class U> void g(U);`), nested
+  classes and member typedefs of class templates: "not implemented yet".
+
+### 2. A spliced member function is not access-checked
+
+[class.access.base]/5: a member designated by a splice-expression is
+accessible. `s.[: r :]` for a private data member was not checked (no
+member lookup), but `[: r :]()` and `s.[: r :]()` for a private member
+function were: `build_over_call` checks the access of the selected
+function. The call whose callee is a splice (the token before `(` is `:]`)
+is now built under `dk_no_check` (cp_parser_postfix_expression); in a
+template the `CALL_EXPR` is marked `CALL_EXPR_SPLICE_P` (TREE_LANG_FLAG_1)
+and `tsubst_expr` does the same at the instantiation, for non-dependent and
+dependent reflections. `reflect/*` before and after: see the report of the
+branch (no change in its results).
+
+### Known limits
+
+KNOWN_ISSUES 287-291.

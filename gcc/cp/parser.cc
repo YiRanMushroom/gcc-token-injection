@@ -41064,10 +41064,8 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
       tree mark = cp_decorated_mark (where);
       cp_parser_member_declaration (parser);
       tree entity = cp_decorated_new_entity (where, mark);
-      if (!entity)
-	error_at (loc, "a decorator must be followed by a declaration");
-      else if (!DECL_P (entity) || TREE_CODE (entity) == TEMPLATE_DECL
-	       || TREE_CODE (entity) == TYPE_DECL)
+      if (!entity || !DECL_P (entity) || TREE_CODE (entity) == TEMPLATE_DECL
+	  || TREE_CODE (entity) == TYPE_DECL)
 	error_at (loc, "decorators on this member of a class template are "
 		  "not implemented yet");
       else
