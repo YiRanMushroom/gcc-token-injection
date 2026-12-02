@@ -5379,3 +5379,114 @@ and `<` follows, so `^^` applies to the template-id
 ### Known limits
 
 KNOWN_ISSUES 282-286.
+
+## deannotate, allow_duplicates, at_runtime
+
+Branch `annotate-extras` on `a35b6f74241`, user decisions of 2026-12-02.
+Tests: `decorators/deannotate-basic.C`, `deannotate-neg.C`,
+`at-runtime-basic.C`, `at-runtime-dup.C`, `at-runtime-tu.C` (+
+`at-runtime-tu2.cc`), `at-runtime-neg.C`.
+
+### 1. `std::meta::deannotate (info entity, info value)`
+
+`<meta>` wrapper of `__builtin_deannotate` (`CP_BUILT_IN_DEANNOTATE`,
+evaluated by `cxx_eval_annotate` with the builtin code; the removal is
+`cp_deannotate_entity` in reflect.cc, a function of its own next to
+`cp_annotate_entity` so that the changes to annotate stay small).
+
+- Removes **every** annotation of the entity equal to `value`: same type
+  and the same value (`cp_tree_equal` of the evaluated constants, the
+  duplicate check of annotate; `value` is converted like the operand of
+  `[[=v]]` on a dummy declaration first, so `reflect_constant (3L)` does
+  not remove `[[=3]]`). Annotations written in the source and ones added
+  by annotate alike; none there: nothing.
+- Same entities, same places and same errors as annotate ("'deannotate'
+  not evaluated from 'consteval' block, decorator or macro", "first
+  argument of 'deannotate' does not represent ...", "second argument of
+  'deannotate' does not represent a value"); never in a speculative
+  evaluation; the evaluation is state-dependent.
+- A class is completed first (as `annotations_of` does), so the
+  annotations an instantiation brings, and those its decorators add, are
+  there to be removed.
+- The attribute chain may be shared (variants of a class, declarations):
+  it is not changed in place; the part up to the last matching annotation
+  is copied without the matching ones, the rest is shared; every variant
+  that had the old chain gets the new one.
+- Visible to every later query; values computed before keep their answers
+  (KNOWN_ISSUES 282).
+- Class templates: not annotatable on this base (KNOWN_ISSUES 284), so
+  not deannotatable either (287).
+
+### 2. `annotate (info entity, info value, bool allow_duplicates = false)`
+
+With `true` the wrapper calls `__builtin_annotate_dup`
+(`CP_BUILT_IN_ANNOTATE_DUP`): `cp_annotate_entity` gets a defaulted
+`allow_dup` argument that skips the equality check, and the annotation is
+always added. `deannotate` then removes all equal ones (one rule, the
+simplest to explain).
+
+### 3. `std::meta::at_runtime (token_sequence stmts, bool allow_duplicates = true)`
+
+The statements run during the dynamic initialization of the translation
+unit, in no guaranteed order (relative to each other and to the other
+initializers).
+
+- **Where**: wherever `queue_injection` is allowed (consteval block,
+  decorator, macro; not in a speculative evaluation): elsewhere
+  "'at_runtime' not evaluated from 'consteval' block, decorator or macro".
+  Also from a **per-instantiation decorator of a class template**, which
+  otherwise may only change its own class: at_runtime declares no visible
+  entity (the variable below cannot be named, is not found by lookup nor
+  by `members_of`, and has internal linkage), so nothing that the rest of
+  the program can observe at compile time depends on the order of
+  instantiation; only the order in which the statements run could, and
+  that order is unspecified anyway. A specialization's decorator runs once
+  per specialization, so its statements are queued once per
+  specialization per translation unit.
+- **How**: `cxx_eval_at_runtime` puts `COMPOUND_EXPR (ns, seq)` on the
+  evaluation's injection queue with `allow_duplicates` as the
+  `TREE_PURPOSE`; when the evaluation succeeds,
+  `cxx_eval_outermost_constant_expr` moves these entries out of the queue
+  to `cp_queue_at_runtime` (parser.cc), which copies the tokens (the store
+  of a sequence can be appended to later) and keeps them in order. The
+  drains of `queue_injection` never see them, which is why the
+  per-instantiation rule does not apply. A failed evaluation queues
+  nothing.
+- **Duplicates**: with `allow_duplicates == false`, nothing if a token
+  sequence equal to this one (`token_seqs_equal_p`, the `==` of token
+  sequences, bound elements included) was queued by at_runtime before in
+  the translation unit (with either value of the flag); with `true` (the
+  default) every call runs. The asymmetry with annotate is deliberate:
+  annotations are a set (an equal one adds nothing, so annotate checks by
+  default); at_runtime statements are actions (they run each time unless
+  asked otherwise).
+- **Emission**: `cp_emit_at_runtime` (parser.cc), called when the parser
+  reaches the end of the translation unit and in each round of
+  `c_parse_final_cleanups` after `instantiate_pending_templates` (for a
+  decorator of a specialization instantiated there), parses each queued
+  sequence, wrapped, with `cp_inject_into_namespace`:
+
+  ```cpp
+  [[maybe_unused]] static const bool __at_runtime.N = ([] { STMTS } (), true);
+  ```
+
+  The wrapper is lexed by `lex_text_into_tokens` and its placeholder
+  identifier replaced by `__at_runtime.N`, which cannot be written; the
+  `namespace_members_of` walker skips variables named `__at_runtime.*`.
+  The variables come last in the translation unit, so in this
+  implementation they run after the other dynamic initializers of the
+  translation unit, in the order of the calls (not guaranteed).
+- **Names** in the statements are looked up at the end of the translation
+  unit in the namespace of the function whose evaluation queued them
+  (`decl_namespace_context` of the consteval block's lambda or of the
+  decorator): a consteval block in `namespace ns` finds `ns::x` as `x`; a
+  decorator defined in `lib` finds the names of `lib`. Entities of the
+  calling context are best interpolated (`\(r)`).
+- **Diagnostics**: the buffer of the wrapped tokens is marked
+  (`injected_buffer::at_runtime`, reported by `next_token_injection_site`),
+  so an error in the statements is reported at the token and followed by
+  "in code queued by at_runtime here" at the call.
+
+### Known limits
+
+KNOWN_ISSUES 287-290.

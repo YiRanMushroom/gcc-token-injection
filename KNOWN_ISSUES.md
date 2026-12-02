@@ -1797,3 +1797,16 @@ interface only; the structured interface carries bound elements both ways.
 286. **Per-specialization void decorators of function and variable
      templates still inject anywhere**: the "only its own class" rule is
      for class templates.
+
+## deannotate, allow_duplicates, at_runtime (2026-12-02)
+
+287. **deannotate is not supported on class templates** (they are not
+     annotatable on this base either, 284); a specialization can be
+     deannotated.
+288. **at_runtime statements see the names of the namespace of the code
+     that queued them, at the end of the translation unit**: not the local
+     names of a block-scope consteval block, unless interpolated.
+289. **at_runtime in a module interface or header unit** is untested; the
+     variables are made where the translation unit is parsed.
+290. **at_runtime (seq, false) compares with every sequence queued in the
+     translation unit**, linearly.
