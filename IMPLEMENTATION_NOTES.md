@@ -5655,7 +5655,11 @@ reflects the prototype of the declaration.
 - Tests: `decorators/decorator-macro.C`, `neg-decorator-macro.C`.
 
 ### 5. Structured decorator results
-(Branch `on-finalize`: `then` is renamed `on_finalize`, there are no voiddecorators, and `on_class_completing`, `on_definition`, `on_derived` areadded: see "No void decorators; on_finalize, on_class_completing,on_definition, on_derived" at the end.)
+
+(Branch `on-finalize`: `then` is renamed `on_finalize`, there are no void
+decorators, and `on_class_completing`, `on_definition`, `on_derived` are
+added: see "No void decorators; on_finalize, on_class_completing,
+on_definition, on_derived" at the end.)
 
 User decision. `<meta>`:
 
