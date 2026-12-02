@@ -74,3 +74,32 @@ placement ()
   return r;
 }
 static_assert (placement () == 34103);
+
+// Array form: K() and K(int = 1) are both default constructors.
+struct K
+{
+  int v;
+  constexpr K () : v (7) {}
+  constexpr K (int v = 1) : v (v) {}
+};
+
+consteval info
+ctor0 (info cls)
+{
+  for (info m : members_of (cls, access_context::unchecked ()))
+    if (is_constructor (m) && parameters_of (m).empty ())
+      return m;
+  return info ();
+}
+
+constexpr int
+array (int n)
+{
+  K *p = new [:ctor0 (^^K):][n];
+  int s = 0;
+  for (int i = 0; i < n; ++i)
+    s += p[i].v;
+  delete[] p;
+  return s;
+}
+static_assert (array (3) == 21);

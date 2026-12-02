@@ -48,6 +48,7 @@ template <info C, typename... A>
 auto *make_at (void *buf, A... a) { return ::new (buf) [:C:](a...); }
 template <typename T> S *dep_args (T t) { return new [:s_ll:](t, t); }
 template <typename T> S *dep_targs () { return new [:s_t:]<T>(T (), 5); }
+template <info C, typename T> auto *dep_both () { return new [:C:]<T>(T (), 6); }
 
 int
 main ()
@@ -81,6 +82,10 @@ main ()
   delete p;
   p = dep_targs<double> ();
   if (last != 3 || p->a != sizeof (double) || p->b != 5)
+    __builtin_abort ();
+  delete p;
+  p = dep_both<s_t, short> ();
+  if (last != 3 || p->a != sizeof (short) || p->b != 6)
     __builtin_abort ();
   delete p;
 }
