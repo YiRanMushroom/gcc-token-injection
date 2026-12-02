@@ -1,4 +1,4 @@
-// Decorators on members of class templates: replacing decorators and decorated member templates are not implemented; a void decorator on a member runs per instantiation and may not inject into a namespace
+// Decorators on members of class templates: replacing decorators (also before the template-head of a member template) are not implemented; a void decorator on a member runs per instantiation and may not inject into a namespace
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -14,7 +14,7 @@ consteval void to_namespace(info) {
 
 template <class T> struct A {
   @replace void f();                    // { dg-error "decorators that replace a member of a class template are not implemented yet" }
-  @mark template <class U> void h(U);   // { dg-error "not implemented yet" }
+  @replace template <class U> void h(U);  // { dg-error "decorators that replace a member of a class template are not implemented yet" }
   @to_namespace void k();
 };
 A<int> a;

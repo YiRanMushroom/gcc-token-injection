@@ -1804,10 +1804,13 @@ interface only; the structured interface carries bound elements both ways.
      implemented**; the error comes at the instantiation of the class (none
      if the class is never instantiated), also when the decorator clearly
      returns a token sequence.
-288. **Decorated member templates, nested classes and member typedefs of
-     class templates** are errors ("not implemented yet"); members of an
-     explicit specialization of a class template are ordinary members of a
-     plain class.
+288. **Decorated nested classes, member class templates and member
+     typedefs of class templates** are errors ("not implemented yet");
+     members of an explicit specialization of a class template are
+     ordinary members of a plain class.  A void decorator after the
+     template-head of a member function template runs only for
+     specializations that are used (selected by a call, named, address
+     taken), not for one only reflected (`^^M<int>::h<long>`).
 289. **A decorator on a member of a class template cannot inject into its
      class** (`queue_injection (cls, ...)` is for the class's own
      decorator) nor into a namespace (per instantiation).

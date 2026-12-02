@@ -40462,13 +40462,20 @@ cp_decorated_register_template_member (tree cls, tree member, tree voids,
 static tree
 cp_decorated_instantiated_member (tree type, tree pm)
 {
-  tree ptmpl = (DECL_LANG_SPECIFIC (pm) && DECL_TEMPLATE_INFO (pm)
+  tree ptmpl = (TREE_CODE (pm) != TEMPLATE_DECL
+		&& DECL_LANG_SPECIFIC (pm) && DECL_TEMPLATE_INFO (pm)
 		? DECL_TI_TEMPLATE (pm) : NULL_TREE);
   for (tree d = TYPE_FIELDS (type); d; d = DECL_CHAIN (d))
     {
       if (TREE_CODE (d) != TREE_CODE (pm))
 	continue;
-      if (ptmpl)
+      if (TREE_CODE (pm) == TEMPLATE_DECL)
+	{
+	  /* A member template: the partial instantiation of PM.  */
+	  if (most_general_template (d) == most_general_template (pm))
+	    return d;
+	}
+      else if (ptmpl)
 	{
 	  if (DECL_LANG_SPECIFIC (d) && DECL_TEMPLATE_INFO (d)
 	      && DECL_TI_TEMPLATE (d) == ptmpl)
@@ -41051,7 +41058,6 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
      decorators run per instantiation of the enclosing class, on the
      instantiated member (cp_decorated_class_instantiated).  */
   if (where == 1 && processing_template_decl
-      && !cp_lexer_next_token_is_keyword (parser->lexer, RID_TEMPLATE)
       && current_class_type
       && CLASSTYPE_TEMPLATE_INFO (current_class_type))
     {
@@ -41064,8 +41070,10 @@ cp_parser_decorated_declaration (cp_parser *parser, int where)
       tree mark = cp_decorated_mark (where);
       cp_parser_member_declaration (parser);
       tree entity = cp_decorated_new_entity (where, mark);
-      if (!entity || !DECL_P (entity) || TREE_CODE (entity) == TEMPLATE_DECL
-	  || TREE_CODE (entity) == TYPE_DECL)
+      if (!entity || !DECL_P (entity) || TREE_CODE (entity) == TYPE_DECL
+	  || (TREE_CODE (entity) == TEMPLATE_DECL
+	      && !DECL_FUNCTION_TEMPLATE_P (entity)
+	      && !variable_template_p (entity)))
 	error_at (loc, "decorators on this member of a class template are "
 		  "not implemented yet");
       else

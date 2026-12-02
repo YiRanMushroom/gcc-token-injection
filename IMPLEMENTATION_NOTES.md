@@ -5384,6 +5384,7 @@ KNOWN_ISSUES 282-286.
 
 Branch `template-member-decorators` on `a35b6f74241` (integration-5),
 user decisions of 2026-12-02. Tests: `decorators/member-template-void.C`,
+`member-template-handler.C`, `member-template-after-head.C`,
 `member-template-neg.C`, `token-injection/splice-access-fn.C`; the
 motivating case is examples/mixin (`vector_mixin<T>` now uses decorators,
 mixin.hpp calls spliced functions directly).
@@ -5419,8 +5420,26 @@ unimplemented: decorators in a templated entity".
   injecting into a namespace is the error of "annotate and query-driven
   completion" (unless `-fdecorator-eager-instantiation`); `annotate` on the
   member (or anything) is the intended use.
-- Decorated member templates (`@d template <class U> void g(U);`), nested
-  classes and member typedefs of class templates: "not implemented yet".
+- **Member templates, decorator before the template-head**
+  (`@record{1} template <info target> int handler() const;` in a class
+  template): runs once per instantiation of the class, on the member
+  template of that specialization (a reflection of `M<int>::handler`, a
+  template; found by `most_general_template`); member function and
+  variable templates. The motivating use, recording the template on its
+  class, `annotate (parent_of (tmpl), reflect_constant (entry{ .handler =
+  tmpl }))`, then `m.template [: e.handler :]<^^x>()` and `substitute
+  (e.handler, {...})` (`member-template-handler.C`, also for a plain class,
+  where round 3 already ran it once at the definition). A replacing
+  decorator there is the error above.
+- **Member templates, decorator after the template-head** (`template
+  <class U> @d int h(U) const;`): already worked inside class templates
+  through the round 2/3 path (`cp_parser_single_declaration`,
+  `cp_decorated_register`): a void one runs per used specialization of the
+  member template, a replacing one transforms each specialization
+  (`member-template-after-head.C`).
+- Nested classes, member class templates and member typedefs of class
+  templates: "decorators on this member of a class template are not
+  implemented yet".
 
 ### 2. A spliced member function is not access-checked
 
