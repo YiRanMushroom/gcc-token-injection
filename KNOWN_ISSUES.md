@@ -2267,10 +2267,17 @@ Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
 Branch `set-init-2` (IMPLEMENTATION_NOTES "set_initializer: static data
 members, specializations, default arguments").
 
-386. **Static data members without an in-class initializer** are still
+430. ~~**Static data members without an in-class initializer** are still
    decorated after their member-declaration: set_initializer cannot add an
-   in-class initializer to `@d static inline int x;` ("is not open").
-387. **Specializations are frozen once instantiated**: the initializer of a
+   in-class initializer to `@d static inline int x;` ("is not open").~~
+   Resolved: an `inline` or `constexpr` static data member (or static
+   data member template) declared without an initializer is decorated
+   before its absent initializer and set_initializer gives it one. A
+   non-inline `static int x;` stays not open ("declared in its class
+   without 'inline', so an initializer belongs to its definition outside
+   the class"); its decorated out-of-class definition `@d int S::x;` is
+   decorated like a namespace-scope variable.
+431. **Specializations are frozen once instantiated**: the initializer of a
    static data member of a class template specialization can be set until
    it is instantiated (a use as a constant earlier in the class, e.g. an
    array bound, instantiates it before the member decorators run); the
@@ -2302,10 +2309,6 @@ members, specializations, default arguments").
 392. **parameters_of a function template** gives its pattern's parameters
    with `-fmetaclass` (needed by decorators before the template-head), an
    extension of P2996.
-393. **Decorators directly on parameters** are still not supported.
-
-## Dumps: -fdump-lang-injection, -fdump-lang-class-final, pretty_string_of (2026-12-02)
-
 410. **A macro's record follows its evaluation**: the record carries the
    expansion, so what the evaluation did (`queue_injection`, `annotate`,
    `native_call` ...) is recorded first, one level deeper. Decorator and
@@ -2351,3 +2354,15 @@ members, specializations, default arguments").
 380. **Base commit**: `token-injection/remove-visibility.C` fails on
    `083f23b5837` already (two `static_assert (is_open (...))` at lines 65
    and 70); not touched here.
+432. **Decorators directly on parameters** are still not supported.
+433. **has_definition sees only what was parsed so far**: a decorator cannot
+   know that a definition outside the class follows (`static int y;` is
+   false at the class's decorators even if `int S::y = 2;` comes later);
+   the useful check is "not defined in the declaration". A class is not
+   defined while it is being defined (its own decorators, its work queue).
+   `has_definition` is in the token-injection part of `<meta>`
+   (`-ftoken-injection`, implied by `-fmetaclass`).
+434. **is_inline** is in the token-injection part of `<meta>`
+   (`-ftoken-injection`); it reads GCC's `DECL_DECLARED_INLINE_P` (plus
+   `DECL_DELETED_FN`), so it follows GCC's implicit marking of inline
+   functions.

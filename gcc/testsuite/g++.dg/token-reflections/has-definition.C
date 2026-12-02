@@ -55,4 +55,5 @@ consteval { (void) function_body_of(^^S::in); }
 consteval { (void) function_body_of(^^f3); }	// { dg-error "function has no body written in this translation unit" }
 
 int v;
-constexpr bool b = has_definition(^^v);	// { dg-error "reflection does not represent a function" }
+static_assert(has_definition(^^v));
+constexpr bool b = has_definition(^^int);	// { dg-error "reflection does not represent an entity that has a definition" }

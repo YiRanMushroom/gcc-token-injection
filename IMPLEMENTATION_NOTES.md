@@ -7381,7 +7381,7 @@ parameters of its pattern with `-fmetaclass` (extension).
 
 | Point | Choice |
 |---|---|
-| Static data member without an in-class initializer (`@d static inline int x;`) | unchanged: decorated after the member-declaration; `set_initializer` cannot add an in-class initializer ("is not open") |
+| Static data member without an in-class initializer | `inline` or `constexpr` (`@d static inline int x;`, also a static data member template): begun with `start_initialized_static_member` and decorated before the absent initializer (`cp_parser_static_member_initializer` with `written` false; `cp_parser_init_declarator` with `member_p` for templates), so `set_initializer` adds one and `initializer_tokens_of` is empty before; without one it is finished as before (`DECL_INITIALIZED_IN_CLASS_P` cleared). A non-inline `static int x;` (a declaration; its definition is outside the class) is decorated after its member-declaration and `set_initializer` says "'S::x' is not open: it is declared in its class without 'inline', so an initializer belongs to its definition outside the class (decorate that one)". A decorated out-of-class definition `@d int S::x;` is a namespace-scope init-declarator: decorated before its initializer, all three forms allowed (`open_var_in_class` false). Members of class templates (`@d static inline T y;`) work per specialization as other static data members |
 | `( ... )` for a static data member initialized in its class | rejected (brace-or-equal-initializer only), as for NSDMIs; allowed for a static data member specialization (its definition may be out of class) |
 | NSDMI of a specialization | settable while the specialization is being instantiated (the decorators of its members, its own, on_instantiation, its work queue); after `finish_struct_1` "already parsed (its class is complete)", though GCC instantiates it lazily |
 | Static data member of a specialization | open until its initializer is instantiated (the rule of variable template specializations), not only while the class is instantiated |
@@ -7392,6 +7392,96 @@ parameters of its pattern with `-fmetaclass` (extension).
 
 KNOWN_ISSUES 363, 368 (resolved), 386-393.
 
+
+## has_definition for every entity
+
+Branch `set-init-2` (user decision 2026-12-02). `std::meta::has_definition`
+(`<meta>`, with `-ftoken-injection`, implied by `-fmetaclass`; it does not
+need `-ftoken-reflections`) answered only for functions and threw
+otherwise. It is now `__builtin_token_query (6, r)` returning 1, 0 or -1
+(`cp_has_definition`, parser.cc); `<meta>` throws "reflection does not
+represent an entity that has a definition" for -1. Tests:
+`g++.dg/decorators/has-definition-entities.C`,
+`has-definition-together.C`; `token-reflections/has-definition.C` updated
+(a variable no longer throws).
+
+| Reflection of | `has_definition` |
+|---|---|
+| function, function template | as before: `DECL_INITIAL` (a body parsed, being parsed, or about to be parsed: a definition whose decorators run after `start_function`), deleted, defaulted, or an in-class body waiting (`DECL_PENDING_INLINE_P`); a specialization not instantiated: its template's |
+| variable at namespace or block scope | not `DECL_EXTERNAL`, or initialized, or inline: `int g;` true, `extern int g;` false, `extern int g = 1;` true |
+| static data member | inline (also `constexpr`, C++17) or defined outside the class (`!DECL_IN_AGGR_P`, the test `instantiate_decl` uses): `static int y;` false until `int S::y = 2;`, `static const int k = 1;` false, `static inline int x;` true |
+| variable template, specialization of a variable template or of a static data member not instantiated yet | the pattern (most general template) |
+| class, union | complete (`COMPLETE_TYPE_P`); **false while it is being defined** (in its member-specification, its decorators at the closing brace, its work queue), consistent with `is_complete_type`; an implicit instantiation not done yet: the most specialized partial specialization or the primary template is defined; an explicit specialization only declared: false |
+| enumeration | complete and not opaque (`enum class E : int;` false until `{ ... }`) |
+| class template | its primary pattern is defined |
+| alias, alias template, namespace, namespace alias, concept, non-static data member, enumerator | true (always definitions) |
+| anything else (types that are not classes or enumerations, values, objects, parameters, bases, annotations, data member descriptions) | -1: throws |
+
+Inside the decorators of the declaration being decorated, the declaration
+counts as seen so far: `@d int f() { ... }` true (`start_function` has
+run), `@d int f();` false, `@d int v = 1;` true, `@d extern int x;` false,
+`@d static inline int a;` true, `@d static int b;` false, a class at its
+closing brace false.
+
+The query reads state that changes while the translation unit is parsed,
+so it marks the evaluation state-dependent (`cxx_constexpr_state_dependent`,
+constexpr.cc): before, `static_assert(!has_definition(^^f)); void f() { }
+static_assert(has_definition(^^f));` failed because the call of
+`has_definition(^^f)` was cached.
+
+The use case (`has-definition-together.C`): a class decorator that widens
+`static int y;` to `static long y;` (remove + add_members). Without a
+check, the out-of-class definition `int S::y = 2;` gets GCC's "conflicting
+declaration 'int S::y'" at the definition, with the note "previous
+declaration as 'long int S::y'" pointing into the decorator's token
+sequence (the `\id(...)` token). With `if (!has_definition(m)) throw
+"...the declaration and the definition must be together..."` the error is
+given at the decorated class (an uncaught exception at the decorator), and
+`static inline int y = 3;` is widened.
+
+| Point (brief silent) | Choice |
+|---|---|
+| Class being defined | false until complete (like `is_complete_type`); member functions defined in the class are already true |
+| Non-static data members, enumerators, concepts | true (their declarations are definitions) |
+| Fundamental and other non-class types | throw (no definition to speak of) |
+
+KNOWN_ISSUES 378.
+
+## is_inline
+
+Branch `set-init-2` (user decision 2026-12-02). `consteval bool
+std::meta::is_inline(info)` (`<meta>`, with `-ftoken-injection`):
+`__builtin_token_query (15, r)` (`cp_is_inline`, parser.cc). Test:
+`g++.dg/decorators/is-inline.C`.
+
+| Reflection of | `is_inline` | Bit used |
+|---|---|---|
+| function | inline function | `DECL_DECLARED_INLINE_P \|\| DECL_DELETED_FN` |
+| variable, static data member | inline variable | `DECL_INLINE_VAR_P` (declared `inline`, or a `constexpr` static data member in C++17 and later) |
+| function template, variable template | by the pattern (`DECL_TEMPLATE_RESULT`) | as above |
+| namespace | inline namespace | `DECL_NAMESPACE_INLINE_P` |
+| anything else (types, values, parameters, ...) | false | |
+
+`DECL_DECLARED_INLINE_P` after GCC's own marking is set for: the `inline`
+specifier, `constexpr` and `consteval` functions, functions (also friends
+and lambda call operators) defined in their class, members defaulted in
+their class, implicitly declared special members (`implicitly_declare_fn`),
+a declared member function that `set_body` defines in its class;
+specializations copy it from their template. Where it differs from the
+standard ("inline function", [dcl.inline], [dcl.fct.def.delete]): none
+found. A deleted function is implicitly inline; GCC sets the bit for
+`= delete` in `cp_finish_decl`, after `grokfndecl` has set
+`DECL_DELETED_FN`, so `|| DECL_DELETED_FN` only covers that interval
+(and keeps the answer right if the marking changes). Inside decorators the answer is already known
+(decorators run after the declarator: before a function's body, before a
+variable's initializer).
+
+| Point (brief silent) | Choice |
+|---|---|
+| Reflections that are not variables, functions or namespaces | false, as the neighbouring predicates (`is_deleted`, `is_defaulted`) |
+| Placement | `<meta>` over `__builtin_token_query` (like `has_definition`), not a gperf metafunction |
+
+KNOWN_ISSUES 379.
 
 ## std::meta::remove and std::meta::is_open
 

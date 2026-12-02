@@ -9832,6 +9832,9 @@ extern bool next_token_injection_site (int *, location_t *, tree *,
 extern bool cp_set_body (location_t, tree, tree);
 extern bool cp_set_initializer (location_t, tree, tree);
 extern bool cp_set_init_pending_p (tree);
+extern int cp_has_definition (tree);
+extern int cp_is_inline (tree);
+extern void cxx_constexpr_state_dependent (const struct constexpr_ctx *);
 extern bool cp_open_default_argument_p (tree);
 extern tree cp_set_nsdmi_instantiate (tree);
 extern bool cp_entity_open_p (tree);
