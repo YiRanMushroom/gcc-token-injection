@@ -5888,6 +5888,16 @@ cp_inject_into_namespace (tree ns, cp_token_cache *cache)
   input_location = saved_loc;
 }
 
+/* X2: queue_injection (cls, seq) evaluated outside a decorator of the
+   class CLS.  */
+
+static void
+cp_class_injection_error (location_t loc, tree cls)
+{
+  error_at (loc, "%<queue_injection%> into the class %qT is allowed only "
+	    "from a decorator of that class", cls);
+}
+
 /* Parse the token sequences in QUEUE, which the consteval block that has
    just been evaluated queued, as if they followed the block.  MEMBER_P is
    true if the block is a member-declaration.  */
@@ -5903,6 +5913,11 @@ cp_parser_drain_injections (cp_parser *parser, tree queue, bool member_p)
       tree seq = TREE_OPERAND (e, 1);
       if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
 	continue;
+      if (ns && TYPE_P (ns))
+	{
+	  cp_class_injection_error (EXPR_LOCATION (e), ns);
+	  continue;
+	}
       cp_token_cache *cache
 	= cp_materialize_injection (seq, EXPR_LOCATION (e), !ns && member_p);
       if (ns)
@@ -6344,6 +6359,11 @@ cp_inject_at_instantiation (tree queue, bool member_p, tree args)
       tree seq = TREE_OPERAND (e, 1);
       if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
 	continue;
+      if (ns && TYPE_P (ns))
+	{
+	  cp_class_injection_error (EXPR_LOCATION (e), ns);
+	  continue;
+	}
       cp_token_cache *cache
 	= cp_materialize_injection (seq, EXPR_LOCATION (e), !ns && member_p);
       if (ns)
@@ -38885,6 +38905,66 @@ cp_metaclass_split_void (tree exprs, tree *voids, location_t loc)
   return r;
 }
 
+/* X2: parse CACHE, what a decorator of the complete class CLS queued with
+   queue_injection (cls, seq), as member declarations of CLS, which is
+   reopened for that (like cp_decorated_parse_class).  Only friend
+   declarations may be added (they do not change the layout); a friend
+   function defined there is a hidden friend that argument-dependent
+   lookup finds.  */
+
+static void
+cp_inject_into_class (tree cls, cp_token_cache *cache)
+{
+  if (!cache)
+    return;
+  location_t saved_loc = input_location;
+  ++function_depth;
+  push_to_top_level ();
+  tree ns = decl_namespace_context (cls);
+  push_nested_namespace (ns);
+  push_nested_class (cls);
+  bool saved_def = TYPE_BEING_DEFINED (cls);
+  TYPE_BEING_DEFINED (cls) = 1;
+  tree saved_fields = TYPE_FIELDS (cls);
+  void *saved_obstack = obstack_alloc (&declarator_obstack, 0);
+
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
+  cp_lexer_note_injection (lexer);
+  cp_parser *p = cp_parser_new (lexer);
+  p->num_classes_being_defined = 1;
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+  cp_lexer_set_source_position_from_token (lexer->next_token);
+  cp_parser_member_specification_opt (p);
+  cp_parser_require_end_of_injection (p);
+
+  for (tree d = TYPE_FIELDS (cls); d && d != saved_fields; d = DECL_CHAIN (d))
+    if (!DECL_ARTIFICIAL (d))
+      {
+	error_at (DECL_SOURCE_LOCATION (d), "only friend declarations can be "
+		  "added to a complete class (%qT)", cls);
+	break;
+      }
+  TYPE_FIELDS (cls) = saved_fields;
+
+  TYPE_BEING_DEFINED (cls) = saved_def;
+  pop_nested_class ();
+  p->num_classes_being_defined = 0;
+  cp_parser_late_parse_class_members (p);
+  pop_unparsed_function_queues (p);
+  cp_lexer_forget_injection (lexer);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+  obstack_free (&declarator_obstack, saved_obstack);
+  pop_nested_namespace (ns);
+  pop_from_top_level ();
+  --function_depth;
+  input_location = saved_loc;
+}
+
 /* Run the void decorators VOIDS (in the order of application) on the real
    ENTITY, after substituting ARGS into them if ARGS is not null.  Each is
    evaluated once; what it queues is injected into the namespace it names,
@@ -38897,6 +38977,8 @@ cp_metaclass_run_void (tree voids, tree entity, tree args, location_t loc)
     return;
   if (TREE_CODE (entity) == TYPE_DECL)
     entity = TREE_TYPE (entity);
+  /* Run per instantiation of a class template.  */
+  bool per_instantiation = args && CLASS_TYPE_P (entity);
   ++function_depth;
   for (int i = 0; i < TREE_VEC_LENGTH (voids); ++i)
     {
@@ -38933,6 +39015,34 @@ cp_metaclass_run_void (tree voids, tree entity, tree args, location_t loc)
 	    tree seq = TREE_OPERAND (e, 1);
 	    if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
 	      continue;
+	    if (ns && TYPE_P (ns))
+	      {
+		/* Into the decorated class itself (hidden friends).  */
+		if (!CLASS_TYPE_P (entity)
+		    || TYPE_MAIN_VARIANT (entity) != ns)
+		  {
+		    cp_class_injection_error (EXPR_LOCATION (e), ns);
+		    continue;
+		  }
+		cp_token_cache *cache
+		  = cp_materialize_injection (seq, EXPR_LOCATION (e), true);
+		cp_inject_into_class (ns, cache);
+		continue;
+	      }
+	    if (per_instantiation && !flag_decorator_eager_instantiation)
+	      {
+		/* A per-instantiation decorator of a class template may only
+		   change its own class: what it injects elsewhere would
+		   depend on the order of instantiation.  */
+		auto_diagnostic_group d;
+		error_at (EXPR_LOCATION (e), "a decorator that runs per "
+			  "instantiation may only change its own class; use a "
+			  "partial specialization and %<std::meta::annotate%>");
+		inform (EXPR_LOCATION (e), "%<queue_injection (%T, ...)%> "
+			"injects into the class; %<-fdecorator-eager-"
+			"instantiation%> allows this injection", entity);
+		continue;
+	      }
 	    cp_token_cache *cache
 	      = cp_materialize_injection (seq, EXPR_LOCATION (e), false);
 	    cp_inject_into_namespace (ns ? ns : global_namespace, cache);

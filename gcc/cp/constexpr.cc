@@ -3097,11 +3097,12 @@ cxx_eval_queue_injection (const constexpr_ctx *ctx, tree t, bool ns_p,
     }
   else if (ns_p
 	   && (!REFLECT_EXPR_P (ns)
-	       || TREE_CODE (REFLECT_EXPR_HANDLE (ns)) != NAMESPACE_DECL))
+	       || (TREE_CODE (REFLECT_EXPR_HANDLE (ns)) != NAMESPACE_DECL
+		   && !CLASS_TYPE_P (REFLECT_EXPR_HANDLE (ns)))))
     {
       if (!ctx->quiet)
 	error_at (loc, "first argument of %<queue_injection%> does not "
-		  "represent a namespace");
+		  "represent a namespace or a class");
     }
   else if (!ctx->global->consteval_block)
     {
@@ -3118,7 +3119,11 @@ cxx_eval_queue_injection (const constexpr_ctx *ctx, tree t, bool ns_p,
     }
   /* The call has an effect each time, do not cache the caller.  */
   ctx->global->state_dependent = true;
-  if (ns)
+  if (ns && TYPE_P (REFLECT_EXPR_HANDLE (ns)))
+    /* X2: a class, from a decorator of that class (checked when the
+       queue is drained).  */
+    ns = TYPE_MAIN_VARIANT (REFLECT_EXPR_HANDLE (ns));
+  else if (ns)
     ns = ORIGINAL_NAMESPACE (REFLECT_EXPR_HANDLE (ns));
   tree e = build_min_nt_loc (loc, COMPOUND_EXPR, ns, seq);
   ctx->global->injection_queue
