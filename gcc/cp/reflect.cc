@@ -4041,6 +4041,8 @@ display_string_text (tree r, reflect_kind kind)
     pp_printf (&pp, "^^{ %s }", token_seq_to_string (r));
   else if (kind == REFLECT_DECL_SPEC)
     pp_printf (&pp, "<declaration description of %D>", DECL_SPEC_DECL (r));
+  else if (kind == REFLECT_BASE_SPEC)
+    pp_printf (&pp, "<base description of %T>", BASE_SPEC_TYPE (r));
   else if (kind == REFLECT_FUNCTION_BODY)
     pp_printf (&pp, "<function-body of %D>", r);
   else if (kind == REFLECT_CLASS_DEFINITION)
@@ -7835,7 +7837,10 @@ eval_bases_of (location_t loc, const constexpr_ctx *ctx, tree r,
   r = maybe_strip_typedefs (r);
   vec<constructor_elt, va_gc> *elts = nullptr;
   if (CLASS_TYPE_P (r)
-      && complete_type_or_maybe_complain (r, NULL_TREE, tf_none))
+      /* add_base: bases_of on a class that is being defined sees the
+	 bases added so far.  */
+      && ((flag_token_injection && TYPE_BEING_DEFINED (r) && TYPE_BINFO (r))
+	  || complete_type_or_maybe_complain (r, NULL_TREE, tf_none)))
     {
       elts = class_bases_of (loc, ctx, r, actx, call, non_constant_p,
 			     jump_target, METAFN_BASES_OF, fun);
@@ -9912,6 +9917,10 @@ compare_reflections (tree lhs, tree rhs)
     return token_seqs_equal_p (lhs, rhs);
   if (lkind == REFLECT_DECL_SPEC)
     return decl_specs_equal_p (lhs, rhs);
+  if (lkind == REFLECT_BASE_SPEC)
+    return (same_type_p (BASE_SPEC_TYPE (lhs), BASE_SPEC_TYPE (rhs))
+	    && BASE_SPEC_ACCESS (lhs) == BASE_SPEC_ACCESS (rhs)
+	    && BASE_SPEC_VIRTUAL (lhs) == BASE_SPEC_VIRTUAL (rhs));
 
   lhs = resolve_nondeduced_context (lhs, tf_warning_or_error);
   rhs = resolve_nondeduced_context (rhs, tf_warning_or_error);
@@ -10465,6 +10474,11 @@ reflection_mangle_prefix (tree refl, char prefix[3])
   if (kind == REFLECT_DECL_SPEC)
     {
       sorry ("mangling a token sequence");
+      h = unknown_type_node;
+    }
+  if (kind == REFLECT_BASE_SPEC)
+    {
+      sorry ("mangling a base description");
       h = unknown_type_node;
     }
   if (kind == REFLECT_CLASS_DEFINITION)

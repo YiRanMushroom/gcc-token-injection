@@ -2025,8 +2025,22 @@ enum reflect_kind : addr_space_t {
   REFLECT_FUNCTION_BODY,
   /* The reflection represents the definition of a class (token
      reflections); the handle is the class type.  */
-  REFLECT_CLASS_DEFINITION
+  REFLECT_CLASS_DEFINITION,
+  /* add_base: the reflection is a base description made by
+     std::meta::define_base, not attached to a class; the handle is a
+     TREE_VEC, see BASE_SPEC_TYPE.  */
+  REFLECT_BASE_SPEC
 };
+
+/* True if NODE is a REFLECT_EXPR holding a base description.  */
+#define REFLECT_BASE_SPEC_P(NODE)   (REFLECT_EXPR_P (NODE) && REFLECT_EXPR_KIND (NODE) == REFLECT_BASE_SPEC)
+
+/* The handle V of a base description: the base class type, its access
+   (access_public_node, access_protected_node or access_private_node) and
+   whether it is virtual (boolean_true_node or boolean_false_node).  */
+#define BASE_SPEC_TYPE(V)	TREE_VEC_ELT (V, 0)
+#define BASE_SPEC_ACCESS(V)	TREE_VEC_ELT (V, 1)
+#define BASE_SPEC_VIRTUAL(V)	TREE_VEC_ELT (V, 2)
 
 /* True if NODE is a REFLECT_EXPR holding a token sequence.  */
 #define REFLECT_TOKENS_P(NODE)   (REFLECT_EXPR_P (NODE) && REFLECT_EXPR_KIND (NODE) == REFLECT_TOKENS)
@@ -7389,6 +7403,8 @@ enum cp_built_in_function {
   CP_BUILT_IN_UNCAUGHT_EXCEPTIONS,
   CP_BUILT_IN_IS_WITHIN_LIFETIME,
   CP_BUILT_IN_START_LIFETIME,
+  CP_BUILT_IN_DEFINE_BASE,
+  CP_BUILT_IN_ADD_BASE,
   CP_BUILT_IN_LAST
 };
 
@@ -7801,6 +7817,12 @@ extern tree xref_tag				(tag_types, tree,
 						 TAG_how = TAG_how::CURRENT_ONLY,
 						 bool tpl_header_p = false);
 extern void xref_basetypes			(tree, tree);
+extern tree cp_append_base			(tree, tree, tree, bool);
+extern void cp_note_added_base_init		(tree, tree, tree);
+extern tree cp_added_base_inits			(tree);
+extern void cp_check_added_base_inits		(tree);
+extern void cp_note_class_with_consteval_block	(tree);
+extern bool cp_class_with_consteval_block_p	(tree);
 extern tree start_enum				(tree, tree, tree, tree, bool, bool *);
 extern bool enum_with_enumerator_for_linkage_p	(tree);
 extern void finish_enum_value_list		(tree);
@@ -9751,6 +9773,8 @@ extern GTY(()) tree cxx_at_runtime_namespace;
 extern void cp_decorated_class_instantiated (tree, tree, tree, tree);
 extern bool cp_annotate_entity (location_t, tree, tree, bool = false);
 extern bool cp_deannotate_entity (location_t, tree, tree);
+extern tree cp_add_base_mem_initializers (tree, tree);
+extern int token_seq_init_kind (tree);
 extern void cp_queue_at_runtime (tree, bool);
 extern bool cp_emit_at_runtime (void);
 extern void cp_decorated_complete_args (tree);

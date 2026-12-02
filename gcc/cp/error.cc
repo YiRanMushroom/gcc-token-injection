@@ -3450,6 +3450,11 @@ dump_expr (cxx_pretty_printer *pp, tree t, int flags)
 	    dump_decl (pp, DECL_SPEC_DECL (h), flags);
 	    pp_string (pp, ">");
 	    break;
+	  case REFLECT_BASE_SPEC:
+	    pp_string (pp, "<base description of ");
+	    dump_type (pp, BASE_SPEC_TYPE (h), flags);
+	    pp_string (pp, ">");
+	    break;
 	  case REFLECT_FUNCTION_BODY:
 	    pp_string (pp, "<function-body of ");
 	    dump_decl (pp, h, TFF_PLAIN_IDENTIFIER);

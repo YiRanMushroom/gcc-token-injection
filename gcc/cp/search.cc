@@ -2840,6 +2840,11 @@ any_dependent_bases_p (tree type /* = current_nonlambda_class_type () */)
   if (!TYPE_BINFO (type))
     return false;
 
+  /* add_base: a member consteval block may add bases to each
+     specialization.  */
+  if (flag_token_injection && cp_class_with_consteval_block_p (type))
+    return true;
+
   unsigned i;
   tree base_binfo;
   FOR_EACH_VEC_SAFE_ELT (BINFO_BASE_BINFOS (TYPE_BINFO (type)), i, base_binfo)
