@@ -9754,6 +9754,7 @@ extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);
 extern void macro_expr_set_defaulted (tree);
 extern tree cp_region_args;
+extern tree cp_region_fn;
 extern int cp_region_begin (tree, tree);
 extern void cp_region_end (int);
 extern void cp_region_tsubst (tree, tree);

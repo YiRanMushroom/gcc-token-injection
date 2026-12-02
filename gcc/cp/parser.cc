@@ -967,6 +967,7 @@ note_token_reflection_range (tree decl, unsigned first, unsigned last,
 
 static bool token_refl_base (cp_token *, cp_token *, cp_token **,
 			     unsigned *);
+static cp_token *token_refl_end (cp_token *, cp_token *);
 
 /* Likewise for the tokens [FIRST, LAST) of the main lexer's buffer or of
    one buffer of injected tokens (token_refl_base).  */
@@ -977,9 +978,10 @@ cp_parser_note_tokens (tree decl, cp_token *first, cp_token *last,
 {
   cp_token *base;
   unsigned off;
-  if (!flag_token_reflections
-      || !decl
-      || last < first
+  if (!flag_token_reflections || !decl)
+    return;
+  last = token_refl_end (first, last);
+  if (last < first
       || !token_refl_base (first, last, &base, &off))
     return;
   note_token_reflection_range (decl, off + (first - base),
@@ -5235,6 +5237,29 @@ token_refl_base (cp_token *first, cp_token *last, cp_token **base,
   return false;
 }
 
+/* LAST, or the end of the buffer of a spliced macro expansion that FIRST
+   is in when LAST is the token after the call (reached through the jump
+   that ends the buffer): a declaration that ends where the expansion
+   ends.  */
+
+static cp_token *
+token_refl_end (cp_token *first, cp_token *last)
+{
+  for (unsigned i = vec_safe_length (injected_buffers); i-- > 0;)
+    {
+      cp_token *start = (*injected_buffers)[i].tokens->address ();
+      cp_token *end = start + (*injected_buffers)[i].tokens->length ();
+      if (first < start || first >= end)
+	continue;
+      if ((last < start || last >= end)
+	  && end[-1].type == CPP_SPLICE_JUMP
+	  && cp_token_settle (end - 1) == last)
+	return end - 1;
+      break;
+    }
+  return last;
+}
+
 /* The injections being parsed: a lexer reading from an injected buffer
    and the index of that buffer in INJECTED_BUFFERS.  */
 struct injection_frame
@@ -7592,8 +7617,14 @@ cp_late_parse_cache (cp_token_cache *cache, tree parms, tree targs, int mode,
   int region_levels = 0;
   tree region_stmts = NULL_TREE;
   temp_override<tree> ovra (cp_region_args);
+  temp_override<tree> ovrf (cp_region_fn);
+  /* The labels the region parse defines are those of the template code:
+     the substitution defines them in the function.  */
+  hash_table<named_label_hash> *region_labels = NULL;
   if (region_p)
     {
+      region_labels = cp_function_chain->x_named_labels;
+      cp_function_chain->x_named_labels = NULL;
       region_levels = cp_region_begin (parms, targs);
       region_stmts = push_stmt_list ();
       cp_region_args = targs;
@@ -7674,6 +7705,7 @@ cp_late_parse_cache (cp_token_cache *cache, tree parms, tree targs, int mode,
       cp_region_args = NULL_TREE;
       region_stmts = pop_stmt_list (region_stmts);
       cp_region_end (region_levels);
+      cp_function_chain->x_named_labels = region_labels;
     }
 
   pop_unparsed_function_queues (p);
@@ -38220,6 +38252,10 @@ cp_metaclass_neuter_variable (tree var)
     n->remove ();
   DECL_EXTERNAL (var) = 1;
   TREE_STATIC (var) = 0;
+  /* An inline static data member is on pending_statics: really extern,
+     so c_parse_final_cleanups does not emit it.  */
+  if (DECL_LANG_SPECIFIC (var))
+    DECL_NOT_REALLY_EXTERN (var) = 0;
 }
 
 /* The entity that the declaration parsed into the reserved scope SCOPE
@@ -45207,7 +45243,11 @@ cp_parser_lookup_name (cp_parser *parser, tree name,
 	     type is seen with the known template arguments.  */
 	  if (!tag_type && cp_region_args && TYPE_P (scope))
 	    {
-	      tree known = cp_region_known_type (scope);
+	      /* A local class of the template is looked into as it is:
+		 substituting it would declare its instantiation here.  */
+	      tree known = (CLASS_TYPE_P (scope)
+			    && decl_function_context (TYPE_MAIN_DECL (scope))
+			    ? scope : cp_region_known_type (scope));
 	      if (known != error_mark_node
 		  && CLASS_TYPE_P (known)
 		  && COMPLETE_TYPE_P (complete_type (known)))
