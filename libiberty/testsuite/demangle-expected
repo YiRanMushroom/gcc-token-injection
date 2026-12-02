@@ -1490,6 +1490,14 @@ void f<int>(decltype (__alignof__(int)))
 _Z1fIiEvDTu11__alignof__XtlT_EEEE
 void f<int>(decltype (__alignof__(int{})))
 
+# GCC token injection prototype: a macro call that waits for the
+# instantiation.
+_Z1fI1AEDTu12__macro_callXdtfp_4getvELj0ELy14695981039346656037EEET_
+decltype ({parm#1}.getv!(0u, 14695981039346656037ull)) f<A>(A)
+
+_Z1qIiEDTu12__macro_callXsr2nsE4inc2EXfp_EEET_
+decltype (ns::inc2!({parm#1})) q<int>(int)
+
 _Z1gI1AEv1SIXadsrT_oncviEE
 void g<A>(S<&A::operator int>)
 
