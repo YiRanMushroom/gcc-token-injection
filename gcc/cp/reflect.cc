@@ -9996,7 +9996,14 @@ reflection_mangle_prefix (tree refl, char prefix[3])
 {
   tree h = REFLECT_EXPR_HANDLE (refl);
   reflect_kind kind = REFLECT_EXPR_KIND (refl);
-  if (kind == REFLECT_TOKENS || kind == REFLECT_DECL_SPEC)
+  if (kind == REFLECT_TOKENS)
+    {
+      /* Project extension: "tk" followed by the hash of the tokens
+	 (write_reflection).  */
+      strcpy (prefix, "tk");
+      return h;
+    }
+  if (kind == REFLECT_DECL_SPEC)
     {
       sorry ("mangling a token sequence");
       h = unknown_type_node;

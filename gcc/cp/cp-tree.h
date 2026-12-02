@@ -9751,6 +9751,9 @@ extern int cp_statement_context;
 extern tree cp_inst_block_closure;
 extern tree cp_inst_block_args;
 extern tree cp_macro_expansion_context (location_t);
+extern void cp_token_seq_mangle_parts (tree, unsigned *,
+				       unsigned HOST_WIDE_INT *,
+				       vec<tree, va_gc> **);
 extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);

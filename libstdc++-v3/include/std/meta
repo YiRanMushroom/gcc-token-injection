@@ -1200,6 +1200,61 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     macro_expansion_context()
     { return __builtin_macro_expansion_context(); }
 
+    /// Decorators (project extension): when an operation of a decorator
+    /// result takes effect.
+    enum class when { now, deferred };
+
+    /// The result of a metafunction decorator: one operation and the next
+    /// result of the chain (a reflection of a constant decorator_result,
+    /// null at the end).  Structural, so that the chain can be made with
+    /// reflect_constant.  KIND: 0 keep, 1 redefine, 2 add_members,
+    /// 3 define_outside, 4 then.
+    struct decorator_result
+    {
+      int kind = 0;
+      info tokens = {};		// redefine, add_members, define_outside
+      when timing = when::now;	// redefine, add_members
+      info metafn = {};		// then
+      info next = {};
+
+      /// This result with R (and its chain) at the end of its chain.
+      consteval decorator_result
+      with_next(decorator_result __r) const
+      {
+	decorator_result __c = *this;
+	__c.next = (__c.next == info{} ? reflect_constant(__r)
+		    : reflect_constant(extract<decorator_result>(__c.next)
+					 .with_next(__r)));
+	return __c;
+      }
+    };
+
+    /// The declaration stays as it is.
+    consteval decorator_result
+    keep()
+    { return decorator_result{}; }
+
+    /// The declaration is replaced by the tokens.
+    consteval decorator_result
+    redefine(token_sequence __ts, when __w = when::now)
+    { return decorator_result{1, __ts._M_info(), __w, {}, {}}; }
+
+    /// The tokens are added before the closing brace of the class.
+    consteval decorator_result
+    add_members(token_sequence __ts, when __w = when::deferred)
+    { return decorator_result{2, __ts._M_info(), __w, {}, {}}; }
+
+    /// The tokens are injected right after the final declaration.
+    consteval decorator_result
+    define_outside(token_sequence __ts)
+    { return decorator_result{3, __ts._M_info(), when::now, {}, {}}; }
+
+    /// The metafunction runs on the final entity, after the declaration is
+    /// complete.
+    consteval decorator_result
+    then(info __metafn)
+    { return decorator_result{4, {}, when::now, __metafn, {}}; }
+
     /// Whether the macro call being evaluated was written expr->name!(...)
     /// (false for expr.name!(...) and for name!(...)).
     consteval bool
