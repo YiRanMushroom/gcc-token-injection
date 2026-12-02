@@ -1610,3 +1610,21 @@ the arguments of an expression macro call that waits (223).
      expansion: "attributes before decorators are not supported here".
      Only `[[...]]`, `alignas(...)` and `__attribute__((...))` are
      recognized before decorators.
+257. **Decorator macros** are not implemented at block scope, after a
+     template-head or in a templated entity; their expansion may contain
+     only decorators and attributes.
+258. **A decorator macro's declaration is parsed twice** (prototype, then
+     the declaration with the final decorators) and the final parse comes
+     from injected tokens: its diagnostics have "in token sequence
+     injected here" context.
+259. **Void decorators still run last and bottom-up**; `then`
+     metafunctions run before them, in order.
+260. **Structured results only at namespace and class scope**: block scope,
+     decorated class templates and transformed function templates accept
+     keep and redefine-now only.
+261. **add_members inserts before the first brace group at depth 0** of the
+     declaration tokens: a base-clause with braces (`struct S : B<T{}>`)
+     would be taken for the class body.
+262. **Token sequence mangling hashes the canonical spelling**: two token
+     sequences with the same spelling and entities have the same mangling
+     (they are equal for `reflect_constant` too).

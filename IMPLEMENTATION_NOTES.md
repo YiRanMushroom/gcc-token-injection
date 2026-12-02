@@ -4542,3 +4542,111 @@ with at most one call. `cp_parser_decorator` (`parser.cc`):
 - No existing test used another form after `@`.
 
 KNOWN_ISSUES 251-256.
+
+### 3. Braced-init-list decorators
+
+`@T{...}` (also `@ns::T{.x = 1}`, `@tag<int>{1, 2}`, a class template
+deduced: `@tag{4, 5}`): after the name, one braced-init-list instead of
+the call makes the decorator object (designated initializers allowed),
+which is then called with the reflection like any callable. The lexical
+scan (`cp_decorator_extent`) marks a braced group after the name;
+`cp_parser_decorator` then parses a simple-type-specifier and
+`cp_parser_functional_cast`, as a postfix-expression does for `T{...}`.
+One only: `@T{}{}`, `@T{}()`, `@T(){}` get the "parenthesize" error.
+Test `decorators/grammar-braced.C`, `neg-grammar.C`.
+
+### 4. Decorator macros
+
+User decision: a decorator macro is a distinct kind,
+
+    consteval std::meta::token_sequence m(std::meta::token_sequence args,
+                                          std::meta::info target);
+
+written after `@` with or without `!`: `@m(...)`, `@m{...}`, `@m[...]`,
+`@m` (empty arguments), qualified names and template-ids
+(`@ns::m<1>{...}`). `args` are the bracketed tokens, not parsed; `target`
+reflects the prototype of the declaration.
+
+- Recognition by lookup (`cp_decorator_macro_kind`): the name is parsed as
+  a primary expression (for the braced form tentatively, then as a type if
+  it is not a decorator macro); if every function it names has the
+  signature above (consteval, not an object member function), it is a
+  decorator macro (`cp_parser_decorator_macro` collects the tokens and
+  returns a TREE_LIST: functions, TREE_VEC of the TOKEN_SEQ and the
+  location); a mix: "names decorator macros and other functions"; `!`
+  after anything else: "is not a decorator macro".
+- `cp_parser_decorated_declaration`: if the decorators include a macro
+  call, `cp_parser_macro_decorated_declaration` parses the declaration once
+  as the prototype (`cp_parser_decorated_prototype`, factored out of the
+  namespace/class scope path), expands every macro decorator with that
+  prototype as target (`cp_decorator_macro_apply`), and reads the
+  expansion (a buffer with "in expansion of macro" context) as decorators
+  and attributes (`cp_decorator_expand`); macro decorators in it are
+  expanded again, to a fixpoint (256 deep: "decorator macros nested more
+  than 256 deep"); an empty expansion adds nothing; anything else than
+  decorators and attributes is an error. Then the declaration is parsed
+  again from its tokens, preceded by the attributes of the expansions,
+  with the resulting metafunction decorators
+  (`cp_parser_decorated_declaration_1`, the former body).
+- Order: the existing split (`cp_metaclass_split_void`, a stable
+  partition: replacing ones bottom-up, void ones after them, also
+  bottom-up). The "void decorator below a replacing one" warning is not
+  given for decorators that an expansion made (`decorators_generated`).
+- Not at block scope, after a template-head or in a templated entity
+  (error).
+- Tests: `decorators/decorator-macro.C`, `neg-decorator-macro.C`.
+
+### 5. Structured decorator results
+
+User decision. `<meta>`:
+
+    enum class when { now, deferred };
+    struct decorator_result { int kind; info tokens; when timing;
+                              info metafn; info next;
+                              consteval decorator_result
+                              with_next(decorator_result) const; };
+    keep(), redefine(ts, when = now), add_members(ts, when = deferred),
+    define_outside(ts), then(info metafn)
+
+`tokens` holds the reflection of the token sequence (`token_sequence` has
+a private member, so a member of that type would make `decorator_result`
+non-structural and `reflect_constant` of it, which `with_next` needs,
+impossible). `next` is `reflect_constant` of the next result.
+
+- `cp_metaclass_apply_ops` calls a decorator and returns its operations
+  (`cp_decorator_result_ops` walks the chain by reading the fields of the
+  constant); a `token_sequence` result is `redefine(ts, now)`.
+- `cp_metaclass_chain` (namespace and class scope) keeps the tokens of the
+  declaration and the prototype: `now` operations change the tokens
+  (redefine: replaced; add_members: inserted before the `}` that closes
+  the class body, `cp_decorator_add_members`) and mark the prototype
+  stale; it is parsed again (`cp_parser_metaclass_stage`) only before the
+  next decorator or check needs it, so decorators that only defer run on
+  one prototype. `deferred` operations are applied to the tokens after
+  all decorators, in order; `define_outside` tokens are appended after
+  the final declaration; `then` metafunctions are kept
+  (`decorator_thens`, saved around nested declarations) and run on the
+  final entity after it is parsed (`cp_metaclass_run_thens`), in order,
+  before the void decorators; their results may be void, keep,
+  define_outside (parsed at once after the declaration) or then (queued),
+  anything else is an error.
+- `add_members` on a declaration that is not a class definition: error.
+- Elsewhere (block scope, decorated class templates, transformed function
+  templates: `cp_metaclass_apply`), only keep and redefine-now results.
+- Mangling: a template parameter object of type `decorator_result` holds a
+  reflection of a token sequence, which had no mangling ("sorry,
+  unimplemented: mangling a token sequence"). Now `tk Lj <count> E Ly
+  <FNV-1a 64> E <template-arg>* E`, the hash of the canonical spelling as
+  for the unparsed tokens of a waiting macro call
+  (`cp_token_seq_mangle_parts`).
+- The optional<token_sequence> result form was implemented and then
+  dropped (user decision: `keep()` says "no replacement").
+- Performance smoke test (`-fsyntax-only`, loaded machine, user time above
+  the 8.0-8.2 s of the empty file): 20 decorators adding a member each to
+  one class, deferred `add_members` and token_sequence results that re-emit
+  the class both about 0.7-1.0 s; 60 decorators: 0.1-1.3 s /
+  134 MB against 0.8-2.4 s / 142 MB. The deferred form parses one
+  prototype instead of one per decorator.
+- Tests: `decorators/decorator-result.C`, `neg-decorator-result.C`.
+
+KNOWN_ISSUES 257-262.
