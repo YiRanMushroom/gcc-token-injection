@@ -5576,10 +5576,13 @@ cp_expansion_location (location_t loc, unsigned d)
   source_range r = get_range_from_loc (line_table, loc);
   location_t s = get_pure_location (r.m_start);
   location_t f = get_pure_location (r.m_finish);
+  /* A one-token range (the usual case) needs one marked location.  */
+  bool same_p = s == f;
   s = line_table->get_or_create_combined_loc
     (s, source_range::from_location (s), nullptr, d);
-  f = line_table->get_or_create_combined_loc
-    (f, source_range::from_location (f), nullptr, d);
+  f = (same_p ? s
+       : line_table->get_or_create_combined_loc
+	   (f, source_range::from_location (f), nullptr, d));
   return line_table->get_or_create_combined_loc
     (get_pure_location (loc), source_range::from_locations (s, f), nullptr,
      d);
