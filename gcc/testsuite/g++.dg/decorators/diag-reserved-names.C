@@ -4,7 +4,7 @@
 // macro declared by a decorator points at the decorator (combination test
 // round 2).
 // { dg-do compile }
-// { dg-options "-std=c++26 -fmetaclass -freflection -ftoken-injection" }
+// { dg-options "-std=c++26 -fmetaclass -freflection -ftoken-injection -fproc-macro" }
 // { dg-prune-output "in token sequence injected here" }
 
 #include <meta>
