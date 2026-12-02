@@ -6161,6 +6161,27 @@ d_print_comp_inner (struct d_print_info *dpi, int options,
       return;
 
     case DEMANGLE_COMPONENT_VENDOR_EXPR:
+      {
+	/* A macro call of the GCC token injection prototype that waits
+	   for an instantiation: u 12__macro_call X <callee> E <arg>* E,
+	   printed as <callee>!(<arg>, ...).  */
+	struct demangle_component *name = d_left (dc);
+	struct demangle_component *args = d_right (dc);
+	if (name->type == DEMANGLE_COMPONENT_NAME
+	    && name->u.s_name.len == 12
+	    && memcmp (name->u.s_name.s, "__macro_call", 12) == 0
+	    && args != NULL
+	    && args->type == DEMANGLE_COMPONENT_TEMPLATE_ARGLIST
+	    && d_left (args) != NULL)
+	  {
+	    d_print_comp (dpi, options, d_left (args));
+	    d_append_string (dpi, "!(");
+	    if (d_right (args) != NULL)
+	      d_print_comp (dpi, options, d_right (args));
+	    d_append_char (dpi, ')');
+	    return;
+	  }
+      }
       d_print_comp (dpi, options, d_left (dc));
       d_append_char (dpi, '(');
       d_print_comp (dpi, options, d_right (dc));

@@ -2148,6 +2148,11 @@ iterative_hash_template_arg (tree arg, hashval_t val)
       /* Now hash operands as usual.  */
       break;
 
+    case MACRO_EXPR_CALL:
+      val = iterative_hash_hashval_t (cp_macro_call_hash (arg), val);
+      val = iterative_hash_template_arg (TREE_OPERAND (arg, 1), val);
+      return iterative_hash_template_arg (TREE_OPERAND (arg, 2), val);
+
     case CALL_EXPR:
       {
 	tree fn = CALL_EXPR_FN (arg);

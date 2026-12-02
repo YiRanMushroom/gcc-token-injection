@@ -1335,10 +1335,15 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
 209. **A macro call that waits for an instantiation in a declaration is
     not SFINAE.** `template <class T> auto f(T t) -> decltype(t.m!())`:
     errors in the expansion at substitution are hard errors, where
-    `decltype(t.m)` would remove the candidate. Its mangled name has the
-    number of the call in the translation unit (`__macro_call<N>`), so
-    such a function template declared in two translation units (a
-    header) gets different symbols unless the calls have the same number.
+    `decltype(t.m)` would remove the candidate. (Mangling: resolved, see
+    IMPLEMENTATION_NOTES "Stable mangling of waiting macro calls"; the
+    symbol no longer has the number of the call in the translation unit.
+    What is left: the unparsed tokens of a raw-token macro are mangled by
+    their spelling, so renaming a template parameter or a function
+    parameter named in them changes the symbol, and the 64-bit hash can
+    collide; parsed arguments of an expression macro are mangled as
+    expressions, so `m!((t))` and `m!(t)` get the same symbol although the
+    macro sees different tokens.)
 210. **Parameters for a waiting call outside of a body**: stand-ins with
     the substituted type (copies of what `tsubst` makes), only for
     non-pack parameters of the function being declared; not `this`, not

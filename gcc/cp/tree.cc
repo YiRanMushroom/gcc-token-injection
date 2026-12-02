@@ -4564,6 +4564,9 @@ cp_tree_equal (tree t1, tree t2)
     case TOKEN_SEQ:
       return token_seqs_equal_p (t1, t2);
 
+    case MACRO_EXPR_CALL:
+      return cp_macro_calls_equal_p (t1, t2);
+
     case REQUIRES_EXPR:
       if (cp_tree_equal (REQUIRES_EXPR_PARMS (t1),
 			  REQUIRES_EXPR_PARMS (t2))

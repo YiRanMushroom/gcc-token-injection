@@ -3271,7 +3271,8 @@ no parameter `t` exists while the declaration is substituted.
   shown as `()`.
 - Mangling (`mangle.cc`): a waiting call in a signature is the vendor
   extended expression `u<n>__macro_call<N>E`, N being the number of the
-  call in the translation unit.
+  call in the translation unit. (Replaced: "Stable mangling of waiting
+  macro calls" below.)
 - Tests: `decltype-macro.C`, `decltype-macro-neg.C`.
 
 ### `source_text_of`: directives and empty macros
@@ -4036,3 +4037,63 @@ macro is evaluated, which is the template at the definition and the
 specialization for everything that waits for the instantiation (the
 dependent call and the rest of its block).  Test
 expansion-context-deferral.C.
+
+## Stable mangling of waiting macro calls (KNOWN_ISSUES 209)
+
+A macro call that waits for the instantiation in a signature
+(`template <class T> auto f(T t) -> decltype(t.getv!())`, or an expression
+macro with dependent arguments) was mangled `u<n>__macro_call<N>E`, N being
+its index in `late_macro_table`: one specialization got different symbols
+in different translation units. Now the symbol depends only on the call
+as written (`mangle.cc`, `write_expression`, case `MACRO_EXPR_CALL`):
+
+    u 12__macro_call X <callee> E [<hash>] <arg>* E
+    <callee> ::= dt <object> <name>       obj.m!(...)
+             ::= pt <object> <name>       obj->m!(...)
+             ::= <name>                   m!(...)
+             ::= sr <scope> <name>        C::m!(...) (class scope)
+             ::= sr <namespace>+ E <name> ns::m!(...)
+    <name>   ::= <source-name> [<template-args>]
+    <hash>   ::= Lj <token count> E Ly <FNV-1a 64> E <template-arg>*
+    <arg>    ::= X <expression> E
+
+- The receiver is the object expression, mangled as an expression: a
+  function parameter is `fp_`, a template parameter `T_` (positional).
+- The macro is named as written; a qualified name gets the scope of the
+  first declaration that lookup found (`late_macro_entry::fns`).
+- Unparsed tokens (the arguments of a raw-token macro of a type-dependent
+  receiver; receiver tokens of a call without object expression, not
+  observed) are hashed: FNV-1a 64 over their canonical spelling, each
+  token as `print_token` spells it (factored out of `print_token_seq`), a
+  single space between tokens (`cp_macro_mangle_tokens`, `parser.cc`).
+  Number literals are spelled from their value, so `0x10` and `16` are
+  the same. A token that holds an entity or a value (`CPP_PREPARSED_EXPR`,
+  a token with `tree_check_p`: an interpolated reflection or constant from
+  injected tokens) is byte 1 in the text and is written after the hash
+  with its own encoding (`write_template_arg`: a type, `L_Z...E`, a
+  literal; a parameter as `X fp_ E`); a namespace has no such encoding
+  and is spelled into the text. Names in the tokens, template parameters
+  included, are spelling: renaming a template parameter that the tokens
+  name changes the symbol, as in any spelling-based scheme.
+- Parsed arguments of an expression macro (operand 2) are expressions,
+  positional like any dependent expression.
+- Example: `f<A>` above is
+  `_Z1fI1AEDTu12__macro_callXdtfp_4getvELj0ELy14695981039346656037EEET_`,
+  which the demangler prints as
+  `decltype ({parm#1}.getv!(0u, 14695981039346656037ull)) f<A>(A)`
+  (`cp-demangle.c` prints a vendor expression named `__macro_call` as
+  `<callee>!(<rest>)`; an unpatched c++filt prints
+  `__macro_call({parm#1}.getv, 0u, ...)`).
+- Equivalence: a redeclaration has its own call (its own table entry), so
+  `cp_tree_equal` compares two `MACRO_EXPR_CALL`s by the same parts
+  (`cp_macro_calls_equal_p`: name, scope, template arguments, `.`/`->`,
+  the unparsed tokens with `token_seqs_equal_p`'s rules, object and
+  arguments), and `iterative_hash_template_arg` hashes the name and the
+  token hash (`cp_macro_call_hash`) instead of the table index. Before,
+  the generic comparison compared the table indexes, so a declaration and
+  its later definition did not have equivalent signatures.
+- Tests: `macro-mangle.C` (symbols), `macro-mangle-two-tu.C` with
+  `macro-mangle-two-tu-aux.cc` and `macro-mangle-two-tu.h` (one TU has
+  more waiting calls before the shared declarations and calls
+  specializations defined in the other; links and runs),
+  `libiberty/testsuite/demangle-expected`.
