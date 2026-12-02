@@ -9845,6 +9845,7 @@ extern void cp_maybe_parse_injected_body (tree);
 extern void cp_complete_pending_class (tree);
 extern void cp_complete_class_defining (tree);
 extern void cp_note_class_completion_site (tree);
+extern location_t cp_set_body_site (tree);
 extern bool cp_complete_class_addition_ok (tree);
 extern location_t cp_completion_site;
 extern int cp_statement_context;

@@ -932,6 +932,12 @@ static cp_token *open_var_first, *open_var_last;
    initializer that waits to be parsed: decl -> TREE_LIST (location of the
    call, TOKEN_SEQ).  */
 static GTY(()) hash_map<tree, tree> *set_body_pending;
+/* Where set_body gave each function its body (cp_set_body_site).  */
+static GTY(()) hash_map<tree, tree> *set_body_sites;
+static void cp_pending_add_late_fn (tree, tree);
+/* The pending class being completed now by cp_complete_pending_class (its
+   parser is THE_PARSER then).  */
+static GTY(()) tree completing_pending_class;
 static GTY(()) hash_map<tree, tree> *set_init_pending;
 
 static const cp_token *cp_body_compound_start (const cp_token *,
@@ -43588,8 +43594,10 @@ cp_parser_initializer_extent (cp_parser *parser)
    function defined in a class whose body waits for the end of the class,
    3 it is a member function declared without a definition in a class
    being defined (set_body defines it in the class), 4 it is a
-   specialization of a template whose definition has not been instantiated;
-   0 none of these.  */
+   specialization of a template whose definition has not been instantiated,
+   5 it is a member function declared without a definition in a pending
+   class (deferred class completion: as 3, the body waits for the
+   completion of the class); 0 none of these.  */
 
 static int
 cp_set_body_kind (tree fn)
@@ -43628,9 +43636,20 @@ cp_set_body_kind (tree fn)
       && TYPE_BEING_DEFINED (DECL_CONTEXT (fn))
       && !DECL_ARTIFICIAL (fn)
       && !DECL_CLONED_FUNCTION_P (fn)
-      && !injection_parser_frames
+      && (!injection_parser_frames
+	  /* Deferred class completion: its on_class_completing
+	     metafunctions run with a parser of its own.  */
+	  || (completing_pending_class
+	      && TYPE_MAIN_VARIANT (DECL_CONTEXT (fn))
+		 == completing_pending_class))
       && the_parser && !vec_safe_is_empty (the_parser->unparsed_queues))
     return 3;
+  if (DECL_CLASS_SCOPE_P (fn)
+      && CLASS_TYPE_P (DECL_CONTEXT (fn))
+      && CLASSTYPE_PENDING_COMPLETION (TYPE_MAIN_VARIANT (DECL_CONTEXT (fn)))
+      && !DECL_ARTIFICIAL (fn)
+      && !DECL_CLONED_FUNCTION_P (fn))
+    return 5;
   return 0;
 }
 
@@ -43644,7 +43663,10 @@ cp_field_open_p (tree field)
   tree ctx = DECL_CONTEXT (field);
   return (ctx && CLASS_TYPE_P (ctx) && TYPE_BEING_DEFINED (ctx)
 	  && !CLASSTYPE_TEMPLATE_INSTANTIATION (ctx)
-	  && !injection_parser_frames
+	  && (!injection_parser_frames
+	      /* Deferred class completion: while it is completed.  */
+	      || (completing_pending_class
+		  && TYPE_MAIN_VARIANT (ctx) == completing_pending_class))
 	  && the_parser && !vec_safe_is_empty (the_parser->unparsed_queues));
 }
 
@@ -43682,7 +43704,10 @@ cp_entity_open_p (tree h)
   if (h == error_mark_node)
     return false;
   if (TYPE_P (h))
-    return (CLASS_TYPE_P (h) && TYPE_BEING_DEFINED (TYPE_MAIN_VARIANT (h))
+    return (CLASS_TYPE_P (h)
+	    && (TYPE_BEING_DEFINED (TYPE_MAIN_VARIANT (h))
+		/* Deferred class completion: a pending class is open.  */
+		|| CLASSTYPE_PENDING_COMPLETION (TYPE_MAIN_VARIANT (h)))
 	    && !COMPLETE_TYPE_P (h));
   if (TREE_CODE (h) == FUNCTION_DECL)
     return cp_set_body_kind (h) != 0;
@@ -43821,6 +43846,10 @@ cp_set_body (location_t loc, tree h, tree seq)
       return false;
     }
   seq = cp_keep_ctor_initializer (loc, fn, how, seq);
+  /* For the note on a later redefinition.  */
+  if (!set_body_sites)
+    set_body_sites = hash_map<tree, tree>::create_ggc (16);
+  set_body_sites->put (fn, size_int (loc));
   tree e = build_tree_list (size_int (loc), seq);
   if (how == 1 || how == 4)
     {
@@ -43837,7 +43866,7 @@ cp_set_body (location_t loc, tree h, tree seq)
   injected_buffers->last ().set_what = 1;
   cp_parser_note_tokens (fn, cache->first, cache->last);
   DECL_PENDING_INLINE_INFO (fn) = cache;
-  if (how == 3)
+  if (how == 3 || how == 5)
     {
       /* Defined in the class from now on.  */
       cp_parser *parser = the_parser;
@@ -43847,9 +43876,24 @@ cp_set_body (location_t loc, tree h, tree seq)
       DECL_NO_INLINE_WARNING_P (fn) = 1;
       if (TREE_PUBLIC (fn))
 	DECL_COMDAT (fn) = 1;
-      vec_safe_push (unparsed_funs_with_definitions, fn);
+      if (how == 3)
+	vec_safe_push (unparsed_funs_with_definitions, fn);
+      else
+	/* Parsed when the pending class is completed.  */
+	cp_pending_add_late_fn (DECL_CONTEXT (fn), fn);
     }
   return true;
+}
+
+/* Where set_body gave FN its body, or UNKNOWN_LOCATION.  */
+
+location_t
+cp_set_body_site (tree fn)
+{
+  if (!set_body_sites || !fn || TREE_CODE (fn) != FUNCTION_DECL)
+    return UNKNOWN_LOCATION;
+  tree *l = set_body_sites->get (fn);
+  return l ? (location_t) tree_to_uhwi (*l) : UNKNOWN_LOCATION;
 }
 
 /* A specialization D of the template TMPL with the arguments ARGS is
@@ -44629,6 +44673,7 @@ cp_complete_pending_class (tree type)
   injection_parser_frames = f;
   /* #pragma in the saved tokens reads from the_parser (pragma_lex).  */
   temp_override<cp_parser *> tp (the_parser, parser);
+  temp_override<tree> cpc (completing_pending_class, type);
   parser->num_classes_being_defined = 1;
   for (cp_default_arg_entry &e : info->queues.funs_with_default_args)
     vec_safe_push (unparsed_funs_with_default_args, e);
@@ -44675,6 +44720,18 @@ cp_complete_pending_class (tree type)
   --function_depth;
   cp_completion_site = saved_site;
   input_location = saved_loc;
+}
+
+/* set_body has given FN, a member function of the pending class CLS
+   declared without a definition, a body: it is parsed when CLS is
+   completed.  */
+
+static void
+cp_pending_add_late_fn (tree cls, tree fn)
+{
+  vec_safe_push (cp_pending_owner (TYPE_MAIN_VARIANT (cls),
+				   TYPE_MAIN_VARIANT (cls))
+		 ->queues.funs_with_definitions, fn);
 }
 
 /* Complete the pending class whose late-parsed function definitions
