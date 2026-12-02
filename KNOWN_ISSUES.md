@@ -2186,3 +2186,42 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      of the attribute's TREE_VALUE**, which `unshare_expr` copies when a
      reflection is a call argument: such a reflection may compare unequal
      to itself. Not changed (remove does its own matching).
+354. **Deferred class completion changes what member function bodies see**:
+     bodies, default arguments and NSDMIs of a pending class are parsed at
+     its completion, so names declared after `}` and before the first use
+     are found and can change overload resolution (by design; see
+     `lazy-complete-lookup.C`). Ill-formed programs that name something
+     declared later are accepted.
+355. **Only `complete_type`, `lookup_member`, `push_nested_class` and
+     `function_body_of` complete a pending class**: front-end code that
+     tests `COMPLETE_TYPE_P` of a non-template class without calling
+     `complete_type` first sees a pending class as incomplete (found by the
+     testsuites so far: none left). A pending class reached that way is
+     completed at the end of the translation unit at the latest.
+356. **The class scope of a pending class is rebuilt when it is completed**
+     (or reopened by `queue_injection`): bindings come from `lookup_member`,
+     not from the history of the definition. Member functions and
+     using-declarations are rebound (`rebind_class_using_decls`); the
+     [basic.scope.class] "changes meaning" checks across `}` and the
+     completion point are not made.
+357. **Pending classes are not streamed**: everything pending is completed
+     at the end of the translation unit, before modules, PCH and debug info
+     see it; a pending class in a header unit or module interface is
+     complete in the CMI. Not checked: `#pragma GCC visibility` /
+     `#pragma GCC push_options` changes between `}` and the completion
+     point (only `#pragma pack` is saved).
+358. **Post-completion additions**: the first conversion function of a
+     class cannot be added (`find_member_slot`); a member whose name is
+     already used by a member of another kind (a type and a static data
+     member of one name) is not entered in the member vector; earlier
+     lookups (overload sets cached in templates, `members_of` results) are
+     not revisited; member order for `members_of` is the old members, then
+     the new non-types, then the new types.
+359. **Note "required to be complete here" through a library trait** points
+     into the header when the instantiation context has no point outside
+     system headers (`std::is_trivially_copyable_v<C>`).
+360. **Classes from system headers never defer**; local classes, decorated
+     classes and classes an `on_definition` waits for complete at `}`.
+361. **Completion inside an unevaluated or SFINAE context** completes the
+     class for good (like the implicit instantiation of a class template):
+     errors in its member function bodies are hard errors there.
