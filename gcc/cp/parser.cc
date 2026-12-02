@@ -5681,8 +5681,13 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
       cpp_ttype next = i + 1 < n ? (*src)[i + 1].type : CPP_EOF;
       if (prev == CPP_OPEN_SPLICE && next == CPP_CLOSE_SPLICE)
 	{
-	  /* [: \(r) :]  */
-	  vec_safe_push (buf, tok);
+	  /* [: \(r) :].  When R reflects a value that is itself a
+	     reflection (reflect_constant (c)), the operand of the splice is
+	     that value, as it is written for any other constant.  */
+	  cp_token nt = tok;
+	  if (REFLECT_EXPR_P (h))
+	    nt.u.value = h;
+	  vec_safe_push (buf, nt);
 	  continue;
 	}
       if (prev == CPP_REFLECT_OP)
@@ -9053,7 +9058,7 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
       tree seq = cp_parser_macro_call (parser, receiver,
 				       dot_tok->type == CPP_DEREF, &site,
 				       &name, object,
-				       kind == 0 ? &dependent : NULL);
+				       kind <= 0 ? &dependent : NULL);
       if (cp_macro_call_keep_receiver)
 	{
 	  cp_parser_splice (parser, cp_macro_call_name_start, seq, site, name,
@@ -35961,8 +35966,17 @@ cp_parser_type_specifier_seq (cp_parser* parser,
   /* Clear the TYPE_SPECIFIER_SEQ.  */
   clear_decl_specs (type_specifier_seq);
 
-  /* M4, F3: macro calls are replaced by their expansions first.  */
-  while (cp_parser_splice_macro (parser, -1))
+  /* M4, F3: macro calls are replaced by their expansions first.  Also the
+     receiver form name.m!(...) / name->m!(...) (a type-id such as
+     `using X = obj.type_of!();'), which no type can start with.  */
+  while (cp_parser_splice_macro (parser, -1)
+	 || (flag_proc_macro
+	     && cp_lexer_next_token_is (parser->lexer, CPP_NAME)
+	     && (cp_lexer_nth_token_is (parser->lexer, 2, CPP_DOT)
+		 || cp_lexer_nth_token_is (parser->lexer, 2, CPP_DEREF))
+	     && cp_lexer_nth_token_is (parser->lexer, 3, CPP_NAME)
+	     && cp_lexer_nth_token_is (parser->lexer, 4, CPP_NOT)
+	     && cp_parser_receiver_macro_in_place (parser, -1)))
     ;
 
   flags |= CP_PARSER_FLAGS_OPTIONAL;
