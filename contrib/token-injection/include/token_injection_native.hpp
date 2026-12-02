@@ -458,6 +458,17 @@ inline info return_type_of (info r) { return invoke<info> ("return_type_of", r);
 inline info substitute (info tmpl, const std::vector<info> &args)
 { return invoke<info> ("substitute", tmpl, args); }
 inline std::size_t size_of (info r) { return invoke<std::size_t> ("size_of", r); }
+/// std::meta::offset_of as the total number of bits (bytes * 8 + bits):
+/// tin_value cannot carry the member_offset struct.
+inline long long offset_of (info r) { return invoke<long long> ("offset_of", r); }
+/// std::meta::source_location_of as "file:line:column".
+inline std::string_view source_location_of (info r)
+{ return invoke<std::string_view> ("source_location_of", r); }
+/// The reflection of what a qualified name names, from the global
+/// namespace ("::" alone is the global namespace): what ^^ns::T gives in
+/// code shared between compile time and native code.
+inline info lookup (const char *qualified_name)
+{ return invoke<info> ("lookup", qualified_name); }
 inline std::size_t alignment_of (info r)
 { return invoke<std::size_t> ("alignment_of", r); }
 

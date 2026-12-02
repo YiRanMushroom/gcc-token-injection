@@ -135,6 +135,22 @@ v2_facts (const tin_api *api, tin_seq args, tin_seq *result)
     try { tin::template_of (cls); }
     catch (const tin::exception &e) { msg = e.what (); }
     out += "constexpr const char *template_of_error = \"" + msg + "\";";
+    // lookup by qualified name: the same handles as the entity tokens.
+    tin::info p = in[4].entity ();     // geo2::P
+    num ("lookup_same", tin::lookup ("geo2::P") == p
+                        && tin::lookup ("::geo2::P") == p);
+    num ("lookup_global",
+         tin::lookup ("::") == tin::parent_of (tin::parent_of (p)));
+    num ("lookup_template", tin::lookup ("S") == tin::template_of (spec));
+    std::string lmsg;
+    try { tin::lookup ("geo2::nope"); }
+    catch (const tin::exception &e) { lmsg = e.what (); }
+    out += "constexpr const char *lookup_error = \"" + lmsg + "\";";
+    // member_offset as bits, source_location as "file:line:column".
+    num ("c_offset_bits",
+         tin::offset_of (tin::nonstatic_data_members_of (p)[1]));
+    out += "constexpr const char *cls_location = \""
+           + std::string (tin::source_location_of (cls)) + "\";";
     // The type of the first member, as an entity token.
     out += "using first_type = ";
     out += tin::type_of (dm[0]);

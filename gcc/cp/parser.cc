@@ -17401,10 +17401,114 @@ native_eval (tree e, const std::string &what)
   return r;
 }
 
+/* invoke ("lookup", "a::b::c"): the reflection of what the qualified
+   name names, looked up from the global namespace ("::" alone is the
+   global namespace, a leading "::" is optional): a namespace, type (an
+   alias stays an alias), template, variable, single function or
+   enumerator.  Each component but the last must name a namespace or a
+   class.  */
+
+static int32_t
+native_lookup (const char *qname, tin_value *out)
+{
+  std::string what = std::string ("invoke: lookup: ") + qname;
+  std::string n = qname;
+  if (n.compare (0, 2, "::") == 0)
+    n = n.substr (2);
+  tree scope = global_namespace;
+  tree found = global_namespace;
+  size_t pos = 0;
+  while (!n.empty ())
+    {
+      size_t e = n.find ("::", pos);
+      std::string comp = n.substr (pos, e == std::string::npos
+				    ? std::string::npos : e - pos);
+      if (comp.empty ())
+	{
+	  native_fail (what + ": not a qualified name");
+	  return 0;
+	}
+      if (TREE_CODE (scope) == TYPE_DECL)
+	scope = TREE_TYPE (scope);
+      if (TREE_CODE (scope) != NAMESPACE_DECL && !CLASS_TYPE_P (scope))
+	{
+	  native_fail (what + ": '" + n.substr (0, pos - 2)
+		       + "' is not a namespace or class");
+	  return 0;
+	}
+      if (CLASS_TYPE_P (scope))
+	complete_type (scope);
+      found = lookup_qualified_name (scope, get_identifier (comp.c_str ()),
+				     LOOK_want::NORMAL, false);
+      if (found == error_mark_node || !found)
+	{
+	  native_fail (what + ": '" + comp + "' not found");
+	  return 0;
+	}
+      if (TREE_CODE (found) == TREE_LIST)
+	{
+	  native_fail (what + ": ambiguous");
+	  return 0;
+	}
+      found = MAYBE_BASELINK_FUNCTIONS (found);
+      if (TREE_CODE (found) == OVERLOAD)
+	{
+	  if (!OVL_SINGLE_P (found))
+	    {
+	      native_fail (what + ": an overload set");
+	      return 0;
+	    }
+	  if (TREE_CODE (OVL_FIRST (found)) != TEMPLATE_DECL)
+	    found = OVL_FIRST (found);
+	}
+      scope = found;
+      if (e == std::string::npos)
+	break;
+      pos = e + 2;
+    }
+  tree t = found;
+  if (TREE_CODE (t) == TYPE_DECL)
+    t = TREE_TYPE (t);
+  tree r = get_reflection (native_cur->loc, t);
+  if (r == error_mark_node)
+    {
+      native_fail (what + ": cannot be reflected");
+      return 0;
+    }
+  out->kind = TIN_VALUE_INFO;
+  out->handle = native_add_info (r);
+  return 1;
+}
+
+/* A call of the member function NAME of OBJ, without arguments.  */
+
+static tree
+native_member_call (tree obj, const char *name)
+{
+  processing_template_decl_sentinel ptds;
+  tree m = finish_class_member_access_expr (obj, get_identifier (name), false,
+					    tf_none);
+  if (m == error_mark_node)
+    return NULL_TREE;
+  releasing_vec none;
+  tree c = finish_call_expr (m, &none, false, false, tf_none);
+  return c == error_mark_node ? NULL_TREE : c;
+}
+
 static int32_t
 native_invoke (const char *name, const tin_value *args, uint32_t nargs,
 	       tin_value *out)
 {
+  if (!strcmp (name, "lookup"))
+    {
+      memset (out, 0, sizeof *out);
+      if (nargs != 1 || args[0].kind != TIN_VALUE_STRING || !args[0].v.s)
+	{
+	  native_fail ("invoke: lookup: needs one string argument");
+	  return 0;
+	}
+      return native_lookup (args[0].v.s, out);
+    }
   std::string what = std::string ("invoke: std::meta::") + name;
   memset (out, 0, sizeof *out);
   releasing_vec targs;
@@ -17551,6 +17655,55 @@ native_invoke (const char *name, const tin_value *args, uint32_t nargs,
 	  out->kind = TIN_VALUE_INT;
 	  out->v.i = TREE_INT_CST_LOW (r);
 	}
+      return 1;
+    }
+  if (CLASS_TYPE_P (type)
+      && TYPE_NAME (type)
+      && DECL_P (TYPE_NAME (type))
+      && id_equal (TYPE_IDENTIFIER (type), "member_offset")
+      && CP_DECL_CONTEXT (TYPE_NAME (type)) == std_meta_node)
+    {
+      /* std::meta::member_offset: INT, the total number of bits
+	 (bytes * CHAR_BIT + bits).  */
+      tree r = native_eval (call, what);
+      if (!r)
+	return 0;
+      HOST_WIDE_INT bytes = 0, bits = 0;
+      if (TREE_CODE (r) == CONSTRUCTOR)
+	for (const constructor_elt &ce : *CONSTRUCTOR_ELTS (r))
+	  if (ce.index && TREE_CODE (ce.index) == FIELD_DECL
+	      && DECL_NAME (ce.index) && tree_fits_shwi_p (ce.value))
+	    {
+	      if (id_equal (DECL_NAME (ce.index), "bytes"))
+		bytes = tree_to_shwi (ce.value);
+	      else if (id_equal (DECL_NAME (ce.index), "bits"))
+		bits = tree_to_shwi (ce.value);
+	    }
+      out->kind = TIN_VALUE_INT;
+      out->v.i = bytes * BITS_PER_UNIT + bits;
+      return 1;
+    }
+  if (native_std_class_p (type, "source_location"))
+    {
+      /* std::source_location: STRING "file:line:column".  */
+      tree f = native_member_call (call, "file_name");
+      tree l = native_member_call (call, "line");
+      tree c = native_member_call (call, "column");
+      tree fv = f ? native_eval (f, what) : NULL_TREE;
+      tree lv = l ? native_eval (l, what) : NULL_TREE;
+      tree cv = c ? native_eval (c, what) : NULL_TREE;
+      const char *file = fv ? c_getstr (fv) : NULL;
+      if (!file || !lv || !cv
+	  || !tree_fits_uhwi_p (lv) || !tree_fits_uhwi_p (cv))
+	{
+	  native_fail (what + ": cannot return the source_location");
+	  return 0;
+	}
+      std::string loc = (std::string (file) + ":"
+			 + std::to_string (tree_to_uhwi (lv)) + ":"
+			 + std::to_string (tree_to_uhwi (cv)));
+      out->kind = TIN_VALUE_STRING;
+      out->v.s = native_keep (loc.c_str ());
       return 1;
     }
   bool str = native_std_class_p (type, "basic_string_view");

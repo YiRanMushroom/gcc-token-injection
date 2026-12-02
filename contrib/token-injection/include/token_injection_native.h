@@ -194,7 +194,18 @@ typedef struct tin_api
      (members_of (r) is members_of (r, unchecked)).  Results: info -> INFO,
      bool -> BOOL, signed integer or enumeration -> INT, unsigned -> UINT,
      floating -> DOUBLE, string_view and u8string_view -> STRING,
-     std::vector<info> -> ARRAY.  */
+     std::vector<info> -> ARRAY; small structs: std::meta::member_offset
+     (offset_of) -> INT, the total number of bits (bytes * CHAR_BIT +
+     bits); std::source_location (source_location_of) -> STRING
+     "file:line:column".
+     NAME "lookup" with one STRING "a::b::c" is not a std::meta function:
+     it gives the reflection (INFO) of what that qualified name names,
+     looked up from the global namespace ("::" alone is the global
+     namespace, a leading "::" optional): a namespace, a type (an alias
+     stays an alias), a template, a variable, an enumerator or a single
+     function; not found, ambiguous or an overload set is a failure.  It
+     stands for ^^a::b::c in code shared between compile time and native
+     code.  */
   int32_t (*invoke) (const char *name, const tin_value *args,
                      uint32_t nargs, tin_value *out);
   uint32_t (*array_size) (tin_array a);

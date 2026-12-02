@@ -1569,9 +1569,11 @@ interface only; the structured interface carries bound elements both ways.
      that needs explicit template arguments (`extract<T>`), cannot pass an
      empty array (a range needs a type; no `std::vector<info>{}` is
      built), a token sequence or a value of class type, and cannot return
-     a class other than `string_view`/`u8string_view` (bytes) and
-     `vector<info>` (`source_location`, `member_offset`, `access_context`,
-     `std::vector` of anything else). The `access_context::unchecked ()`
+     a class other than `string_view`/`u8string_view` (bytes),
+     `vector<info>`, `member_offset` (as bits) and `source_location` (as
+     "file:line:column"); `access_context`, `std::vector` of anything else
+     and other classes fail. `lookup` parses only `a::b::c` (no template
+     arguments, no operator names) and does not resolve overload sets. The `access_context::unchecked ()`
      retry happens only when no overload matches without it.
 249. **Failures with std::meta meaning are not errors.** A failed query
      returns 0 / NULL and sets `last_error`; native code that ignores it

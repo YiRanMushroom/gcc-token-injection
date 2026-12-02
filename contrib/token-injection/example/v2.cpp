@@ -10,12 +10,21 @@ template <class T, int N> struct S { };
 enum E { e1, e2, e3 };
 struct B { };
 struct D : B { };
+namespace geo2 { struct P { int x; char c; }; }
 
 consteval
 {
   std::meta::queue_injection (std::meta::native_call (^^v2_facts,
-    ^^{ \(^^C) \(^^S<int, 3>) \(^^E) \(^^D) }));
+    ^^{ \(^^C) \(^^S<int, 3>) \(^^E) \(^^D) \(^^geo2::P) }));
 }
+
+// invoke ("lookup", ...), member_offset as bits, source_location as text.
+static_assert (lookup_same && lookup_global && lookup_template);
+static_assert (std::string_view (lookup_error)
+	       == "invoke: lookup: geo2::nope: 'nope' not found");
+static_assert (c_offset_bits == __builtin_offsetof (geo2::P, c) * 8);
+static_assert (std::string_view (cls_location).find ("v2.cpp:8:")
+	       != std::string_view::npos);
 
 static_assert (n_fields == 2 && first_public && second_private);
 static_assert (same_type_handle && same_members);

@@ -4626,6 +4626,27 @@ wrappers check for 2).
   `depfile`; dg: the layout of `tin_value` and the version in
   `native-call-structured.C`.
 
+- **`invoke ("lookup", "ns::T")`** (coordinator, for code shared between
+  compile time and native code, where `^^ns::T` cannot be written):
+  `native_lookup` splits the name at `::` and calls
+  `lookup_qualified_name` component by component from the global
+  namespace (every component but the last must be a namespace or a class,
+  completed first); a `TYPE_DECL` gives its type (an alias stays an
+  alias), a single function its `FUNCTION_DECL`, a function template its
+  `OVERLOAD`, as `^^` does; `get_reflection` makes the reflection. "::"
+  alone is the global namespace. Not found, ambiguous (`TREE_LIST`) or an
+  overload set: 0 and last_error ("invoke: lookup: geo2::nope: 'nope' not
+  found"). The handle is the one an entity token of the same entity gets
+  (dedup), so `lookup ("geo2::P") == entity of \(^^geo2::P)` in v2.cpp.
+- **Small struct results**: `std::meta::member_offset` (offset_of) is
+  returned as INT, the total number of bits (`bytes * CHAR_BIT + bits`,
+  read from the evaluated `CONSTRUCTOR`); `std::source_location`
+  (source_location_of) as STRING "file:line:column" (`file_name ()`,
+  `line ()`, `column ()` called on the result and evaluated). C++ layer:
+  `tin::lookup`, `tin::offset_of` (bits), `tin::source_location_of`.
+  Checked in v2.cpp (`offset_of` of `P::c` is 32, the location of `C` is
+  `v2.cpp:8:`).
+
 ### Bug found on the way: `releasing_vec` of a `vec_safe_copy`
 
 The first `invoke` crashed in `build_new_op` (`quick_push`, call.cc) while
