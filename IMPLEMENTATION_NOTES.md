@@ -5406,3 +5406,20 @@ found.  Test: `g++.dg/cpp26/expansion-stmt46.C` (destructuring over an
 array and a tuple, iterating over `std::array`, non-constexpr and
 structured-binding range decls, member functions returning pointers and
 class values, a function template).  Found by metalib's `class_test`.
+
+### Dependent splice types compared structurally: `reflect/diag2.C` expectation
+
+Not a fix but a deliberate change of upstream behaviour, recorded here
+because it changes one upstream reflection test.  c9614e5ad14 (from
+metalib's `patches/gcc-reflect-splice-scope-comptypes.patch`) gives
+`SPLICE_SCOPE` structural equality and compares two of them in
+`structural_comptypes` by `SPLICE_SCOPE_TYPE_P` and `cp_tree_equal` of the
+splice expressions.  Upstream every `typename [:R:]` is a distinct type.
+In `g++.dg/reflect/diag2.C` (`typename [:R:] r{1}; typename [:R:] r{2};`
+in a template) the two declarations therefore have the same type, and
+`duplicate_decls` says "redeclaration of '[: R :] r'" / "previously declared
+here", exactly as for `T r{1}; T r{2};`, instead of upstream's "conflicting
+declaration" / "previous declaration as".  The test expectation is updated
+with a comment; what it checks (splice types print as `[: R :]`) is
+unchanged.  It was the only reflect/* test affected (6 unexpected failures
+before, 0 after).
