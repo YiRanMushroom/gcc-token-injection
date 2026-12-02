@@ -43,11 +43,11 @@ the flag the names below do not exist in `<meta>`.
 | `member_initializers_of(info)` -> `vector<pair<info, token_sequence>>` | function-body reflection | one entry per mem-initializer in source order: what is initialized, and the initializer tokens with their `( )` or `{ }`; empty when there is no ctor-initializer |
 
 Example: for `int compute(int x, int y = 10) { int r = x * y; return r + 1; }`,
-`stringize(body_tokens_of(function_body_of(^^compute)))` is
+`display_string_of(body_tokens_of(function_body_of(^^compute)))` is
 `{ int r = x * y; return r + 1; }`,
 `display_string_of(function_body_of(^^compute))` is
 `<function-body of int compute(int, int)>`
-and `stringize(default_argument_of(parameters_of(^^compute)[1]))` is `10`.
+and `display_string_of(default_argument_of(parameters_of(^^compute)[1]))` is `10`.
 For `S(int x) : Base(x), a{x + 1} { }` the entries are `(^^Base, ^^{ (x) })`
 and `(^^S::a, ^^{ {x + 1} })`.
 
@@ -59,7 +59,7 @@ tokens as written, not the ones the parser leaves behind: `std::pair<int,
 int>(1, 2)` is 13 tokens, not one `CPP_TEMPLATE_ID`.
 
 There is no injection in this tree yet, so the tests compare with literals,
-use `size()` and `[]`, and print with `stringize` / `__report_tokens`.
+use `size()` and `[]`, and print with `display_string_of` / `__report_tokens`.
 
 ### Representation, and where tokens are saved
 
@@ -339,9 +339,9 @@ disagree, this section is current; the M1 text is kept as history and its
 | `${e}`, `${e...}`, `${e...; sep}`, `$name`, `\$name` | §4.2 spellings |
 | `\id(e, ...)`, `\tokens(e)` | P3294R2 spellings, kept as rewrites to `\(std::meta::id(e, ...))` and a checked `\(e)` |
 | `token_sequence` members | default / `initializer_list<token>` / explicit range constructors, `begin`, `end`, `size`, `empty`, `[]`, `front`, `back`, `subseq`, `+=`, `+`, `==` |
-| free functions | `id`, `str_lit`, `tokenize`, `stringize`, `token_kind_of`, `operator_of(token)`, `identifier_of(token)`, `punctuator_of`, `symbol_of(punctuator)` |
+| free functions | `id`, `str_lit`, `tokenize`, `display_string_of`, `token_kind_of`, `operator_of(token)`, `identifier_of(token)`, `punctuator_of`, `symbol_of(punctuator)` |
 | types | `token_kind`, `punctuator`, `list_builder` |
-| printing | `std::constexpr_print_str(stringize(ts))`; `__report_tokens(x)` still works |
+| printing | `std::constexpr_print_str(display_string_of(ts))`; `__report_tokens(x)` still works |
 
 Not in M2: injection of any kind, macros, hooks, cloning,
 `-ftoken-reflections`, `-fmetaclass`.
@@ -423,7 +423,7 @@ Diagnostics of the builtins use the same location.
 5. **`token == token` exists** (§4.1 only lists sequence comparison; `token`
    converts to `token_sequence`, and the paper's examples compare
    `poem[0] == ^^{ if }`).
-6. **`stringize` has an overload for `token`**; `identifier_of(token)` is
+6. **`display_string_of` has an overload for `token`**; `identifier_of(token)` is
    implemented with it.
 7. **`std::constexpr_print_str`, `constexpr_warning_str`,
    `constexpr_error_str`** (P2758) are not in this GCC's library; `<meta>`
@@ -545,16 +545,19 @@ Library functions
 - `str_lit()` is `""`, `tokenize()` is the empty sequence.
 - `tokenize(pieces...)` concatenates first and lexes once (`tokenize(v, "ull")`
   is one token). The text goes through GCC's preprocessor as if it were
-  source text after the end of the main file: **macros are expanded**
-  (§2 says token sequences are after preprocessing; nothing is said about
-  `tokenize`). Unbalanced braces are accepted.
-- `stringize` returns `const char*` to a string literal. Spacing: a space
+  source text after the end of the main file, but it is only lexed: no
+  preprocessor macro is expanded and there are no directives (user
+  decision 2026-12-02, round c; before that, macros were expanded).
+  Unbalanced braces are accepted.
+- `display_string_of(token_sequence)` / `display_string_of(token)` (named
+  `stringize` and returning `const char*` until the round of 2026-12-02 c)
+  return a `string_view` of a string literal. Spacing: a space
   where the source had whitespace, and wherever leaving it out would make
   the text lex differently; tokens made by the compiler have no whitespace
   of their own and the first token of an interpolation is spaced like the
-  interpolator was. So `stringize(^^{ popcount(1ull) })` is
+  interpolator was. So `display_string_of(^^{ popcount(1ull) })` is
   `popcount(1ull)`. An entity token prints as `^^int`, a value token as its
-  value. `tokenize(stringize(s)) == s` holds when `s` has only source tokens.
+  value. `tokenize(display_string_of(s)) == s` holds when `s` has only source tokens.
 - A `const char*` piece must point to the start of a string literal.
 
 Other
@@ -563,7 +566,7 @@ Other
 - The literal is a primary-expression, so `^^{ a }[0]` and
   `^^{ a }.size()` parse.
 - `__report_tokens` is kept (it takes a `token_sequence`, a `token` or the
-  raw `info`); the paper's spelling `std::constexpr_print_str(stringize(ts))`
+  raw `info`); the paper's spelling `std::constexpr_print_str(display_string_of(ts))`
   works too.
 
 ## M1: token sequences as values
@@ -1145,7 +1148,7 @@ All three are compiler builtins behind `<meta>` functions.
   included, outer whitespace not. The compiler re-lexes that text and
   compares it with the tokens; if they differ (a preprocessor macro was
   involved, the sequence was concatenated, pieces were removed) the result
-  is `stringize(ts)`. A piece from `split_commas` or `subseq` has its own
+  is `display_string_of(ts)`. A piece from `split_commas` or `subseq` has its own
   text.
 - `std::meta::macro_expansion_context()` returns the `info` of the scope
   where the macro call being expanded stands (function, class, namespace;
@@ -1617,7 +1620,7 @@ the expansion pastes them. For chains that is two parses per stage,
 What happens now:
 
 - The macro still gets plain tokens. `receiver` and `args` are ordinary
-  token sequences: size, indexing, `subseq`, `split_commas`, `stringize`,
+  token sequences: size, indexing, `subseq`, `split_commas`, `display_string_of`,
   `source_text_of`, equality are unchanged.
 - The call records "these tokens were parsed as this expression"
   (`macro_parsed_piece`, list `macro_parsed_pieces`, filled by
@@ -1764,7 +1767,7 @@ Complexity audit (scripts in `/opt/p3294/scratch/perf`: `gen.py KIND N`,
     s.subseq(i, 2) for all i             (1.6) / (1.6) / 5.5          0.4 / 1.4 / 5.2    linear
     split_commas, N/4 pieces             0.6 / 3.8 / 19.9             0.5 / 1.9 / 7.3    fixed (equality)
     s == t, N tokens                     0 / 0 / 0                    0 / 0 / 0          linear, tiny
-    stringize, N tokens                  0.3 / 1.1 / 5.5              0.3 / 1.1 / 4.6    about linear
+    display_string_of, N tokens                  0.3 / 1.1 / 5.5              0.3 / 1.1 / 4.6    about linear
     source_text_of, N tokens             ICE on one long line (KNOWN_ISSUES 98); 0.2 / 1.1 / 4.6 on lines of 40 tokens
     one expansion of N/3 statements      0 / 0.7 / killed             0.1 / 0.2 / 0.9    fixed (was the += loop)
     N/8 macro calls in a row             0 / 0.4 / 1.6                0.1 / 0.2 / 1.2    linear
@@ -1793,7 +1796,7 @@ changed:
   (plus, per cached operand, one scan of the expansion for its first
   token's location); `cp_pristine_tokens` finds the main buffer first
   and otherwise walks the injected buffers from the newest; a pushed
-  lexer per expansion is O(1); stringize is one pass.
+  lexer per expansion is O(1); display_string_of is one pass.
 
 ## Round 2026-12-02: `!` matches macros only; dependent receivers wait for instantiation
 
@@ -2277,7 +2280,7 @@ template). The first two are not class templates and the third has no
 annotation hooks because M6 and M9 are not in this tree.
 
 One real output, for `std::vector<int>::insert(const_iterator, It, It)`
-(`stringize`; `^^X` is an entity token):
+(`display_string_of`; `^^X` is an entity token):
 
     \(d):  template<class T0,class T1=^^std::_RequireInputIter<T0 > >constexpr
            ^^std::vector<int>::iterator insert(^^std::vector<int>::const_iterator p0,T0 p1,T0 p2)
@@ -2515,27 +2518,32 @@ files, run a shader compiler, call a C library).
   (`ENABLE_PLUGIN`, `HAVE_DLFCN_H` in `auto-host.h`), `parser.cc` defines
   `INCLUDE_DLFCN_H`, glibc has `dlopen` in libc. Nothing else was needed.
   A configuration without `<dlfcn.h>` would not compile `parser.cc`.
-- Lookup: `dlsym` of the function's mangled name (`DECL_ASSEMBLER_NAME`)
-  in the libraries in command-line order. Namespaces and `extern "C"`
-  work. Not found: error naming the function and the symbol.
-- Signature check: one non-member function, return type and the only
-  parameter both `std::basic_string_view<char>`; anything else is an error
-  ("does not have the signature"). The call uses a
-  `struct { size_t len; const char *str; }` in place of
-  `std::string_view`: same layout as libstdc++'s and passed and returned
-  the same way by the psABI (two registers on x86-64 and AArch64).
-- Argument text: what `source_text_of(args)` gives, i.e. the source text
-  as written (whitespace, newlines and comments between the first and the
-  last token kept) when the sequence is one piece of source, otherwise
-  `stringize(args)`. A preprocessor macro in the literal (the example's
-  `SHADER_PATH`) is expanded and gives the `stringize` form. Tokens
-  without a spelling are passed in their printed form: an entity token
-  `\(^^forty)` as `^^forty`, a type as `^^int`, a value token as the value
-  (`7`). The native function cannot turn those back into the entity.
-- Result: the returned text is copied at once (the memory stays owned by
-  the library; a `static std::string` per function is enough) and lexed
-  exactly like `std::meta::tokenize` (`lex_text_into_tokens`:
-  preprocessor macros in it are expanded, tokens are located at the call).
+- Lookup: `dlsym` in the libraries in command-line order; of the plain
+  name (`DECL_NAME`) if the function is declared `extern "C"`, otherwise
+  of the mangled name (`DECL_ASSEMBLER_NAME`). Not found: error naming the
+  function and the symbol. (Round 2026-12-02 c; before, always the
+  assembler name.)
+- Signature check (round 2026-12-02 c; it was
+  `std::string_view(std::string_view)`): one non-member function
+  `std::meta::native_result fn(const char*)`; anything else is an error
+  ("does not have the signature"). The check is on the declaration the
+  user wrote (return type a class named `native_result` whose context is
+  `std::meta`; the only parameter `const char*`). The call goes through a
+  pointer of type `struct { bool ok; const char *text; } (*)(const char*)`,
+  s- Argument text (round 2026-12-02 c): `source_text_of(args)`, as a
+  NUL-terminated string. The argument has to be one piece of source text
+  (see that round); anything else throws like `source_text_of`. A
+  preprocessor macro in the literal (the example's `SHADER_PATH`) is
+  expanded: the text is the one after preprocessing.
+- Result (round 2026-12-02 c): `{ true, text }`: the text is copied at
+  once (the memory stays owned by the library; a `static std::string` per
+  function is enough) and lexed like `std::meta::tokenize`
+  (`lex_text_into_tokens`): no preprocessing, tokens located at the call,
+  unbalanced braces accepted. A null `text` is the empty sequence.
+  `{ false, message }`: `native_call` throws `std::meta::exception` with
+  that message (a null one gives "the native function reported a
+  failure").
+t are expanded, tokens are located at the call).
 - One evaluation of `native_call` is one call of the function:
   - calls that take a token sequence are not memoized (M4), so two equal
     calls are two calls;
@@ -2760,7 +2768,7 @@ injection at instantiation; one mechanism is kept for each:
   mainline's append-in-place path for `s = ^^{ \(s) ... }` skipped "the
   inserted tokens are spaced like the interpolator", so `^^{ \(type) x }`
   lost the space before its first token and a later `+=` printed
-  `a ,^^int x` (found by two X1 exit tests that compare `stringize`
+  `a ,^^int x` (found by two X1 exit tests that compare `display_string_of`
   output). Now it appends only when the first token is already spaced
   like the interpolator and copies otherwise, so the loop still appends
   from its second round (`seq-leading-interp-space.C`).
@@ -2985,6 +2993,211 @@ Receiver chain of the round 2026-12-01 b (`xs.stream!{}` + n times
 Still linear (before the round: 179 / 254 / 358 MB; the machine was
 loaded during the run, times of the earlier table were the quietest of
 three).
+
+## Round 2026-12-02 c: operator macros in templates, no escaping, source text, lex-only, native_result
+
+User decisions of 2026-12-02 (`recon/milestones-r1.md`, last sections).
+
+### Expansion order (decision)
+
+1. The preprocessor runs first, over the whole translation unit, before
+   anything of ours. A token sequence literal and the arguments of a macro
+   call hold tokens after preprocessing.
+2. Text made at compile time is never preprocessed: `std::meta::tokenize`
+   and the text a native function returns are lexed only.
+3. Our macros expand outer first. The arguments of a call are passed raw
+   (macro calls in them are not expanded first); the result is spliced
+   where the call was and scanned again there, so macro calls in it
+   (`tokenize("inner!(41)")`) are expanded in the context of the original
+   call.
+4. `native_call` is one expansion of our kind: source text in, text out,
+   lexed, and the tokens go through 3 when they are parsed.
+
+### Lex-only text (item D)
+
+- `lex_text_into_tokens` (used by `tokenize`, `native_call` and the
+  re-lex check of `source_text_of`) calls `c_cpp_lex_only (parse_in, true)`
+  before the first token and `(…, false)` after `CPP_EOF`. The function is
+  at the end of `gcc/c-family/c-ppoutput.cc` (a file that includes
+  libcpp's `internal.h`): `state.prevent_expansion++` (no macro expansion,
+  builtin macros like `__LINE__` included) and `state.parsing_args = 1`
+  (libcpp's state while it looks for the `(` of a function-like macro: a
+  `#` at the start of a line is a token, not a directive, and the end of
+  the buffer does not continue in the buffer below); switching off
+  restores both and pops the buffer.
+- So `tokenize("MAX + 1")` is the identifier `MAX`, `+`, `1`; `MAX` is
+  looked up as a C++ name where the tokens are parsed. A `#` is the token
+  `#`, which the C++ lexer rejects ("stray '#' in program").
+- Tests: `tokenize-no-preprocess.C` (the `LIMIT` case with three
+  definitions around the macro, `MAX + 1`, `__LINE__`, `inner!(41)`,
+  newlines and comments), `tokenize-no-preprocess-2.C` (`#`), `tokenize.C`
+  (rewritten section).
+
+### `stringize` is removed; `display_string_of`; `source_text_of` (item C)
+
+- `std::meta::stringize` (both overloads) is gone. In its place, for
+  debugging only: `consteval string_view display_string_of(token_sequence)`
+  and `display_string_of(token)`, with exactly the text `stringize` gave
+  (spacing as described in M2; entity tokens as `^^` and a qualified name,
+  value tokens as literals). No promise that the text parses again.
+  `__builtin_token_stringize` keeps its name. P2996's
+  `display_string_of(info)` is unchanged.
+- `source_text_of(ts)` returns the text of a sequence that is **one piece
+  of source text** and throws `std::meta::exception` ("the token sequence
+  is not one piece of source text") otherwise; there is no fallback.
+  `__builtin_token_source_text` returns a null pointer for "not one piece"
+  and the library throws. An empty sequence has the text `""`.
+- "One piece" as implemented (`token_seq_source_text`):
+  - no token made by the compiler: no entity or value token (from an
+    interpolation or `reflect_constant`), no pragma token;
+  - if no token comes from a preprocessor macro expansion: all tokens are
+    in one file, in ascending order, and the text of the file from the
+    first to the last token lexes (lex-only) to the same tokens. The
+    result is that text as written, with its whitespace, newlines and
+    comments. Tokens from `tokenize`, `id`, `str_lit` are located at their
+    call and fail this; a concatenation or a `subseq` that leaves a token
+    out fails the re-lex; a `subseq` or `split_commas` piece is one piece;
+  - if some token comes from a preprocessor macro expansion: the tokens
+    have to be a run of consecutive tokens of the translation unit as the
+    preprocessor delivered it (`token_seq_contiguous_p`: a map from
+    location to index over a snapshot of the main token buffer,
+    `main_lexed_tokens`, kept with `-ftoken-injection`). The result is the
+    text after preprocessing, spaced as `display_string_of` does: there is
+    no written text to return. `source_text_of(^^{ MAX + 1 })` is
+    `100 + 1`; macro arguments `MAX + TWICE(3)` give `100 +((3) * 2)`;
+    the example's `^^{ SHADER_PATH }` gives the string literal.
+- Consequences: `^^{ a EMPTY b }` with `#define EMPTY` has no expanded
+  token, so it takes the first path, and the written text `a EMPTY b`
+  does not lex to `a b` any more (lex-only): not one piece. Assert-style
+  macros that print `source_text_of(args)` keep working: macro arguments
+  are one piece.
+- `native_call(fn, ts)` passes `source_text_of(ts)`; the library calls
+  `source_text_of` first, so the same exception is thrown for an argument
+  that is not one piece (`native-call-not-source.C`).
+- Tests: `source-text-of.C` (new), `macro-query-source-text.C` (exception
+  instead of fallback), `display-string-of.C` (was `stringize.C`),
+  `print-display-string.C` (was `print-stringize.C`); every other use of
+  `stringize` in `token-injection/`, `token-reflections/` and the contrib
+  example was renamed.
+
+### `native_result` (item E)
+
+- `<meta>`: `struct native_result { bool ok; const char* text; };`
+  (standard layout, these two members). A native function is
+  `std::meta::native_result fn(const char* arg)`: no library type crosses
+  the boundary, so the library can be built by any compiler or language
+  that has the C ABI of the host. `arg` is `source_text_of` of the
+  argument, NUL-terminated, valid during the call.
+- `extern "C"` declarations are looked up by their plain name
+  (`dlsym`/`GetProcAddress` of the identifier); C++-linkage declarations
+  by the Itanium mangled name (which does not contain the return type, so
+  the signature is checked on the declaration).
+- Failure: the builtin (`__builtin_token_seq (10, …)`) returns a sequence
+  of one marker token (`CPP_OTHER` at `BUILTINS_LOCATION`, the message as
+  its value; `native_failure_p`); `native_call` in `<meta>` asks with
+  `__builtin_token_query (5, r)`, gets the message with
+  `__builtin_token_source_text (r)` and throws
+  `exception(message, fn)`. An uncaught one is diagnosed at the call like
+  any exception of a macro.
+- ABI: x86-64 SysV returns the 16-byte struct in rax/rdx; checked with a
+  library compiled by the system `gcc` as C (`_Bool ok; const char *text`)
+  and with the example (C++). Win64 returns it through a hidden pointer;
+  the call is made through the real function pointer type, so the same
+  source is right there; that path was compiled by nobody in this round
+  (it has no `_WIN32`-specific line).
+- Example (`contrib/token-injection/example`): `macros.h` declares
+  `embed_file` as `extern "C"` and `make_getters` with C++ linkage, and
+  defines its own `native_result` when it is compiled without reflection
+  (the library); `embed_file` fails for a file it cannot open; CTest
+  `missing_file` compiles `missing.cpp` and expects the message
+  ("embed_file: cannot open no-such-file.glsl") as a compile error.
+- Tests: `native-call-signature.C` (rewritten), `native-call-extern-c.C`
+  (symbol `c_fn` and `_ZN1n6cxx_fnEPKc`), the other `native-call-*.C`
+  adapted.
+
+### No escaping the parent entity (item B)
+
+- Rule: the `}` that ends a function body, a class body or a namespace
+  body may not come from a macro expansion unless the `{` it matches
+  comes from the same expansion or from one nested in it. Inside one
+  entity, braces may be unbalanced across expansions (`obrace!() … cbrace!()`),
+  an expansion may be a whole definition, and an expansion may open a
+  definition that the source closes.
+- `cp_parser_check_macro_escape (parser, open, what)` is called at the
+  closing brace in `cp_parser_compound_statement` (function bodies only),
+  `cp_parser_class_specifier` and `cp_parser_namespace_definition`: error
+  "the expansion of macro %qE closes the %s in which the macro is called"
+  if the `}` token is in an injected buffer and the `{` is not in that
+  buffer or one of its descendants (`.parent` chain). A lambda body is a
+  function body for this rule. Blocks, initializers and enum bodies are
+  not checked.
+- Templates: the rest-of-block deferral delimits its region by the braces
+  of the source at the definition. If the scan reaches the end of the
+  file: error "the rest of the block after this macro call, which waits
+  for the instantiation, cannot be delimited: no '}' in the source closes
+  the block …" (and a note at the function when its body ends at the end
+  of the file). If at instantiation the expansion ends the deferred
+  region with a `}`: error "the expansion of macro %qE closes the block
+  in which the macro is called; in a template, the part of a block that
+  waits for the instantiation cannot be left by an expansion". So in a
+  template an expansion that waits for the instantiation cannot close a
+  block opened before it, although the same is fine outside a template;
+  macros that do not wait (`obrace!()` without a dependent receiver) are
+  expanded at the definition and may.
+- Tests: `macro-escape-ok.C`, `macro-escape-neg-1.C` … `-6.C`,
+  `defer-block-neg-2.C`.
+
+### Operator macros in function templates (item A, "option 3")
+
+Problem: `a++ * 2` with a type-dependent `a` is a tree at the definition.
+If the instantiation selects an annotated `operator++`, the expansion
+could only replace the `a++` node: `(a.v + 1) * 2` instead of
+`a.v + 1 * 2`.
+
+- At the definition (`cp_parser_statement_or_defer`): if parsing a
+  block-level statement of a function template recorded a dependent
+  operator site (`late_operator_exprs` grew), a marker statement is put
+  before it: an `EXPR_STMT` of a `MACRO_EXPR_CALL` whose
+  `late_macro_entry` has `mark_p`, `op_start` (first token of the
+  statement) and `op_close` (the token that ends the statement sequence;
+  filled in by `cp_parser_statement_seq_opt`). Tokens are referred to in
+  the pristine main buffer; if start and end are in different buffers
+  (the statement is in an expansion) they are copied at once (`toks`).
+  A function template without such a statement gets nothing.
+- At the instantiation (`tsubst_stmt`, `STATEMENT_LIST`): a marker opens
+  a frame (`cp_operator_mark_begin`) for the statement after it. If
+  `cp_operator_macro_instantiate` selects an operator macro while a frame
+  is open (`cp_operator_mark_hit`), it returns `error_mark_node`, sets
+  `cp_operator_abandon_fn` and from then on `tsubst_expr` /`tsubst_stmt`
+  return at once for that function; diagnostics are buffered and
+  `errorcount` is bumped for the time (some `finish_*` assert
+  `seen_error ()` on an erroneous operand). After the statement,
+  `cp_operator_mark_end` discards the buffered diagnostics, removes the
+  statements the abandoned substitution added to the list and the local
+  bindings it made, and parses the tokens from the marked statement to
+  the end of the block with `cp_late_parse_expression (…, 1)`, the
+  rest-of-block mode of the previous round: template arguments bound,
+  locals of the instantiation visible, loop and switch context kept, the
+  operator expansion spliced. The rest of the `STATEMENT_LIST` is skipped.
+  Nothing of the abandoned statement stays: no partial tree.
+- An instantiation that selects no operator macro substitutes the trees
+  as always (markers are `void_node`); the definition is checked in two
+  phases as always.
+- Innermost block: the frame belongs to the `STATEMENT_LIST` being
+  substituted, so in `for (…) { …; n += a++ * 2; }` only the rest of the
+  loop body is parsed again; a statement inside a larger statement
+  (`if (c) return a++ * 2;`) is parsed again from the block-level
+  statement that contains it. Lambda bodies have their own blocks.
+- Without a frame (mem-initializers, default member initializers, default
+  arguments, variable templates; the condition of an
+  `if` is inside a statement and so has one) the old behaviour stays: the
+  expansion is one expression.
+- Tests: `operator-template-reparse.C` (run: `w5++ * 2 == 7` outside and
+  `g1(w5) == 7` inside, binary, unary, subscript, compound assignment,
+  statements before and after, nested block with `break`, unbraced `if`,
+  lambda, member of a class template, deduced return type, the same
+  template with and without a macro), `operator-template-reparse-2.C`
+  (errors at definition and at instantiation).
 
 ## X2: `class(metafn) Name { ... }` (project extension)
 

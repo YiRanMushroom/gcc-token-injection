@@ -107,14 +107,14 @@ by construction, see 19.
     reaches the builtin through an ellipsis. Promoted arithmetic types are
     recovered (`\('c')` is a `char` token), `nullptr_t` is not.
 
-16. **`stringize` puts a space in a few places the source did not have
+16. **`display_string_of` puts a space in a few places the source did not have
     one** when the neighbours could lex differently:
     `^^{ x<\(k)>::\(k) }` prints `x<1> ::1`, and two adjacent made tokens
     are separated. It never removes a space the source had. Floating tokens print in
     GCC's internal form (`1.5e+0`), which lexes back to an equal token;
     wide character tokens print as numbers and do not (M1 item 11).
 
-17. **`stringize` of a sequence with compiler-made tokens does not round
+17. **`display_string_of` of a sequence with compiler-made tokens does not round
     trip.** `\(^^int)` prints `^^int` (re-lexes as two tokens), `\(7)`
     prints `7` (re-lexes as a literal), a raw nested backslash prints `\`.
 
@@ -368,9 +368,9 @@ above.
     builtin call per piece, each rescanning from its start position.
     Linear per piece, fine for argument lists.
 
-56. **`source_text_of` falls back to `stringize` silently** when the
-    tokens are not one piece of source (preprocessor macro in the
-    argument, concatenation). The caller cannot tell which it got.
+56. **`source_text_of` falls back silently**: fixed (user decision
+    2026-12-02). It throws `std::meta::exception` when the tokens are not
+    one piece of source text; see items 194 to 196.
 
 57. **Only `std::source_location` among class types becomes a value
     token**; this was added for the assertion macro and is not a general
@@ -426,7 +426,7 @@ above.
     tokens**: the pristine copy of an injected buffer is taken after
     `cp_materialize_injection` turned reflection tokens into `decltype`
     tokens or `[: r :]`. They still mean the same entity (compare item
-    44); `stringize` of such a receiver prints the rewritten form. Not
+    44); `display_string_of` of such a receiver prints the rewritten form. Not
     tried.
 
 67. **`macro_receiver_is_arrow()` is not confirmed by the user.** A macro
@@ -818,7 +818,7 @@ Commands for these items use `-std=c++26 -fsplice-ctor-dtor`.
     checks the depth. Members of a class template *pattern* cannot be
     reached at all (no reflection of them outside the template).
 
-128. **`stringize` of a head does not show the clone's names inside tree
+128. **`display_string_of` of a head does not show the clone's names inside tree
     tokens**: a constraint prints as `requires(__container_compatible_range<_Rg, int>)`,
     a dependent default as `T()`, with the source's parameter names, and
     names lose their qualification. A string default argument prints
@@ -1119,9 +1119,13 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     will be "call to consteval function is not a constant expression".
 173. **Modules and PCH**: untested. No `invoke.texi` entry for the flags.
 
-174. **Windows: MinGW-built macro DLLs only.** The lookup uses the Itanium
-    mangled name and the call assumes the `std::string_view` of libstdc++;
-    a DLL built by MSVC (or clang-cl) has neither. Item 166
+174. **Windows: MinGW-built macro DLLs only, for C++-linkage functions.**
+    Their lookup uses the Itanium mangled name, which a DLL built by MSVC
+    (or clang-cl) does not have. Since the round of 2026-12-02 c the
+    interface is `native_result fn(const char*)` and a function declared
+    `extern "C"` is looked up by its plain name, so such a function can
+    come from a DLL built by any compiler (not tried on Windows in that
+    round). Item 166
     (`RTLD_DEEPBIND`) does not apply on Windows; instead the DLL must find
     its own C++ runtime, hence `-static` (IMPLEMENTATION_NOTES, Windows
     hosts).
@@ -1176,13 +1180,12 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     (an error if `W` has no `operator*`), although the expansion
     `w5.v - w3.v * 4` would parse. After the expansion no selection is
     revisited, by decision.
-182. **A type-dependent operator-form call is not spliced.** It has no
-    lexical marker to defer from, so it stays one expression parsed at
-    instantiation (`macro-expr-operator-in-template.C`); an unparenthesized
-    expansion therefore behaves differently in a template and outside.
-    Likewise dependent macro calls outside a block of a function template
-    (default member initializers, default arguments, variable templates):
-    one expression at instantiation, no rest-of-block deferral.
+182. **A type-dependent operator-form call is not spliced**: fixed for
+    statements of function templates (round 2026-12-02 c, item 197).
+    Still one expression parsed at instantiation: operator expressions
+    and dependent macro calls outside a block of a function template
+    (mem-initializers, default member initializers, default arguments,
+    variable templates).
 183. **A deferred region is not checked at the definition** and its names
     are looked up at instantiation (not two-phase), including the
     non-dependent statements after the dependent call:
@@ -1208,10 +1211,11 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     parameter** (`dep!`) is still "not implemented"
     (`seq-var-neg.C`); rest-of-block deferral is not triggered by it.
 187. **Braces in spliced expansions.** A token sequence literal has
-    balanced braces, so an expansion cannot open or close a block. A
-    member function body or default argument saved unparsed (the usual
-    late parsing of class members) is saved as written; macro calls in it
-    are expanded when it is parsed.
+    balanced braces; an expansion made with `tokenize` can open or close
+    a block, within the limits of items 199 and 200. A member function
+    body or default argument saved unparsed (the usual late parsing of
+    class members) is saved as written; macro calls in it are expanded
+    when it is parsed.
 188. **`co_return` in a statement expression with `co_await`** is lowered
     by a small addition to coroutines.cc (`co_return_in_expr_walker`);
     only what `bracketless-coroutine.C` needs was tested (no awaits in
@@ -1245,3 +1249,58 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     X1 has no tokens for it and `member_specification_tokens_of` on it
     throws (item 141). Prototypes of later stages and of class templates
     are recorded explicitly and are not affected.
+
+## Round 2026-12-02 c
+
+194. **`source_text_of`: text of preprocessed tokens is not the written
+    text.** When a token of the sequence comes from a preprocessor macro
+    expansion, the result is the tokens after preprocessing with the
+    spacing of `display_string_of` (`100 +((3) * 2)`), and the sequence
+    must be a run of consecutive tokens of the translation unit. Without
+    such a token it is the written text. The two cases differ in spacing
+    and comments.
+195. **A preprocessor macro that expands to nothing** (`^^{ a EMPTY b }`)
+    leaves no token, so the sequence is treated as written text, which
+    does not lex to the same tokens: `source_text_of` throws.
+196. **Location-based.** "One piece" is decided from token locations. Two
+    expansions of the same preprocessor macro have distinct locations, but
+    a sequence whose first token's location occurs earlier in the
+    translation unit (tokens of a header-defined macro body with
+    `-ftrack-macro-expansion=0`) is matched at the first occurrence only.
+197. **Operator macros in templates: what the abandoned statement did.**
+    The statement is substituted until the operator macro is selected and
+    then dropped. Its diagnostics are discarded (also warnings of that
+    stretch; the parse gives them again if they are real), but other side
+    effects of the substitution stay: instantiations it caused, lambda
+    closure types it made (the parse makes new ones), a label it defined
+    (then the parse defines it again: error). Statements after it in the
+    block are parsed at the instantiation, not checked against the
+    definition context (names are looked up at the instantiation, like the
+    rest-of-block deferral, item 180).
+198. **Operator macros in templates: only block statements.** See item 182.
+199. **Escape check: what is not checked.** Only the closing brace of
+    function bodies (lambda bodies included), class bodies and namespace
+    bodies. An expansion can still close an enum body, an initializer
+    list, a linkage specification (`extern "C" {`) or an ordinary block
+    opened in the source. A `}` from an expansion is compared with its
+    `{` by buffer: braces of two sequences concatenated inside one macro
+    are in one buffer and count as balanced there.
+200. **In a template, an expansion that waits for the instantiation cannot
+    close a block opened before it**, although the same call is accepted
+    outside a template: the deferred region is delimited by the braces of
+    the source ("cannot be delimited" / "closes the block" errors).
+201. **Lex-only text.** `tokenize` and native results: `__LINE__`,
+    `__FILE__`, `__COUNTER__` and the like are plain identifiers; `#` and
+    `##` are tokens (`#` is an error when parsed); `_Pragma` is not
+    processed. The lexer state used (`parsing_args = 1`) is libcpp's
+    function-like-macro lookahead mode, used here for something it was not
+    made for; only the tests of this round cover it.
+202. **`native_result` failure marker.** The failed call is represented
+    inside the compiler by a one-token sequence (`CPP_OTHER` at
+    `BUILTINS_LOCATION`); user code calling `__builtin_token_seq (10, …)`
+    directly would see it as a token sequence.
+203. **Native functions: no check of the definition.** The declaration is
+    checked; that the function in the library really has that signature
+    cannot be (the mangled name has no return type, an `extern "C"` name
+    has nothing). A library still returning `std::string_view` is called
+    wrongly without a diagnostic.
