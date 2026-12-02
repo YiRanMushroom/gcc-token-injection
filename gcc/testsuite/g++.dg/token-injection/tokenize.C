@@ -38,9 +38,9 @@ static_assert(tokenize(">>").size() == 1);
 static_assert(tokenize("> >").size() == 2);
 static_assert(tokenize("a+++b") == ^^{ a ++ + b });
 
-// Round trip with stringize.
+// Round trip with display_string_of.
 constexpr auto sample = ^^{ template <class T> auto f(T&& t) -> decltype(auto) { return t[0]; } };
-static_assert(tokenize(stringize(sample)) == sample);
+static_assert(tokenize(display_string_of(sample)) == sample);
 
 // The §2.3 shape, without the injection.
 consteval bool literal_testing_shape() {
@@ -51,12 +51,12 @@ consteval bool literal_testing_shape() {
 }
 static_assert(literal_testing_shape());
 
-// tokenize and the preprocessor — "token sequences operate after
-// preprocessing" (§2), and tokenize runs during constant evaluation.  Here
-// the text goes through GCC's preprocessor like source text does, so macros
-// in it are expanded (see IMPLEMENTATION_NOTES.md).
+// tokenize and the preprocessor (user decision 2026-12-02): preprocessing
+// happens before everything else; text made at compile time is lexed only.
+// No preprocessor macro in it is expanded.
 #define TWICE(x) x x
-static_assert(tokenize("TWICE(a)") == ^^{ a a });
+static_assert(tokenize("TWICE(a)").size() == 4);
+static_assert(tokenize("TWICE(a)")[0] == std::meta::id("TWICE"));
 static_assert(tokenize("TWICE")[0] == std::meta::id("TWICE"));
 
 // tokenize of text a literal could not hold — a literal requires balanced
