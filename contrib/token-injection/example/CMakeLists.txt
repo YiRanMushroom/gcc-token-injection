@@ -21,9 +21,8 @@ target_compile_options(app PRIVATE -ftoken-injection)
 target_include_directories(app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 target_compile_definitions(app PRIVATE
   "SHADER_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/shader.glsl\"")
-# Recompile when the embedded file changes.
-set_property(SOURCE main.cpp APPEND PROPERTY
-  OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shader.glsl")
+# main.cpp is recompiled when shader.glsl changes: read_text (structured
+# interface, version 2) adds it to the -MD output (test "depfile").
 target_native_macros(app PRIVATE example_macros)
 
 enable_testing()
@@ -47,8 +46,31 @@ set_tests_properties(structured_not_class PROPERTIES PASS_REGULAR_EXPRESSION
 add_test(NAME structured_version COMMAND ${compile_check} -DCASE=2
   "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
 set_tests_properties(structured_version PROPERTIES PASS_REGULAR_EXPRESSION
-  "needs version 99 of the structured interface; the compiler provides 1")
+  "needs version 99 of the structured interface; the compiler provides 2")
 add_test(NAME structured_bad_handle COMMAND ${compile_check} -DCASE=3
   "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
 set_tests_properties(structured_bad_handle PROPERTIES PASS_REGULAR_EXPRESSION
   "used an invalid handle: seq_at: 12345 is not a valid token sequence handle")
+
+# Version 2 of the table.
+add_test(NAME structured_v2 COMMAND ${compile_check}
+  "${CMAKE_CURRENT_SOURCE_DIR}/v2.cpp")
+add_test(NAME structured_diagnostics COMMAND ${compile_check} -DCASE=4
+  "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
+set_tests_properties(structured_diagnostics PROPERTIES PASS_REGULAR_EXPRESSION
+  "errors.cpp:19:65: warning: first argument is suspicious.*errors.cpp:19:71: error: second argument rejected.*errors.cpp:19:76: note: third argument noted")
+add_test(NAME structured_token_error COMMAND ${compile_check} -DCASE=5
+  "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
+set_tests_properties(structured_token_error PROPERTIES PASS_REGULAR_EXPRESSION
+  "errors.cpp:22:61: error: read_text: cannot open no-such-file.txt")
+# Ninja folds the .d files of the build into .ninja_deps, so compile
+# main.cpp once more with -MD -MF and look at that file.
+add_test(NAME depfile_compile COMMAND ${compile_check}
+  "-DSHADER_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/shader.glsl\""
+  -MD -MF "${CMAKE_CURRENT_BINARY_DIR}/main.d"
+  "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
+set_tests_properties(depfile_compile PROPERTIES FIXTURES_SETUP depfile)
+add_test(NAME depfile COMMAND ${CMAKE_COMMAND}
+  "-DDEPFILE=${CMAKE_CURRENT_BINARY_DIR}/main.d"
+  -DNEEDLE=shader.glsl -P "${CMAKE_CURRENT_SOURCE_DIR}/check_depfile.cmake")
+set_tests_properties(depfile PROPERTIES FIXTURES_REQUIRED depfile)

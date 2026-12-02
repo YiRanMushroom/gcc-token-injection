@@ -61,4 +61,14 @@ tin_result describe_fields (const tin_api *api, tin_seq args,
 extern "C" tin_result needs_v99 (const tin_api *, tin_seq, tin_seq *);
 extern "C" tin_result bad_handle (const tin_api *, tin_seq, tin_seq *);
 
+// Version 2 of the table.
+// \(^^C) \(^^S) \(^^E) \(^^D) -> constexpr facts computed with tin::invoke
+// (see v2.cpp).
+tin_result v2_facts (const tin_api *, tin_seq, tin_seq *);
+// a b c -> a warning at a, an error at b, a note at c.
+extern "C" tin_result report_second (const tin_api *, tin_seq, tin_seq *);
+// "path" -> the file's content as a string literal; the file is a
+// dependency of the translation unit (-MD).
+tin_result read_text (const tin_api *, tin_seq, tin_seq *);
+
 #endif

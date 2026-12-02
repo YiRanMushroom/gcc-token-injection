@@ -13,4 +13,11 @@ constexpr auto t = std::meta::native_call (^^needs_v99, ^^{ x });
 #elif CASE == 3
 // An invalid handle is rejected with an error.
 constexpr auto t = std::meta::native_call (^^bad_handle, ^^{ x });
+#elif CASE == 4
+// Diagnostics at the tokens of the argument, where they are written:
+// errors.cpp:19:71 (beta) error, 19:65 (alpha) warning, 19:76 (gamma) note.
+constexpr auto t = std::meta::native_call (^^report_second, ^^{ alpha beta gamma });
+#elif CASE == 5
+// A tin::token_error is reported at its token: errors.cpp:22:61.
+constexpr auto t = std::meta::native_call (^^read_text, ^^{ "no-such-file.txt" });
 #endif

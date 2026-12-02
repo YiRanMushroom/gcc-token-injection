@@ -35,6 +35,15 @@ struct Shape
   }
 };
 
+// Version 2: read_text reads the file and makes it a dependency of this
+// translation unit (it appears in the -MD output, so CMake recompiles
+// main.cpp when it changes, without an OBJECT_DEPENDS).
+consteval
+{
+  auto text = std::meta::native_call (^^read_text, ^^{ SHADER_PATH });
+  std::meta::queue_injection (^^{ constexpr char shader_again[] = \(text); });
+}
+
 // What make_accessors returned, as text.
 constexpr const char *shape_accessors
   = std::define_static_string (std::meta::display_string_of (
@@ -74,6 +83,7 @@ main ()
 
   // CTest's PASS_REGULAR_EXPRESSION is not strict across lines: check here.
   return !(s.get_in ().a == 8 && s.get_w () == 2.5f
+	   && std::string_view (shader) == shader_again
 	   && Sample::field_count == 2
 	   && Sample::field_names[0][0] == 'i'
 	   && Sample::field_names[1][0] == 'w');
