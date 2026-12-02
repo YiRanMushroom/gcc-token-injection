@@ -6065,3 +6065,27 @@ expanded token (a chain re-expands the receiver each time), and the
 parse of the expansion. `println!` and decorators evaluate loops over
 tokens in their bodies, which these changes speed up only in their
 interpolations.
+
+Release builds (`--enable-checking=release`, `-O2`) of the branch base
+`e086a38d8ff` and of these changes, `-fsyntax-only` on the benchmark
+generator's workloads 3a-3c. Per call: slope between the two sizes
+(9000 calls for `sq!`/`sqe!`, 7200 for the `inc!` chain, 200 for
+`println!`); instructions from callgrind (exact), µs from user+sys
+(median of 5 at a load average of ~8 from other builds, so ±10%):
+
+| per call | base Kinsn | after Kinsn | base µs | after µs |
+|---|---:|---:|---:|---:|
+| hand-written `((x+k)*(x+k))` | 138 | 134 | 18 | 15 |
+| `sq!(x+k)` (raw-token macro) | 282 | 156 | 40 | 25 |
+| `sqe!(x+k)` (expression macro) | 303 | 176 | 47 | 29 |
+| hand-written `((e) + 1)` (one chain stage) | 46 | 46 | 5 | 5 |
+| `.inc!()` (receiver macro, chain of 8) | 208 | 91 | 29 | 21 |
+| `std::println` | 5226 | 5229 | 1100-3100 (noise) | |
+| `println!` (consteval string processing) | 52671 | 52573 | 10800 | 10600 |
+
+Whole TU (G instructions, base / after): `sq!` ×10000 4.96 / 3.67,
+`sqe!` ×10000 5.17 / 3.87, `inc!` ×8000 3.80 / 2.83, `println!` ×300
+20.56 / 20.47; `#include <meta>` alone is ~2.0. Over the hand-written
+code a receiver-macro call went from ~162K to ~45K instructions; ~36K of
+what is left is `cp_materialize_injection`. `println!` is unchanged
+(its cost is the evaluation of its loops; see `std::meta::native_call`).
