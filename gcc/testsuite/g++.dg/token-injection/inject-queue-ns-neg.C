@@ -12,6 +12,7 @@ template <class T> struct T1 {};
 // TODO(diag): assumed an uncaught std::meta::exception from the call (as other
 // <meta> functions report a bad argument), reported at the consteval block.
 consteval { queue_injection(^^S, ^^{ int x; }); }          // { dg-error "" }
+// { dg-message "injected here" "" { target *-*-* } .-1 }
 consteval { queue_injection(^^int, ^^{ int x; }); }        // { dg-error "" }
 consteval { queue_injection(^^T1, ^^{ int x; }); }         // { dg-error "" }
 consteval { queue_injection(std::meta::info{}, ^^{ int x; }); }   // { dg-error "" }

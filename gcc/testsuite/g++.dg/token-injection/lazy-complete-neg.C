@@ -35,11 +35,13 @@ consteval std::meta::decorator_result keep_it (std::meta::info) { return std::me
 @keep_it struct K { int k; };		// { dg-message "complete since its definition" }
 consteval { queue_injection (^^K, ^^{ int x; }); }			// { dg-error "cannot add a non-static data member to the complete class 'K'" }
 
-// A class template specialization: only friends.
-template <class T> struct X { T t; };
+// A class template specialization: the same rule.
+template <class T> struct X { T t; };	// { dg-message "'X<int>' is complete since it was instantiated" }
 X<int> xi;
-consteval { queue_injection (^^X<int>, ^^{ int f (); }); }		// { dg-error "only friend declarations can be added to a complete class" }
-template <> struct X<char> { int c; };
-consteval { queue_injection (^^X<char>, ^^{ int f (); }); }		// { dg-error "only friend declarations can be added to a complete class" }
+consteval { queue_injection (^^X<int>, ^^{ int y; }); }		// { dg-error "cannot add a non-static data member to the complete class 'X<int>'" }
+consteval { queue_injection (^^X<int>, ^^{ int f () const { return t; } }); }
+template <> struct X<char> { int c; };	// { dg-message "'X<char>' is complete since its definition" }
+consteval { queue_injection (^^X<char>, ^^{ virtual void v (); }); }	// { dg-error "cannot add a virtual function to the complete class 'X<char>'" }
+int fi = xi.f ();
 
 // { dg-prune-output "in token sequence injected here" }

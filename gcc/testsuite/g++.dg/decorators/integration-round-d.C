@@ -27,6 +27,7 @@ struct T {
   @def_flag int tn();
 };
 static_assert(defined_flag == 1 && declared_flag == 0);
+static_assert(sizeof(T) == 1);  // completes T (deferred class completion): its members' define_outside run
 static_assert(tm_flag == 1 && tn_flag == 0);
 
 // has_definition from an on_finalize metafunction: runs on the real

@@ -6156,35 +6156,60 @@ get_class_binding (tree name, cp_binding_level *scope)
   return binding;
 }
 
+/* The binding of NAME in the current class binding level, made with
+   get_class_binding if there is none yet.  */
+
+static cxx_binding *
+class_level_binding (tree name)
+{
+  cxx_binding *binding = IDENTIFIER_BINDING (name);
+  if (!binding || binding->scope != class_binding_level)
+    {
+      binding = get_class_binding (name, class_binding_level);
+      if (binding)
+	{
+	  binding->previous = IDENTIFIER_BINDING (name);
+	  IDENTIFIER_BINDING (name) = binding;
+	}
+    }
+  return binding;
+}
+
 /* Deferred class completion: the class TYPE, whose closing brace has been
-   parsed, is entered again to be completed.  Bind the names that its
-   using-declarations of non-functions declare to those using-declarations
-   in its class binding level, as they were bound when the declarations
-   were parsed (get_class_binding would bind what they name, and the copy
-   of an enumerator that handle_using_decl adds would then conflict).  */
+   parsed, is entered again to be completed (or members are added to it).
+   Its class binding level is new: names get bound lazily by
+   get_class_binding, which binds what a using-declaration names, and an
+   overload set as found by lookup_member.  finish_struct then adds the
+   copy of an enumerator of `using enum' (handle_using_decl) and inherited
+   constructors (add_method), and push_class_level_binding would report a
+   conflict.  Bind as when the members were declared: the names its
+   using-declarations of non-functions and of constructors declare to
+   those using-declarations, and the names of its member functions to
+   their overload sets (the member vector).  */
 
 void
 rebind_class_using_decls (tree type)
 {
+  if (vec<tree, va_gc> *member_vec = CLASSTYPE_MEMBER_VEC (type))
+    for (tree fns : *member_vec)
+      if (fns && OVL_P (fns) && OVL_NAME (fns) != conv_op_identifier)
+	if (cxx_binding *binding = class_level_binding (OVL_NAME (fns)))
+	  if (!binding->value || TREE_CODE (binding->value) != USING_DECL)
+	    binding->value = fns;
   for (tree d = TYPE_FIELDS (type); d; d = DECL_CHAIN (d))
     if (TREE_CODE (d) == USING_DECL
 	&& DECL_NAME (d)
-	&& USING_DECL_DECLS (d)
-	&& !is_overloaded_fn (USING_DECL_DECLS (d)))
+	&& USING_DECL_DECLS (d))
       {
-	tree name = DECL_NAME (d);
-	cxx_binding *binding = IDENTIFIER_BINDING (name);
-	if (!binding || binding->scope != class_binding_level)
-	  {
-	    binding = get_class_binding (name, class_binding_level);
-	    if (binding)
-	      {
-		binding->previous = IDENTIFIER_BINDING (name);
-		IDENTIFIER_BINDING (name) = binding;
-	      }
-	  }
-	if (binding && binding->value
-	    && strip_using_decl (binding->value) == USING_DECL_DECLS (d))
+	bool ctor_p = DECL_NAME (d) == ctor_identifier;
+	if (!ctor_p && is_overloaded_fn (USING_DECL_DECLS (d)))
+	  continue;
+	cxx_binding *binding = class_level_binding (DECL_NAME (d));
+	if (binding
+	    && (ctor_p
+		|| (binding->value
+		    && strip_using_decl (binding->value)
+		       == USING_DECL_DECLS (d))))
 	  binding->value = d;
       }
 }
