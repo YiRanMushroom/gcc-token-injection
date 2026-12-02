@@ -7380,6 +7380,8 @@ enum cp_built_in_function {
   CP_BUILT_IN_ANNOTATE,
   CP_BUILT_IN_ANNOTATE_DUP,
   CP_BUILT_IN_DEANNOTATE,
+  CP_BUILT_IN_META_REMOVE,
+  CP_BUILT_IN_META_IS_OPEN,
   CP_BUILT_IN_AT_RUNTIME,
   CP_BUILT_IN_IMMEDIATE_INJECTION,
   CP_BUILT_IN_MACRO_CONTEXT,
@@ -9751,6 +9753,12 @@ extern GTY(()) tree cxx_at_runtime_namespace;
 extern void cp_decorated_class_instantiated (tree, tree, tree, tree);
 extern bool cp_annotate_entity (location_t, tree, tree, bool = false);
 extern bool cp_deannotate_entity (location_t, tree, tree);
+extern bool cp_meta_remove (location_t, tree, reflect_kind);
+extern bool cp_meta_is_open (tree, reflect_kind);
+extern bool cp_removed_member_p (tree);
+extern bool cp_check_removed_use (tree, location_t, tsubst_flags_t);
+extern void cp_note_removed_name (tree, tree);
+extern void cp_note_class_completion (tree, location_t);
 extern void cp_queue_at_runtime (tree, bool);
 extern bool cp_emit_at_runtime (void);
 extern void cp_decorated_complete_args (tree);

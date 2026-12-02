@@ -13800,6 +13800,9 @@ instantiate_class_template (tree type)
   unreverse_member_declarations (type);
   finish_struct_1 (type);
   TYPE_BEING_DEFINED (type) = 0;
+  /* For the note of std::meta::remove on a complete class.  */
+  cp_note_class_completion (type, current_tinst_level
+			    ? current_tinst_level->locus : input_location);
 
   finish_lambda_scope ();
 

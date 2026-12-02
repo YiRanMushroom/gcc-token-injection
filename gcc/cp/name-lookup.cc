@@ -6024,6 +6024,44 @@ set_inherited_value_binding_p (cxx_binding *binding, tree decl,
     INHERITED_VALUE_BINDING_P (binding) = 0;
 }
 
+/* std::meta::remove has removed the member NAME from KLASS, which is
+   being defined: forget the bindings of NAME in the active scopes of
+   KLASS, so that the next lookup computes them again (outer_binding
+   makes class bindings lazily), and the cached scope of KLASS.  */
+
+void
+forget_class_binding (tree klass, tree name)
+{
+  for (cxx_binding **p = &IDENTIFIER_BINDING (name); *p; )
+    {
+      cxx_binding *b = *p;
+      if (b->scope && b->scope->kind == sk_class
+	  && b->scope->this_entity == klass)
+	{
+	  vec<cp_class_binding, va_gc> *cs = b->scope->class_shadowed;
+	  for (unsigned i = 0; i < vec_safe_length (cs); ++i)
+	    if ((*cs)[i].base == b)
+	      {
+		cs->ordered_remove (i);
+		break;
+	      }
+	  *p = b->previous;
+	}
+      else
+	p = &b->previous;
+    }
+  /* The cache of the scope of KLASS, unless it is active again
+     (restore_class_cache).  */
+  if (previous_class_level && previous_class_level->this_entity == klass)
+    {
+      cp_binding_level *b = current_binding_level;
+      while (b && b != previous_class_level)
+	b = b->level_chain;
+      if (!b)
+	invalidate_class_lookup_cache ();
+    }
+}
+
 /* Make the declaration of X appear in CLASS scope.  */
 
 bool

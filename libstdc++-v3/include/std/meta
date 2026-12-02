@@ -1262,6 +1262,18 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     deannotate(info __entity, info __value)
     { __builtin_deannotate(__entity, __value); }
 
+    // Remove the annotation or the member of a class that is being defined
+    // that __r reflects.
+    consteval void
+    remove(info __r)
+    { __builtin_meta_remove(__r); }
+
+    // Whether __r reflects a class that is being defined and not complete
+    // yet, or a function that is not defined yet.
+    consteval bool
+    is_open(info __r)
+    { return __builtin_meta_is_open(__r); }
+
     // Run the statements __stmts during the dynamic initialization of the
     // translation unit (in no guaranteed order).  Without
     // __allow_duplicates, nothing if an equal token sequence was queued by

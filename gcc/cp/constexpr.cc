@@ -3136,6 +3136,70 @@ cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
   return void_node;
 }
 
+/* Evaluate the call T to __builtin_meta_remove (r) (std::meta::remove) or,
+   if IS_OPEN_P, __builtin_meta_is_open (r) (std::meta::is_open).  remove is
+   allowed where annotate is; is_open anywhere.  Both depend on the state of
+   the translation unit: the caller is not cached.  */
+
+static tree
+cxx_eval_meta_remove (const constexpr_ctx *ctx, tree t, bool is_open_p,
+		      bool *non_constant_p, bool *overflow_p,
+		      tree *jump_target)
+{
+  location_t loc = EXPR_LOCATION (t);
+  const char *name = is_open_p ? "is_open" : "remove";
+  if (!call_stack.is_empty ())
+    if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
+      if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), name))
+	loc = EXPR_LOCATION (call_stack.last ());
+  tree arg = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, 0),
+					   vc_prvalue, non_constant_p,
+					   overflow_p, jump_target);
+  if (*jump_target)
+    return NULL_TREE;
+  if (*non_constant_p)
+    return t;
+  if (!REFLECT_EXPR_P (arg))
+    {
+      if (!ctx->quiet)
+	error_at (loc, "argument of %qs is not a reflection", name);
+      *non_constant_p = true;
+      return t;
+    }
+  ctx->global->state_dependent = true;
+  if (is_open_p)
+    return (cp_meta_is_open (REFLECT_EXPR_HANDLE (arg),
+			     REFLECT_EXPR_KIND (arg))
+	    ? boolean_true_node : boolean_false_node);
+  if (ctx->manifestly_const_eval == mce_unknown)
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  if (!ctx->global->consteval_block)
+    {
+      if (!ctx->quiet)
+	error_at (loc, "%<remove%> not evaluated from %<consteval%> block, "
+		  "decorator or macro");
+      *non_constant_p = true;
+      return t;
+    }
+  if (null_reflection_p (arg))
+    {
+      if (!ctx->quiet)
+	error_at (loc, "cannot remove a null reflection");
+      *non_constant_p = true;
+      return t;
+    }
+  if (!cp_meta_remove (loc, REFLECT_EXPR_HANDLE (arg),
+		       REFLECT_EXPR_KIND (arg)))
+    {
+      *non_constant_p = true;
+      return t;
+    }
+  return void_node;
+}
+
 /* Evaluate the call T to __builtin_queue_injection (seq) or, if NS_P,
    __builtin_queue_injection_ns (ns, seq): remember the token sequence
    until the evaluation of the enclosing consteval block ends.  */
@@ -3424,6 +3488,13 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
       case CP_BUILT_IN_DEANNOTATE:
 	return cxx_eval_annotate (ctx, t, non_constant_p, overflow_p,
 				  jump_target, DECL_FE_FUNCTION_CODE (fun));
+
+      case CP_BUILT_IN_META_REMOVE:
+      case CP_BUILT_IN_META_IS_OPEN:
+	return cxx_eval_meta_remove (ctx, t,
+				     DECL_FE_FUNCTION_CODE (fun)
+				     == CP_BUILT_IN_META_IS_OPEN,
+				     non_constant_p, overflow_p, jump_target);
 
       case CP_BUILT_IN_AT_RUNTIME:
 	return cxx_eval_at_runtime (ctx, t, non_constant_p, overflow_p,
