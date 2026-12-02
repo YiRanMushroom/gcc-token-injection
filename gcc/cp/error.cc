@@ -2281,14 +2281,6 @@ dump_function_name (cxx_pretty_printer *pp, tree t, int flags)
   if (TREE_CODE (t) == TEMPLATE_DECL)
     t = DECL_TEMPLATE_RESULT (t);
 
-  /* X2: a transformed member of a decorated member function template is
-     shown as the specialization it is the transformation of.  */
-  if (tree spec = cp_decorated_spec_of_name (name))
-    {
-      dump_function_name (pp, spec, flags);
-      return;
-    }
-
   /* Don't let the user see __comp_ctor et al.  */
   if (DECL_CONSTRUCTOR_P (t)
       || DECL_DESTRUCTOR_P (t))
