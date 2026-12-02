@@ -34,8 +34,10 @@ static_assert(std::is_final_v<Fin>);
 static_assert(alignof(Al) == 16);
 @same struct [[nodiscard]] Attr { int v; };
 
-// Declarators after the `}` declare objects of the class.
-@same struct V { int v; } v_obj, *v_ptr = &v_obj;
+// A declarator after the `}` declares an object of the class (one: a
+// decorated declaration must declare a single entity).
+@same struct V { int v; } v_obj;
+V *v_ptr = &v_obj;
 static_assert(std::is_same_v<decltype(v_obj), V>);
 @count_bases struct W : Base { } w_obj;
 static_assert(std::is_same_v<decltype(w_obj), W> and W::bases == 1);

@@ -1,28 +1,32 @@
-// X2 decorators exit — @value_check @value: value runs first; value_check checks its output and re-emits it unchanged (declaration_tokens_of of the intermediate prototype)
+// @value_check @value: value runs first on the open class (remove +
+// add_members); value_check checks what it did and keeps the class.
 // { dg-do run }
-// { dg-skip-if "needs std::meta::remove (open-entity)" { *-*-* } }
-// { dg-options "-std=c++26 -fmetaclass -ftoken-reflections" }
+// { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 #include <compare>
 #include <type_traits>
 
-consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
+// @value on the open class: its data members are replaced with private
+// `name_` members, and a constructor from all of them, getters and
+// defaulted comparisons are added (remove + add_members).
+consteval std::meta::decorator_result value(std::meta::info cls) {
   auto ctx = std::meta::access_context::unchecked();
-  auto name = std::meta::id(identifier_of(proto));
+  auto name = std::meta::id(has_template_arguments(cls) ? identifier_of(template_of(cls)) : identifier_of(cls));
   std::meta::token_sequence data = ^^{ };
   std::meta::token_sequence getters = ^^{ };
   auto params = std::meta::list_builder(^^{ , });
   auto inits = std::meta::list_builder(^^{ , });
-  for (auto m : nonstatic_data_members_of(proto, ctx)) {
+  for (auto m : nonstatic_data_members_of(cls, ctx)) {
     auto id = std::meta::id(identifier_of(m));
     auto member = std::meta::id(identifier_of(m), "_");
     data += ^^{ \(type_of(m)) \(member); };
     getters += ^^{ constexpr const \(type_of(m))& \(id)() const { return \(member); } };
     params += ^^{ \(type_of(m)) \(id) };
     inits += ^^{ \(member)(\(id)) };
+    std::meta::remove(m);
   }
-  return ^^{ struct \(name) {
+  return std::meta::add_members(^^{
   private:
     \(data)
   public:
@@ -30,12 +34,11 @@ consteval auto value(std::meta::info proto) -> std::meta::token_sequence {
     \(getters)
     constexpr bool operator==(const \(name)&) const = default;
     constexpr auto operator<=>(const \(name)&) const = default;
-  }; };
+  });
 }
-
 // Asserts that its input is a value class (comparable, every data member
-// private) and re-emits the input unchanged.
-consteval auto value_check(std::meta::info proto) -> std::meta::token_sequence {
+// private) and keeps it.
+consteval std::meta::decorator_result value_check(std::meta::info proto) {
   auto ctx = std::meta::access_context::unchecked();
   bool eq = false;
   for (auto m : members_of(proto, ctx))
@@ -46,7 +49,7 @@ consteval auto value_check(std::meta::info proto) -> std::meta::token_sequence {
   for (auto m : nonstatic_data_members_of(proto, ctx))
     if (not is_private(m))
       throw "value_check: public data member";
-  return declaration_tokens_of(proto);
+  return std::meta::keep();
 }
 
 @value_check @value struct Money {

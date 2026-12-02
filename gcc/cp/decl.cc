@@ -1942,6 +1942,13 @@ duplicate_decls (tree newdecl, tree olddecl, bool hiding, bool was_hidden)
   if (newdecl == olddecl)
     return olddecl;
 
+  /* std::meta::remove: where a function was first declared.  */
+  if (flag_metaclass
+      && (DECL_DECLARES_FUNCTION_P (olddecl) || VAR_P (olddecl)
+	  || variable_template_p (olddecl))
+      && DECL_NAMESPACE_SCOPE_P (olddecl))
+    cp_note_redeclared (olddecl);
+
   types_match = decls_match (newdecl, olddecl);
 
   /* If either the type of the new decl or the type of the old decl is an
@@ -5971,15 +5978,9 @@ cxx_init_decl_processing (void)
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
       /* consteval void __builtin_annotate_dup (info entity, info value);
-	 consteval void __builtin_deannotate (info entity, info value);
 	 consteval void __builtin_at_runtime (info seq, bool allow_dup);  */
       fn = add_builtin_function ("__builtin_annotate_dup", ftype,
 				 CP_BUILT_IN_ANNOTATE_DUP,
-				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
-      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
-      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
-      fn = add_builtin_function ("__builtin_deannotate", ftype,
-				 CP_BUILT_IN_DEANNOTATE,
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
@@ -6007,6 +6008,20 @@ cxx_init_decl_processing (void)
 							   boolean_type_node,
 							   NULL_TREE),
 				 CP_BUILT_IN_AT_RUNTIME,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      /* consteval void __builtin_set_body (info fn, info seq);
+	 consteval void __builtin_set_initializer (info var, info seq);  */
+      ftype = build_function_type_list (void_type_node, meta_info_type_node,
+					meta_info_type_node, NULL_TREE);
+      fn = add_builtin_function ("__builtin_set_body", ftype,
+				 CP_BUILT_IN_SET_BODY,
+				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+      fn = add_builtin_function ("__builtin_set_initializer", ftype,
+				 CP_BUILT_IN_SET_INITIALIZER,
 				 BUILT_IN_FRONTEND, NULL, NULL_TREE);
       set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);

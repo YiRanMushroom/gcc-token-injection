@@ -1694,14 +1694,17 @@ interface only; the structured interface carries bound elements both ways.
      tokens.
 265. **API gaps.** The fast-path member listings are unchecked (`invoke`
      takes an access context); no source locations, `split_commas` or
-     token equality through the table. `invoke` cannot call a function
-     that needs explicit template arguments (`extract<T>`), cannot pass an
-     empty array (a range needs a type; no `std::vector<info>{}` is
-     built), a token sequence or a value of class type, and cannot return
-     a class other than `string_view`/`u8string_view` (bytes),
-     `vector<info>`, `member_offset` (as bits) and `source_location` (as
-     "file:line:column"); `access_context`, `std::vector` of anything else
-     and other classes fail. `lookup` parses only `a::b::c` (no template
+     token equality through the table. `invoke` cannot pass an empty
+     array (a range needs a type; no `std::vector<info>{}` is built), a
+     token sequence or a value of class type directly (a reflection of a
+     class value can be passed since version 3: it is passed as the value
+     where the parameter is not `info`). Explicit template arguments
+     (`extract<T>`) are possible since version 3: `substitute`, then
+     `invoke_info`. Results of class type other than `string_view`,
+     `std::string`, `vector<info>`, `member_offset` and `source_location`
+     come back as a reflection (`reflect_constant`) if the class is
+     structural; a non-structural one (`std::vector<int>`,
+     `access_context`, a class with private members) fails. `lookup` parses only `a::b::c` (no template
      arguments, no operator names) and does not resolve overload sets. The `access_context::unchecked ()`
      retry happens only when no overload matches without it.
 266. **Failures with std::meta meaning are not errors.** A failed query
@@ -1736,6 +1739,45 @@ interface only; the structured interface carries bound elements both ways.
 274. **`depend_on_file` with modules**: the path goes to the ordinary
      dependency list; P1689 module dependency output (`-fdeps-format`) was
      not checked.
+323. **Call by reflection (version 3, `std::meta::invoke`)**: non-static
+     member functions, constructors and destructors cannot be called.
+     Whether a reflection argument is passed as the reflection or as its
+     value is decided from the parameter types of all candidates; for a
+     dependent parameter (or disagreeing overloads) a value or object
+     reflection becomes the value, so a function template `f(T)` cannot
+     be given a reflection of a value as a reflection (substitute
+     `f<std::meta::info>` first). The by-name `invoke` follows the same
+     rule since version 3. Error messages give no reason for a failed
+     deduction or conversion (`tf_none`). `std::meta::invoke<R>` needs R
+     to match the result type exactly (modulo cv); no conversion. A
+     callee whose body has errors that only instantiation shows reports
+     them as hard errors, as a call written in source would.
+324. **Native results by kind**: an enumeration is `INT` from the by-name
+     `invoke` but `INFO` from `invoke_info` (compatibility with version
+     2); a reference result is `INFO` (reflect_object) even for `int&`;
+     `const char*` results are read as strings only when they point to a
+     constant string (string literal or template parameter object).
+325. **`lookup` of fundamental types** accepts one spelling per type
+     ("unsigned long", not "long unsigned int"); compound types are built
+     with the std::meta type traits through `invoke`.
+326. **Wire types**: the check value hashes member names and element
+     kinds, not full types: two different nested types with equal check
+     values, or `int` vs an enumeration of the same size, are not told
+     apart beyond their kind letters. `TIN_WIRE` takes at most 16 members
+     and needs an aggregate (`from_wire` is aggregate initialization);
+     `make_wire` takes all non-static data members, access unchecked.
+     Native messages name the type by `wire_name` (`#T`, unqualified),
+     compile-time ones by `display_string_of` (qualified). Not wire
+     elements: `std::optional`, maps, arrays, pointers, `char` strings as
+     `const char *`. Each compile-time encode/decode is library code run
+     by the constant evaluator (the example's wire test takes about 18 s
+     at -O0 checking build).
+327. **Wire values in token sequences**: `\(v)` of a wire type is a value
+     token holding the unevaluated call `std::meta::__wire_decode<T>
+     (encoding)`; `display_string_of` of such a sequence prints the call,
+     and `std::meta::constant_of` of it is not supported. `token_value`
+     reads only these tokens and scalar value tokens; other class value
+     tokens give 0.
 
 ## Combination test round 2
 
@@ -1989,42 +2031,42 @@ template-head or in a templated entity), 299 (no second parse), 300 to
 than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 306, 308 to 311, 315, 317 to 320.
 
-323. **Tests waiting for new operations** (dg-skip-if "needs std::meta::<op>
+354. **Tests waiting for new operations** (dg-skip-if "needs std::meta::<op>
    (open-entity)"; the original test unchanged, to be ported when the
    operation exists):
-   - remove: `basic-needs-remove.C`, `chain-needs-remove.C`,
-     `class-head-extras-needs-remove.C`, `decorator-result-needs-remove.C`,
-     `decorator-result-templates-needs-remove.C`, `exit-alias-needs-remove.C`,
-     `exit-chain.C`, `exit-interface.C`, `exit-template-needs-remove.C`,
-     `exit-value-needs-remove.C`, `exit-variable-needs-remove.C`,
-     `exit-void-order-needs-remove.C`, `neg-templates-needs-remove.C`,
-     `nested-copy-needs-remove.C`;
-   - set_body: `ctor-member-bodies-needs-set_body.C`,
-     `exit-fn-template.C`, `exit-fn-template-fallback.C`,
-     `exit-fn-template-signature.C`, `exit-logged-needs-set_body.C`,
-     `fn-template-template-code-needs-set_body.C`,
-     `integration-friend-macros.C`,
-     `member-template-after-head-needs-set_body.C`,
-     `merge6-member-forms-needs-set_body.C`, `operator-templates.C`,
-     `queue-injection-result-needs-set_body.C`, `scopes-needs-set_body.C`;
-   - set_body and set_initializer: `exit-member-template.C`;
-   - set_initializer: `exit-var-template-needs-set_initializer.C`.
+   - remove: ported in `remove-2` (renamed `-remove.C`, exit-chain.C and
+     exit-interface.C in place); `class-head-extras-needs-remove.C` stays
+     skipped (it drops the declarators after a class);
+   - set_body, set_initializer: ported on branch `set-body` (see
+     IMPLEMENTATION_NOTES "set_body and set_initializer"); still skipped
+     because they change a signature (remove + define_outside):
+     `exit-fn-template-fallback.C`, `exit-fn-template-signature.C`,
+     `exit-member-template-needs-remove.C` (also set_initializer on a
+     static data member template specialization),
+     `operator-templates-needs-remove.C`.
    Several of them also renamed or replaced whole declarations
    (redefine), which no planned operation does exactly; they need a new
    formulation, not only the operation. add_base: no test needed it alone
    (base-clause changes were part of whole-class replacements).
-324. **One declaration, several declarators**: only the first
+355. **One declaration, several declarators**: only the first
    init-declarator gets the decorators (`@d int a, b;` decorates `a`); for
    a member-declaration the fallback picks one entity. No diagnostic.
-325. **Variables are decorated after their initializer**, so a decorator
+356. **Variables are decorated after their initializer**, so a decorator
    cannot see or change a variable before it is initialized; set_initializer
    will need a hook after `start_decl`.
-326. **A redeclaration that adds nothing to its scope** is not found by
+357. **A redeclaration that adds nothing to its scope** is not found by
+359. ~~**One declaration, several declarators**~~ Resolved on branch
+   `set-body` (owner decision): a second declarator in a decorated
+   declaration is an error ("a decorated declaration must declare a
+   single entity; split it into separate declarations").
+360. ~~**Variables are decorated after their initializer**~~ Resolved on
+   branch `set-body`: they are decorated before it (set_initializer).
+361. **A redeclaration that adds nothing to its scope** is not found by
    the fallback: `struct S; @d struct S;` and a decorated member
    redeclaration give "a decorator must be followed by a declaration".
    Namespace-scope function and variable redeclarations are found
    (init-declarator hook).
-327. **The class-specifier is recognized lexically** (`cp_decorated_class_key`).
+358. **The class-specifier is recognized lexically** (`cp_decorated_class_key`).
    A class-key reached through a macro expansion, `alignas`, or another
    decl-specifier before it makes the decorators run after the declaration
    (the class complete), so add_members there is "already complete".
@@ -2036,9 +2078,11 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
    or on_finalize.
 329. **Decorator macro attributes are applied after the declaration**
    (`cplus_decl_attributes` on the open entity): attributes that act only
-   when a declaration is made (for example on the layout of a class that is
-   already laid out, or on an already used function) may not take effect;
-   only `[[nodiscard]]` and annotations are tested.
+   when a declaration is made (on an already used function) may not take
+   effect. Linkage, ABI and layout attributes are tested and work
+   (`remove-2`: visibility, section, used, weak, always_inline, noinline,
+   abi_tag, packed, alignas, aligned, deprecated, maybe_unused,
+   constructor, destructor).
 330. **No rollback**: when a decorator fails, the members added by earlier
    decorators stay and the remaining decorators do not run.
 331. **The 256-round limit** is per class and counts rounds, not
@@ -2047,7 +2091,8 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
    `push_to_top_level`; `has_definition` is true there although the body
    has not been parsed yet.
 333. **Function template specializations** (decorators after the head)
-   cannot be changed any more (no transformed form until set_body);
+   cannot change their signature (set_body changes the body, branch
+   `set-body`);
    `decorated_operator_used` (operator expressions) has no test since
    `operator-templates.C` is skipped.
 334. **Project files outside the GCC tree** still use the removed forms or
@@ -2100,10 +2145,9 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 
 ## std::meta::remove and std::meta::is_open (2026-12-02)
 
-343. **Namespace-scope functions cannot be removed** ("not supported yet"),
-     so the "change the signature" idiom (remove + define_outside) works
-     only for members. Friends declared in a class are namespace-scope
-     functions too.
+343. **Namespace-scope functions cannot be removed**: fixed in `remove-2`
+     (by their own decorators at their first declaration). Friends declared
+     in a class cannot be decorated and so cannot be removed.
 344. **Using-declarations and inheriting constructors**: a member function
      that hid a function brought in by `using Base::f;` took its place in
      the overload set (`add_method` drops the using one); removing the
@@ -2113,7 +2157,9 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      reflections kept in constexpr variables and used in a function body)
      are matched by value: the first equal one in `annotations_of` order
      of the entity goes, not necessarily the one reflected; equal
-     annotations on two entities are an error (use deannotate).
+     annotations on two entities can be an error (deannotate, the former
+     way out, was dropped in `remove-2`; the tested cases, `[[=2]]` and a
+     class value on two variables, work).
      Annotations of base class relationships cannot be removed.
 346. **Removed annotations and decorators**: the decorator pipeline notes
      annotations removed from a prototype by value
@@ -2138,16 +2184,133 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      (`cp_note_class_completion`: closing brace, point of instantiation);
      classes completed in other ways (modules) give "declared here".
 352. **is_open on functions** is a plain "not defined yet" test; it does not
-     say whether the function could still be removed (it cannot at
-     namespace scope).
+     say whether the function could still be removed (at namespace scope
+     only its own decorators at its first declaration can, `remove-2`).
 353. **Upstream `compare_reflections` compares annotations by the identity
      of the attribute's TREE_VALUE**, which `unshare_expr` copies when a
      reflection is a call argument: such a reflection may compare unequal
      to itself. Not changed (remove does its own matching).
 
+## set_body and set_initializer (2026-12-02)
+
+Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
+
+362. **set_body needs a definition at namespace scope**: a function only
+   declared at namespace scope cannot get a body (members of a class being
+   defined can). Lambda call operators are not supported.
+363. ~~**set_initializer**: not for static data members with an in-class
+   initializer (member decorators run after it is parsed), not for static
+   data member template specializations, not for members of class template
+   specializations, not for default arguments.~~ Resolved on branch
+   `set-init-2`; what remains: 370-377.
+364. **Specializations need the template's definition**: set_body on a
+   specialization whose template is only declared is an error (the new
+   body is parsed by `instantiate_body`, which is not reached without a
+   pattern). A specialization instantiated before the decorator runs (an
+   explicit instantiation or a use earlier than the one that runs the
+   decorators) is frozen.
+365. **Constructor specializations keep their mem-initializers only with
+   `-ftoken-reflections`** (the template's tokens come from the token
+   reflection tables); otherwise a new body without a ctor-initializer has
+   none.
+366. **member_initializers_of is empty before the body is parsed** (the
+   mem-initializers are recorded by the parser); `body_tokens_of` finds the
+   compound-statement of an unparsed body lexically.
+367. **The initializer of a variable is scanned before its decorators
+   run** with the NSDMI rules (`cp_parser_cache_defarg`): an initializer
+   with a `<` followed by a comma is cut where GCC would cut a default
+   member initializer.
+368. **initializer_tokens_of** records the initializer of every variable
+   (with `-ftoken-reflections`, a hash entry per variable). ~~Static data
+   members initialized in the class are not recorded (throws).~~ Recorded
+   since branch `set-init-2`.
+369. **A decorator cannot read the value of the variable it decorates**
+   (decorators run before the initializer) and `type_of` of an `auto`
+   variable throws there.
+## remove-2: namespace-scope remove, deannotate dropped, decorator macro attributes (2026-12-02)
+
+370. **Only at the first declaration, only by its own decorators**: a
+     namespace-scope function, variable or alias declared before (also
+     an anticipated builtin such as `printf`, merged with its builtin
+     declaration) cannot be removed, and nothing else can remove it.
+     Removing a function in order to redeclare it differently therefore
+     needs the decorator on its first declaration.
+371. **Block-scope variables, block-scope function declarations, friends,
+     namespace-scope classes, enumerations and namespaces cannot be
+     removed** (`basic-remove.C` dropped its `@erase struct Gone { };`,
+     `exit-variable-remove.C` its block-scope variable).
+372. **A removed function's decorators still finish**: `define_outside`
+     and `on_finalize` queued by them run, `on_finalize` with a
+     reflection of the removed function; `declaration_tokens_of` of it
+     still answers.
+373. **The removed function's definition is still finished** (an empty
+     body through `finish_function`): a `constexpr`/`auto` function gets
+     the deduced type `void`, `[[gnu::constructor]]` and similar
+     attributes written on it are dropped with it. Nothing is emitted.
+374. ~~**Modules**: a binding that is a `BINDING_VECTOR` (imported or
+     exported names) cannot be unbound~~ Resolved on branch modules-2:
+     `cp_unbind_namespace_function` takes the declaration out of the
+     current translation unit's slot of the binding vector (the name is
+     also bound by an imported module); removal in a module interface,
+     exported or not, is tested (`modules/tokseq-7`, `tokseq-9`). Only a
+     hidden type of the same name still refuses.
+375. **The DECL_UID test assumes duplicate_decls keeps the old entity**:
+     any path that creates a fresh decl for a redeclaration and replaces
+     the old one (none known) would make a redeclaration look like a
+     first declaration.
+376. **Hiding TYPE_FIELDS while macro attributes are applied to an open
+     class** is a blanket workaround for handlers that check whether the
+     class has members; a handler that needs the members (none known
+     among those tested) would see none.
+377. **`cp_deannotate_entity` has no caller** since deannotate was dropped
+     and the open-entity pipeline stopped re-applying removals; kept as
+     the brief asked.
+
+## set_initializer: static data members, specializations, default arguments (2026-12-02)
+
+Branch `set-init-2` (IMPLEMENTATION_NOTES "set_initializer: static data
+members, specializations, default arguments").
+
+386. **Static data members without an in-class initializer** are still
+   decorated after their member-declaration: set_initializer cannot add an
+   in-class initializer to `@d static inline int x;` ("is not open").
+387. **Specializations are frozen once instantiated**: the initializer of a
+   static data member of a class template specialization can be set until
+   it is instantiated (a use as a constant earlier in the class, e.g. an
+   array bound, instantiates it before the member decorators run); the
+   NSDMI of a specialization only while the specialization is being
+   instantiated (after `finish_struct_1`: "already parsed"), although GCC
+   instantiates NSDMIs lazily. A static data member of a specialization
+   whose template has no definition never uses the initializer that was
+   set (nothing instantiates it).
+388. **No per-specialization default arguments**: set_initializer on a
+   parameter of a specialization (function template decorated after its
+   template-head, member function of a class template specialization) is
+   an error; the default arguments are the template's.
+389. **Default arguments of a decorated function definition are parsed
+   after `start_function`**, in the function's parameter scope (the
+   decorators run there), not in the declarator; a lambda in such a default
+   argument is created in that scope (it works in the tests, no
+   difference was found). Default arguments of
+   a decorated declaration are not part of it while its decorators run
+   (they are added afterwards); the conflict with an earlier declaration is
+   reported at the decorated declaration, without the "previous
+   specification" note.
+390. **initializer_tokens_of(p)** throws for a default argument that comes
+   from an earlier declaration when the declaration being looked at is a
+   definition (the tokens are recorded per parameter declaration and a
+   definition replaces the parameters).
+391. **Removing the initializer of a static data member template** decorated
+   before its template-head does not diagnose a `constexpr` member without
+   initializer at the template (the specializations do).
+392. **parameters_of a function template** gives its pattern's parameters
+   with `-fmetaclass` (needed by decorators before the template-head), an
+   extension of P2996.
+393. **Decorators directly on parameters** are still not supported.
+
 ## Modules round 2 (2026-12-02)
 
-354. **Removed members other than data members, still referenced outside
+421. **Removed members other than data members, still referenced outside
      the body of a consteval block** (a static member initialized with
      `^^f` before `remove(^^f)`, a removed typedef named in a constant of
      the class) cannot be written to a CMI: removed data members are
@@ -2155,19 +2318,19 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      the importer fails with "failed to read compiled module cluster:
      Bad file data". Not tested beyond the consteval-block and hook
      cases.
-355. **Removal is not streamed**: `removed_entities` stays in the
+422. **Removal is not streamed**: `removed_entities` stays in the
      exporting translation unit. In an importer a reflection of a removed
      data member (written by value) is an ordinary declaration: a splice
      of it is not "'C::m' was removed from 'C'", and the lookup notes
      "removed here" do not appear for imported classes.
-356. **Streamed decorator entries have the location of the class**
+423. **Streamed decorator entries have the location of the class**
      (on_derived, on_instantiation, decorators after the template-head,
      decorated members of templates read from a CMI): diagnostics from
      them point at the class, not at the decorator.
-357. **Bodies of consteval blocks are not in the CMI** (outside
+424. **Bodies of consteval blocks are not in the CMI** (outside
      templates). Nothing needs them; a tool that reads the CMI sees a
      declaration without a definition.
-358. **Recognition of module and import declarations in injected tokens
+425. **Recognition of module and import declarations in injected tokens
      is lexical** (the P1857 start-of-line rule at every start of a
      declaration or statement): a label named `module` (`module: ;`) or a
      declaration `import x;` where `import` names a type is rejected in
@@ -2178,7 +2341,7 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      off): the tokens are rejected when injected, but `import "h.h";`
      there has already been processed by the preprocessor (the header
      unit loaded, or "unknown compiled module interface").
-359. **Native macro libraries of modules** (`require_native_library`):
+426. **Native macro libraries of modules** (`require_native_library`):
      loaded when the CMI is read, also if the importer never calls a
      native macro (about 1 ms; a missing library is an error then); no
      version or hash check (any file with the name is loaded); invisible
@@ -2187,7 +2350,7 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      (`lib<name>.dylib`, `<name>.dll`) are not tested; the error is
      located at the module ("In module m, imported at ..."), not at the
      import-declaration.
-360. **The support library as a named module** (`ti.cppm`, global module
+427. **The support library as a named module** (`ti.cppm`, global module
      fragment with the standard headers, the library in
      `export extern "C++" { }`): macros are not exported by a named
      module, so importers also include a generated `ti_macros.h`; and an
@@ -2200,14 +2363,14 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      (`TOKEN_INJECTION_RUNTIME`) is selected by a macro and needs a second
      module built with it. The header unit (`import "token_injection.hpp";`)
      has none of these limits.
-361. **Upstream: standard headers included after importing a module whose
+428. **Upstream: standard headers included after importing a module whose
      global module fragment has them** (`import ti;` then `#include
      <format>`, `<unordered_set>`) trip the checking assertion in
      `transfer_defining_module` (`imported_temploid_friends`, module.cc)
      for a friend template of `<format>`; release builds do not check and
      compile it. Workaround: include the standard headers before the
      import. Not a token-injection issue.
-362. **Variable templates with decorators after the template-head** in a
+429. **Variable templates with decorators after the template-head** in a
      module do not run their decorators in an importer (their
      registration, `decorated_templates`, is streamed only with the
      definition of a function template), nor does a function template
@@ -2215,3 +2378,15 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      otherwise fixed for the decorator tables; `lazy_injected_bodies` (M6)
      is still not streamed, but a class template whose consteval block
      injects member functions worked in the importer (`tokseq-3`).
+430. **set_body / set_initializer pending for a specialization that the
+     module does not instantiate** (`set_body(^^f<int>, ...)` in a
+     consteval block of a module interface, kind 4 of `set_body`;
+     `set_body_pending`, and the pending initializers of variable template
+     specializations) are translation-unit-private: an importer that
+     instantiates the specialization gets the template's body. What runs
+     in the importer (decorators after the template-head, decorators of
+     members of class templates, which now cross the CMI) sets the body
+     there and works. `function_body_of`, `body_tokens_of` and
+     `initializer_tokens_of` of imported entities throw ("function has no
+     body written in this translation unit", "the initializer is not
+     recorded"), as 256 says for the X1 tables.

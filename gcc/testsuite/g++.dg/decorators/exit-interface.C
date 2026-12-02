@@ -1,12 +1,13 @@
-// X2 decorators exit — P0707's interface as @interface: every member function of the prototype becomes pure virtual and a virtual destructor is added
+// P0707's interface as @interface on the open class: every member function
+// is removed and declared again as a public pure virtual function, and a
+// virtual destructor is added (remove + add_members).
 // { dg-do run }
-// { dg-skip-if "needs std::meta::remove (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass" }
 
 #include <meta>
 #include <type_traits>
 
-consteval auto interface(std::meta::info proto) -> std::meta::token_sequence {
+consteval std::meta::decorator_result interface(std::meta::info proto) {
   auto ctx = std::meta::access_context::unchecked();
   if (not nonstatic_data_members_of(proto, ctx).empty())
     throw "interfaces may not contain data";
@@ -24,10 +25,11 @@ consteval auto interface(std::meta::info proto) -> std::meta::token_sequence {
       virtual auto \(std::meta::id(identifier_of(mem)))(\(params)) \(quals)
           -> \(return_type_of(mem)) = 0;
     };
+    std::meta::remove(mem);
   }
   // The class's own name is written as a name: identifier_of(proto) is `Shape`.
   body += ^^{ virtual ~\(std::meta::id(identifier_of(proto)))() = default; };
-  return ^^{ struct \(std::meta::id(identifier_of(proto))) { \(body) }; };
+  return std::meta::add_members(body);
 }
 
 @interface class Shape {

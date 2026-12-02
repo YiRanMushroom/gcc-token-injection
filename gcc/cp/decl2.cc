@@ -1164,6 +1164,33 @@ note_vague_linkage_variable (tree decl)
   vec_safe_push (pending_statics, decl);
 }
 
+/* std::meta::remove of the namespace-scope variable or function DECL
+   (a variable after its initializer was processed): it is not emitted
+   and not initialized, and -Wunused does not look at it.  */
+
+void
+cp_forget_removed_decl (tree decl)
+{
+  if (TREE_CODE (decl) == FUNCTION_DECL)
+    {
+      if (cgraph_node *n = cgraph_node::get (decl))
+	n->remove ();
+      return;
+    }
+  for (tree *list : { &static_aggregates, &tls_aggregates })
+    for (tree *p = list; *p; )
+      if (TREE_VALUE (*p) == decl)
+	*p = TREE_CHAIN (*p);
+      else
+	p = &TREE_CHAIN (*p);
+  if (pending_statics)
+    for (unsigned ix = pending_statics->length (); ix--; )
+      if ((*pending_statics)[ix] == decl)
+	pending_statics->ordered_remove (ix);
+  if (varpool_node *n = varpool_node::get (decl))
+    n->remove ();
+}
+
 /* We have just processed the DECL, which is a static data member.
    The other parameters are as for cp_finish_decl.  */
 

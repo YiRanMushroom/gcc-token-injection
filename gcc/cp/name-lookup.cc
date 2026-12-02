@@ -3339,6 +3339,87 @@ check_extern_c_conflict (tree decl)
 /* Returns a list of C-linkage decls with the name NAME.  Used in
    c-family/c-pragma.cc to implement redefine_extname pragma.  */
 
+/* std::meta::remove of the namespace-scope function or function template
+   DECL at its first declaration: take it out of the bindings of its
+   namespace (the entry is deleted when it was the only binding of its
+   name), of the declarations of the namespace level, of the list of
+   statics and of the extern "C" table, so that lookup never finds it
+   again and a later declaration of the same name is a new entity.
+   Returns false (and changes nothing) for a binding this cannot undo
+   (a hidden type).  When the name is also bound by imported modules, the
+   declaration is taken out of this translation unit's slot.  */
+
+bool
+cp_unbind_namespace_function (tree decl)
+{
+  tree ns = CP_DECL_CONTEXT (decl);
+  tree name = DECL_NAME (decl);
+  if (TREE_CODE (ns) != NAMESPACE_DECL || !name)
+    return false;
+  tree *nsslot = find_namespace_slot (ns, name, false);
+  if (!nsslot || !*nsslot)
+    return false;
+  /* With modules the name may also be bound by imports (a binding
+     vector): this translation unit's declarations are in its current
+     slot.  */
+  bool vec = TREE_CODE (*nsslot) == BINDING_VECTOR;
+  tree *slot = (vec ? get_fixed_binding_slot (nsslot, name,
+					     BINDING_SLOT_CURRENT, false)
+		: nsslot);
+  if (!slot || !*slot)
+    return false;
+  bool stat = STAT_HACK_P (*slot);
+  if (stat && (STAT_TYPE_HIDDEN_P (*slot) || STAT_DECL_HIDDEN_P (*slot)))
+    return false;
+  tree *dslot = stat ? &STAT_DECL (*slot) : slot;
+  tree val = *dslot;
+  bool found = false;
+  for (ovl_iterator iter (val); iter; ++iter)
+    if (*iter == decl && !iter.using_p ())
+      {
+	found = true;
+	if (TREE_CODE (val) == OVERLOAD)
+	  val = iter.remove_node (val);
+	else
+	  val = NULL_TREE;
+	break;
+      }
+  if (!found)
+    return false;
+  /* remove_node may leave a singleton wrapper.  */
+  if (val && TREE_CODE (val) == OVERLOAD && !OVL_CHAIN (val)
+      && !OVL_USING_P (val) && !OVL_HIDDEN_P (val))
+    val = OVL_FUNCTION (val);
+  if (val)
+    *dslot = val;
+  else if (stat)
+    *slot = STAT_TYPE (*slot);
+  else if (vec)
+    *slot = NULL_TREE;
+  else
+    DECL_NAMESPACE_BINDINGS (ns)->clear_slot (slot);
+
+  /* The declarations of the level (debug info, -Wunused).  */
+  if (cp_binding_level *b = NAMESPACE_LEVEL (ns))
+    for (tree *p = &b->names; *p; p = &TREE_CHAIN (*p))
+      if (*p == decl)
+	{
+	  *p = TREE_CHAIN (decl);
+	  TREE_CHAIN (decl) = NULL_TREE;
+	  break;
+	}
+  if (static_decls)
+    for (unsigned ix = static_decls->length (); ix--; )
+      if ((*static_decls)[ix] == decl)
+	static_decls->ordered_remove (ix);
+  if (extern_c_decls)
+    if (tree *cslot = extern_c_decls->find_slot_with_hash
+	  (name, IDENTIFIER_HASH_VALUE (name), NO_INSERT))
+      if (*cslot == decl)
+	extern_c_decls->clear_slot (cslot);
+  return true;
+}
+
 tree
 c_linkage_bindings (tree name)
 {

@@ -1,4 +1,4 @@
-// X2 decorators — std::meta::declaration_tokens_of(info): the tokens of a decorated entity's declaration as written after its decorators.  While the decorators run, what has been parsed: a class through its closing brace, a function through its declarator, a variable through its init-declarator; once the declaration is parsed (on_finalize), all of it (class-head and body with the declarators and the `;`, a function declaration or definition, an alias-declaration).  It throws for an entity that was not decorated.
+// X2 decorators — std::meta::declaration_tokens_of(info): the tokens of a decorated entity's declaration as written after its decorators.  While the decorators run, what has been parsed: a class through its closing brace, a function through its declarator, a variable through its declarator (its decorators run before the initializer, set_body branch); once the declaration is parsed (on_finalize), all of it (class-head and body with the declarators and the `;`, a function declaration or definition, an alias-declaration).  It throws for an entity that was not decorated.
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -38,7 +38,7 @@ static_assert(same(g_now, "int g(int)"));
 static_assert(same(g_text, "int g(int);"));
 
 @record int v = 3 + 4;
-static_assert(same(v_now, "int v = 3 + 4"));
+static_assert(same(v_now, "int v"));
 static_assert(same(v_text, "int v = 3 + 4;"));
 
 @record using Alias = const int*;

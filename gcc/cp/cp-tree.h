@@ -1100,9 +1100,13 @@ struct named_decl_hash : ggc_remove <tree> {
   static inline void mark_empty (value_type &p) {p = NULL_TREE;}
   static inline bool is_empty (value_type p) {return !p;}
 
-  /* Nothing is deletable.  Everything is insertable.  */
-  static bool is_deleted (value_type) { return false; }
-  static void mark_deleted (value_type) { gcc_unreachable (); }
+  /* Entries are deleted only by std::meta::remove of a namespace-scope
+     function that was the only binding of its name
+     (cp_unbind_namespace_function).  Everything is insertable.  */
+  static bool is_deleted (value_type p)
+  { return p == reinterpret_cast<tree> (HTAB_DELETED_ENTRY); }
+  static void mark_deleted (value_type &p)
+  { p = reinterpret_cast<tree> (HTAB_DELETED_ENTRY); }
 };
 
 /* Simplified unique_ptr clone to release a tree vec on exit.  */
@@ -7393,10 +7397,11 @@ enum cp_built_in_function {
   CP_BUILT_IN_QUEUE_INJECTION_NS,
   CP_BUILT_IN_ANNOTATE,
   CP_BUILT_IN_ANNOTATE_DUP,
-  CP_BUILT_IN_DEANNOTATE,
   CP_BUILT_IN_META_REMOVE,
   CP_BUILT_IN_META_IS_OPEN,
   CP_BUILT_IN_AT_RUNTIME,
+  CP_BUILT_IN_SET_BODY,
+  CP_BUILT_IN_SET_INITIALIZER,
   CP_BUILT_IN_IMMEDIATE_INJECTION,
   CP_BUILT_IN_MACRO_CONTEXT,
   CP_BUILT_IN_MACRO_RECEIVER_ARROW,
@@ -9728,6 +9733,11 @@ extern tree process_metafunction (const constexpr_ctx *, tree, tree,
 extern tree native_reflect_query (location_t, const constexpr_ctx *, int,
 				  tree, const char **);
 extern tree cxx_eval_native_invoke (const constexpr_ctx *, tree, char **);
+extern tree invoke_callee (tree, char **);
+extern char *invoke_name (tree);
+extern tree invoke_param_type (tree, unsigned);
+extern tree invoke_build_call (tree, vec<tree, va_gc> *, char **);
+extern tree invoke_result_reflection (tree, char **);
 extern tree cxx_native_call_caller (void);
 extern tree native_access_context (location_t, int, tree);
 extern hashval_t native_reflection_hash (tree);
@@ -9795,6 +9805,10 @@ extern int token_seq_init_kind (tree);
 extern bool cp_meta_remove (location_t, tree, reflect_kind);
 extern bool cp_meta_is_open (tree, reflect_kind);
 extern bool cp_removed_member_p (tree);
+extern bool cp_unbind_namespace_function (tree);
+extern void cp_forget_removed_decl (tree);
+extern int cp_decorated_removable_p (tree, location_t *);
+extern void cp_note_redeclared (tree);
 extern bool cp_check_removed_use (tree, location_t, tsubst_flags_t);
 extern void cp_note_removed_name (tree, tree);
 extern void cp_note_class_completion (tree, location_t);
@@ -9803,7 +9817,18 @@ extern bool cp_emit_at_runtime (void);
 extern void cp_decorated_complete_args (tree);
 extern void cp_decorated_complete_type (tree);
 extern bool next_token_injection_site (int *, location_t *, tree *,
-				       location_t *, bool * = NULL);
+				       location_t *, int * = NULL);
+/* set_body, set_initializer, is_open (parser.cc).  */
+extern bool cp_set_body (location_t, tree, tree);
+extern bool cp_set_initializer (location_t, tree, tree);
+extern bool cp_set_init_pending_p (tree);
+extern bool cp_open_default_argument_p (tree);
+extern tree cp_set_nsdmi_instantiate (tree);
+extern bool cp_entity_open_p (tree);
+extern bool cp_set_body_instantiate (tree, tree, tree);
+extern bool cp_set_init_instantiate (tree, tree, tree, tree *, bool *,
+				     int *);
+extern tree cp_initializer_tokens (location_t, tree);
 extern bool cp_immediate_injection (tree, tree, location_t);
 /* M6: injection during template instantiation.  */
 extern void cp_begin_class_instantiation_injection (tree, tree);

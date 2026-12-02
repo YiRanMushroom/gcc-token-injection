@@ -164,6 +164,9 @@ struct GTY(()) injected_buffer {
   /* The statements queued by std::meta::at_runtime, in the variable that
      runs them.  */
   bool at_runtime;
+  /* A body given by std::meta::set_body (1) or an initializer given by
+     std::meta::set_initializer (2); SITE is the call.  */
+  unsigned char set_what;
 };
 
 struct cp_token_ident

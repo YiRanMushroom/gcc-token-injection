@@ -1,6 +1,6 @@
 // X2 decorators (needs std::meta::remove: the decorator drops the declarators) — the whole written declaration is the prototype (base-clause, final, attributes, alignas, declarators after the `}`); the decorator re-emits what it wants (declaration_tokens_of gives all of it)
 // { dg-do compile }
-// { dg-skip-if "needs std::meta::remove (open-entity)" { *-*-* } }
+// { dg-skip-if "drops the declarators after the class (w_obj): not expressible, the class decorators run before they are declared" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass -ftoken-reflections" }
 
 #include <meta>
