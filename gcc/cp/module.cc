@@ -13334,6 +13334,10 @@ trees_out::write_function_def (tree decl)
 
   tree_node (DECL_FRIEND_CONTEXT (decl));
 
+  /* Decorators after the template-head of a function template, kept in
+     a table of parser.cc.  */
+  tree_node (cp_module_fn_side_data (decl));
+
   constexpr_fundef *cexpr
     = dead_block ? nullptr : retrieve_constexpr_fundef (decl);
 
@@ -13411,6 +13415,7 @@ trees_in::read_function_def (tree decl, tree maybe_template)
   tree initial = tree_node ();
   tree saved = tree_node ();
   tree context = tree_node ();
+  tree fn_side_data = tree_node ();
   post_process_data pdata {};
   pdata.decl = maybe_template;
 
@@ -13458,6 +13463,9 @@ trees_in::read_function_def (tree decl, tree maybe_template)
 
   if (get_overrun ())
     return NULL_TREE;
+
+  if (fn_side_data)
+    cp_module_set_fn_side_data (decl, fn_side_data);
 
   if (installing)
     {

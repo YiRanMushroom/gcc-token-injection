@@ -21,4 +21,6 @@ static_assert(R{}.second() == 2);
 template <class T> concept has_gone = requires { typename T::gone_t; };
 static_assert(!has_gone<R2>);
 static_assert(R2{}.keep == 4);
+int fx = fid(1);
+static_assert(used_fid);
 int main() {}

@@ -1,6 +1,7 @@
 // Class templates decorated in a module (decorators after the
 // template-head, on_instantiation, on_derived) instantiated in the
-// importer; members removed in a hook and in a consteval block.
+// importer; members removed in a hook and in a consteval block; a
+// function template with a decorator after the template-head.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-fmodules -freflection -ftoken-injection -fmetaclass" }
 
@@ -47,3 +48,10 @@ export struct R2 {
   int keep = 4;
   consteval { remove(^^R2::gone_t); remove(^^R2::gone_f); }
 };
+
+// a function template with a decorator after the template-head: runs on
+// each specialization used, in the importer
+consteval decorator_result mark(info) {
+  return define_outside(^^{ constexpr bool used_fid = true; });
+}
+export template <class T> @mark T fid(T t) { return t; }

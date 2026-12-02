@@ -9786,6 +9786,8 @@ extern vec<const char *> *cp_native_required_libraries ();
 extern bool cp_native_require_library (location_t, const char *,
 				       const char *, const char *);
 extern void cp_module_set_class_side_data (tree, tree);
+extern tree cp_module_fn_side_data (tree);
+extern void cp_module_set_fn_side_data (tree, tree);
 extern bool cp_annotate_entity (location_t, tree, tree, bool = false);
 extern bool cp_deannotate_entity (location_t, tree, tree);
 extern tree cp_add_base_mem_initializers (tree, tree);

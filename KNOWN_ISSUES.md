@@ -2144,3 +2144,74 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      of the attribute's TREE_VALUE**, which `unshare_expr` copies when a
      reflection is a call argument: such a reflection may compare unequal
      to itself. Not changed (remove does its own matching).
+
+## Modules round 2 (2026-12-02)
+
+354. **Removed members other than data members, still referenced outside
+     the body of a consteval block** (a static member initialized with
+     `^^f` before `remove(^^f)`, a removed typedef named in a constant of
+     the class) cannot be written to a CMI: removed data members are
+     written by value, but functions, types and templates cannot be, and
+     the importer fails with "failed to read compiled module cluster:
+     Bad file data". Not tested beyond the consteval-block and hook
+     cases.
+355. **Removal is not streamed**: `removed_entities` stays in the
+     exporting translation unit. In an importer a reflection of a removed
+     data member (written by value) is an ordinary declaration: a splice
+     of it is not "'C::m' was removed from 'C'", and the lookup notes
+     "removed here" do not appear for imported classes.
+356. **Streamed decorator entries have the location of the class**
+     (on_derived, on_instantiation, decorators after the template-head,
+     decorated members of templates read from a CMI): diagnostics from
+     them point at the class, not at the decorator.
+357. **Bodies of consteval blocks are not in the CMI** (outside
+     templates). Nothing needs them; a tool that reads the CMI sees a
+     declaration without a definition.
+358. **Recognition of module and import declarations in injected tokens
+     is lexical** (the P1857 start-of-line rule at every start of a
+     declaration or statement): a label named `module` (`module: ;`) or a
+     declaration `import x;` where `import` names a type is rejected in
+     injected tokens, as it would be at the start of a source line. A
+     module directive at the start of a line inside the arguments of a
+     macro call (`m!(` newline `import x;` `)`) is still seen by the
+     preprocessor (only token sequence literals switch the recognition
+     off): the tokens are rejected when injected, but `import "h.h";`
+     there has already been processed by the preprocessor (the header
+     unit loaded, or "unknown compiled module interface").
+359. **Native macro libraries of modules** (`require_native_library`):
+     loaded when the CMI is read, also if the importer never calls a
+     native macro (about 1 ms; a missing library is an error then); no
+     version or hash check (any file with the name is loaded); invisible
+     to dependency scanning (P1689); the interface's own compile searches
+     only `-fnative-macro-path=`; the names for Darwin and Windows
+     (`lib<name>.dylib`, `<name>.dll`) are not tested; the error is
+     located at the module ("In module m, imported at ..."), not at the
+     import-declaration.
+360. **The support library as a named module** (`ti.cppm`, global module
+     fragment with the standard headers, the library in
+     `export extern "C++" { }`): macros are not exported by a named
+     module, so importers also include a generated `ti_macros.h`; and an
+     importer must `#include <meta>` (or otherwise make `std::meta` and
+     `std::vector` visible): user code and the macros name `std::meta`,
+     and the reflection builtins look up `std::vector` by name at the
+     point of evaluation ("couldn't look up 'std::vector'", reflect.cc,
+     upstream behaviour: names reachable only through a module's global
+     module fragment are not visible). The run-time mode
+     (`TOKEN_INJECTION_RUNTIME`) is selected by a macro and needs a second
+     module built with it. The header unit (`import "token_injection.hpp";`)
+     has none of these limits.
+361. **Upstream: standard headers included after importing a module whose
+     global module fragment has them** (`import ti;` then `#include
+     <format>`, `<unordered_set>`) trip the checking assertion in
+     `transfer_defining_module` (`imported_temploid_friends`, module.cc)
+     for a friend template of `<format>`; release builds do not check and
+     compile it. Workaround: include the standard headers before the
+     import. Not a token-injection issue.
+362. **Variable templates with decorators after the template-head** in a
+     module do not run their decorators in an importer (their
+     registration, `decorated_templates`, is streamed only with the
+     definition of a function template), nor does a function template
+     with such decorators that is only declared in the module. 257 is
+     otherwise fixed for the decorator tables; `lazy_injected_bodies` (M6)
+     is still not streamed, but a class template whose consteval block
+     injects member functions worked in the importer (`tokseq-3`).

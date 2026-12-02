@@ -42495,6 +42495,53 @@ cp_decorated_register (tree decl, tree exprs, tree written, location_t loc)
   decorated_templates->put (tmpl, info);
 }
 
+/* Modules: the registration of the function template whose pattern is
+   the FUNCTION_DECL DECL (decorators after its template-head), for its
+   definition in a CMI (trees_out::write_function_def): a TREE_VEC
+   (decorators, declaration tokens), or null.  */
+
+tree
+cp_module_fn_side_data (tree decl)
+{
+  if (!decorated_templates || TREE_CODE (decl) != FUNCTION_DECL
+      || !DECL_LANG_SPECIFIC (decl) || !DECL_TEMPLATE_INFO (decl))
+    return NULL_TREE;
+  tree tmpl = DECL_TI_TEMPLATE (decl);
+  if (TREE_CODE (tmpl) != TEMPLATE_DECL || DECL_TEMPLATE_RESULT (tmpl) != decl)
+    return NULL_TREE;
+  tree *p = decorated_templates->get (tmpl);
+  if (!p)
+    return NULL_TREE;
+  tree v = make_tree_vec (2);
+  TREE_VEC_ELT (v, 0) = TREE_VEC_ELT (*p, 0);
+  TREE_VEC_ELT (v, 1) = TREE_VEC_ELT (*p, 1);
+  return v;
+}
+
+/* Modules: DATA, from cp_module_fn_side_data in the exporting translation
+   unit, was read with the definition of DECL: register its template,
+   unless it is registered already.  */
+
+void
+cp_module_set_fn_side_data (tree decl, tree data)
+{
+  if (!data || TREE_CODE (data) != TREE_VEC || TREE_VEC_LENGTH (data) != 2
+      || !DECL_LANG_SPECIFIC (decl) || !DECL_TEMPLATE_INFO (decl))
+    return;
+  tree tmpl = DECL_TI_TEMPLATE (decl);
+  if (TREE_CODE (tmpl) != TEMPLATE_DECL)
+    return;
+  if (!decorated_templates)
+    decorated_templates = hash_map<tree, tree>::create_ggc (16);
+  if (decorated_templates->get (tmpl))
+    return;
+  tree info = make_tree_vec (3);
+  TREE_VEC_ELT (info, 0) = TREE_VEC_ELT (data, 0);
+  TREE_VEC_ELT (info, 1) = TREE_VEC_ELT (data, 1);
+  TREE_VEC_ELT (info, 2) = size_int (DECL_SOURCE_LOCATION (decl));
+  decorated_templates->put (tmpl, info);
+}
+
 /* The registration of the decorated template that SPEC is an implicit
    instantiation of, or null.  */
 
