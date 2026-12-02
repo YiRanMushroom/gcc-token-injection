@@ -1,0 +1,239 @@
+/* Structured interface for native metafunctions (std::meta::native_call).
+
+   A native metafunction with this interface is
+
+     tin_result fn (const tin_api *api, tin_seq args, tin_seq *result);
+
+   (extern "C" or C++ linkage; the compiler chooses the interface by the
+   declared signature of fn).  It receives its argument as a token sequence
+   handle, asks questions through API, builds a new sequence and stores its
+   handle in *RESULT, and returns { 1, NULL } on success or { 0, message }
+   on failure (the message becomes a std::meta::exception).
+
+   Everything that crosses the boundary is plain C: the table of function
+   pointers below, fixed-width integers and NUL-terminated strings.  No C++
+   type and no type of <meta> is involved, so a library can be built by any
+   compiler or language with the C ABI of the host.
+
+   Handles.  Tokens, token sequences and reflections are handles: small
+   integers indexing a table that the compiler builds for ONE call of the
+   native function.  0 is never a valid handle.  The compiler keeps every
+   object behind a handle alive until the call returns and then discards
+   the table; handles must not be kept from one call to the next.  A handle
+   that is not valid for the call (or of the wrong kind) is rejected: the
+   function returns 0 / NULL and, when the native function returns, the
+   compiler reports an error at the call.
+
+   Reflection handles are unique within a call: equal reflections (== on
+   std::meta::info) always get the same tin_info, so comparing two
+   tin_info values compares the reflections.  Token and sequence handles
+   are not shared (every seq_at makes a new one).
+
+   Strings returned by the compiler are owned by it and live until the call
+   returns.
+
+   Failures with the meaning of std::meta (identifier_of of something that
+   has no identifier, type_of of a namespace, ...) are not errors of the
+   compiler: the function returns 0 / NULL and last_error gives the message
+   std::meta::exception would carry.
+
+   Version 2 adds: invoke, which calls any std::meta function by name
+   through the constant evaluator (the per-function members of version 1
+   stay as fast paths); arrays of reflections (what a std::meta function
+   returning std::vector<info> gives, and what one taking a range of
+   reflections gets); diagnostics at the location of a token; and
+   depend_on_file, which adds a file to the dependency output (-M, -MD,
+   -MMD) of the translation unit.  */
+
+#ifndef TOKEN_INJECTION_NATIVE_H
+#define TOKEN_INJECTION_NATIVE_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The version of the table described here.  A compiler that provides a
+   newer version provides every member of the older ones, in the same
+   place; new members are only appended.  */
+#define TIN_API_VERSION 2u
+
+typedef uint32_t tin_handle;
+typedef tin_handle tin_seq;    /* a token sequence */
+typedef tin_handle tin_token;  /* one token */
+typedef tin_handle tin_info;   /* a reflection */
+typedef tin_handle tin_array;  /* an array of reflections (version 2) */
+
+/* A value passed to or returned by invoke (version 2).  */
+enum
+{
+  TIN_VALUE_NONE = 0,
+  TIN_VALUE_INFO = 1,    /* handle: a reflection */
+  TIN_VALUE_INT = 2,     /* i */
+  TIN_VALUE_UINT = 3,    /* u */
+  TIN_VALUE_DOUBLE = 4,  /* d */
+  TIN_VALUE_BOOL = 5,    /* i: 0 or 1 */
+  TIN_VALUE_STRING = 6,  /* s: NUL-terminated */
+  TIN_VALUE_ARRAY = 7,   /* handle: an array of reflections */
+  TIN_VALUE_ACCESS = 8   /* i: TIN_ACCESS_*, a std::meta::access_context */
+};
+
+/* The access contexts invoke can pass (TIN_VALUE_ACCESS).  */
+enum
+{
+  TIN_ACCESS_UNCHECKED = 0,     /* access_context::unchecked () */
+  TIN_ACCESS_UNPRIVILEGED = 1,  /* access_context::unprivileged () */
+  TIN_ACCESS_CURRENT = 2        /* access_context::current () where
+                                   std::meta::native_call is called */
+};
+
+typedef struct tin_value
+{
+  uint32_t kind;    /* TIN_VALUE_* */
+  uint32_t handle;  /* TIN_VALUE_INFO, TIN_VALUE_ARRAY */
+  union
+  {
+    int64_t i;
+    uint64_t u;
+    double d;
+    const char *s;
+  } v;
+} tin_value;
+
+/* What a structured native function returns; the same layout as
+   std::meta::native_result.  */
+typedef struct tin_result
+{
+#ifdef __cplusplus
+  bool ok;
+#else
+  _Bool ok;
+#endif
+  const char *text;  /* failure message (ok == 0); ignored otherwise */
+} tin_result;
+
+/* token_kind: the values of std::meta::token_kind.  An entity token
+   (an interpolated reflection, \(^^T)), a value token (\(42)) and other
+   bound elements are TIN_TOKEN_ANNOTATION.  */
+enum
+{
+  TIN_TOKEN_IDENTIFIER = 0,
+  TIN_TOKEN_KEYWORD = 1,
+  TIN_TOKEN_LITERAL = 2,
+  TIN_TOKEN_PUNCTUATOR = 3,
+  TIN_TOKEN_ANNOTATION = 4,
+  TIN_TOKEN_UNKNOWN = 5
+};
+
+typedef struct tin_api
+{
+  uint32_t version;  /* TIN_API_VERSION of the compiler */
+  uint32_t size;     /* sizeof (tin_api) of the compiler */
+
+  /* Token level.  */
+  uint32_t (*seq_size) (tin_seq s);
+  tin_token (*seq_at) (tin_seq s, uint32_t i);   /* 0 if i >= size */
+  int32_t (*token_kind) (tin_token t);           /* TIN_TOKEN_*, -1 */
+  /* The spelling of an ordinary token; NULL for a bound element.  */
+  const char *(*token_spelling) (tin_token t);
+  /* The reflection behind an entity token; 0 for any other token.  */
+  tin_info (*token_entity) (tin_token t);
+  /* The constant of a value token as source text (42, 1.5e+0, ...); NULL
+     for any other token.  */
+  const char *(*token_value_text) (tin_token t);
+
+  /* Reflection level: the names and semantics of std::meta.  Predicates
+     return 1 or 0.  */
+  const char *(*identifier_of) (tin_info r);
+  const char *(*display_string_of) (tin_info r);
+  int32_t (*has_identifier) (tin_info r);
+  int32_t (*is_type) (tin_info r);
+  int32_t (*is_class_type) (tin_info r);
+  int32_t (*is_namespace) (tin_info r);
+  int32_t (*is_function) (tin_info r);
+  int32_t (*is_variable) (tin_info r);
+  int32_t (*is_nonstatic_data_member) (tin_info r);
+  int32_t (*is_class_member) (tin_info r);
+  tin_info (*type_of) (tin_info r);
+  tin_info (*parent_of) (tin_info r);
+  tin_info (*dealias) (tin_info r);
+  /* The members (access unchecked) in std::meta order: the number of
+     them is returned, the first min (count, cap) are stored in OUT (which
+     may be NULL when CAP is 0).  UINT32_MAX after a failure.  */
+  uint32_t (*members_of) (tin_info r, tin_info *out, uint32_t cap);
+  uint32_t (*nonstatic_data_members_of) (tin_info r, tin_info *out,
+                                         uint32_t cap);
+
+  /* Building a result.  The append functions return 1, or 0 after a
+     failure.  */
+  tin_seq (*seq_new) (void);
+  /* TEXT is lexed (no preprocessing) and appended.  */
+  int32_t (*seq_append_text) (tin_seq s, const char *text);
+  /* An entity token standing for the reflection R.  */
+  int32_t (*seq_append_entity) (tin_seq s, tin_info r);
+  /* The tokens of OTHER, or the token T, as they are: bound elements stay
+     bound elements.  */
+  int32_t (*seq_append_seq) (tin_seq s, tin_seq other);
+  int32_t (*seq_append_token) (tin_seq s, tin_token t);
+
+  /* The message of the last failure of a call above (std::meta meaning or
+     invalid handle), or NULL if there was none.  */
+  const char *(*last_error) (void);
+
+  /* Version 2.  Check api->version >= 2 before using these.  */
+
+  /* Call std::meta::NAME with ARGS and store the result in *OUT; 1 on
+     success, 0 after a failure (no such function, no matching overload,
+     a std::meta::exception, a result type that cannot be returned), with
+     the message in last_error.  Arguments: INFO, INT, UINT, DOUBLE, BOOL,
+     STRING (a string literal of that text: converts to string_view and is
+     a range of char) and ARRAY (an array of reflections: a range of info;
+     not empty).  If no overload matches and one matches with
+     std::meta::access_context::unchecked() appended, that one is called
+     (members_of (r) is members_of (r, unchecked)).  Results: info -> INFO,
+     bool -> BOOL, signed integer or enumeration -> INT, unsigned -> UINT,
+     floating -> DOUBLE, string_view and u8string_view -> STRING,
+     std::vector<info> -> ARRAY; small structs: std::meta::member_offset
+     (offset_of) -> INT, the total number of bits (bytes * CHAR_BIT +
+     bits); std::source_location (source_location_of) -> STRING
+     "file:line:column".
+     NAME "lookup" with one STRING "a::b::c" is not a std::meta function:
+     it gives the reflection (INFO) of what that qualified name names,
+     looked up from the global namespace ("::" alone is the global
+     namespace, a leading "::" optional): a namespace, a type (an alias
+     stays an alias), a template, a variable, an enumerator or a single
+     function; not found, ambiguous or an overload set is a failure.  It
+     stands for ^^a::b::c in code shared between compile time and native
+     code.  */
+  int32_t (*invoke) (const char *name, const tin_value *args,
+                     uint32_t nargs, tin_value *out);
+  uint32_t (*array_size) (tin_array a);
+  tin_info (*array_at) (tin_array a, uint32_t i);  /* 0 if i >= size */
+  tin_array (*array_new) (void);
+  int32_t (*array_append) (tin_array a, tin_info r);
+
+  /* Diagnostics at the location of the token T (where it was written, for
+     a token of the argument).  After an error_at the call fails as if the
+     function had returned { 0, message of the first error } (unless it
+     returns { 0, its own message }); several diagnostics may be issued
+     before returning.  1, or 0 for an invalid handle.  */
+  int32_t (*error_at) (tin_token t, const char *msg);
+  int32_t (*warning_at) (tin_token t, const char *msg);
+  int32_t (*note_at) (tin_token t, const char *msg);
+
+  /* Add PATH to the dependency output of the translation unit (-M, -MD,
+     -MMD), like an #include'd file; nothing if no dependency output is
+     requested.  1.  */
+  int32_t (*depend_on_file) (const char *path);
+} tin_api;
+
+/* The signature of a structured native function.  */
+typedef tin_result tin_native_fn (const tin_api *api, tin_seq args,
+                                  tin_seq *result);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TOKEN_INJECTION_NATIVE_H */

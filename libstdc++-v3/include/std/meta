@@ -991,15 +991,85 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     /// __args has to be one piece of source text.  The text is lexed
     /// without preprocessing.  If the function returns ok == false,
     /// std::meta::exception is thrown with its text as the message.
+    ///
+    /// A function declared with the structured interface of
+    /// token_injection_native.h,
+    /// tin_result __fn(const tin_api*, tin_seq, tin_seq*), gets __args
+    /// (any tokens, interpolated entities included) as a handle and asks
+    /// the compiler through the table of C functions; the sequence it
+    /// builds is the result, entity tokens included.
     consteval token_sequence
     native_call(info __fn, token_sequence __args)
     {
-      (void) source_text_of(__args);
+      if (!__builtin_token_query(7, __fn))
+	(void) source_text_of(__args);
       info __r = __builtin_token_seq(10, __fn, __args._M_info());
       if (__builtin_token_query(5, __r))
 	throw exception(string_view(__builtin_token_source_text(__r)), __fn);
       return token_sequence(__token_tag(), __r);
     }
+
+    /// Whether __t is an entity token (made by interpolating a reflection,
+    /// \(r)) or a value token (made by interpolating a constant, \(42)).
+    /// An element of the parse cache is neither.
+    consteval bool
+    is_entity_token(token __t)
+    { return __builtin_token_query(9, __t._M_info()); }
+
+    consteval bool
+    is_value_token(token __t)
+    { return __builtin_token_query(10, __t._M_info()); }
+
+    /// The reflection behind an entity token.
+    consteval info
+    entity_of(token __t)
+    {
+      if (!is_entity_token(__t))
+	throw exception(u8"the token is not an entity token", ^^token);
+      return __builtin_token_seq(12, __t._M_info());
+    }
+
+    /// For a value token, the reflection of its value, as reflect_constant
+    /// gives it (extract<T> works on it).
+    consteval info
+    constant_of(token __t)
+    {
+      if (!is_value_token(__t))
+	throw exception(u8"the token is not a value token", ^^token);
+      return __builtin_token_seq(13, __t._M_info());
+    }
+
+    /// Diagnostics at the source location of the first token of __t
+    /// (tokens of ^^{ } and of macro arguments keep where they were
+    /// written; otherwise the location of the evaluation).  Issued only in
+    /// a manifestly constant evaluation that is not speculative, like
+    /// native_call.  error_at makes the program ill-formed, and evaluation
+    /// continues, so several errors can be reported; warning_at is
+    /// controlled by -Wmeta-diagnostics.  The native functions of the same
+    /// names (token_injection_native.h) share the implementation.
+    consteval void
+    error_at(token_sequence __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 0, __msg); }
+
+    consteval void
+    warning_at(token_sequence __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 1, __msg); }
+
+    consteval void
+    note_at(token_sequence __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 2, __msg); }
+
+    consteval void
+    error_at(token __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 0, __msg); }
+
+    consteval void
+    warning_at(token __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 1, __msg); }
+
+    consteval void
+    note_at(token __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 2, __msg); }
 
     /// Whether a definition of the function, member function,
     /// constructor or destructor (or of the function template) that __r

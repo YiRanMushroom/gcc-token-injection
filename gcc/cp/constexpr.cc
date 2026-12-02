@@ -1857,6 +1857,56 @@ diagnose_uncaught_exception (location_t loc, const constexpr_ctx *ctx, tree exc)
     }
 }
 
+/* X4 structured native interface (invoke in parser.cc): evaluate E, a
+   call of a std::meta function built for native code, quietly within the
+   evaluation CTX that runs native_call.  Return its value, or NULL_TREE
+   with *MSG set (malloc'ed): the what () of an exception it threw (the
+   exception object is discarded, as if caught), or a generic message.  */
+
+tree
+cxx_eval_native_invoke (const constexpr_ctx *ctx, tree e, char **msg)
+{
+  constexpr_ctx q = *ctx;
+  q.quiet = true;
+  bool non_constant_p = false, overflow_p = false;
+  tree jmp_target = NULL_TREE;
+  tree r = cxx_eval_constant_expression (&q, e, vc_prvalue, &non_constant_p,
+					 &overflow_p, &jmp_target);
+  if (throws (&jmp_target) && VAR_P (jmp_target))
+    {
+      *msg = exception_what_str (&q, jmp_target);
+      if (!*msg)
+	*msg = xstrdup ("the function threw an exception");
+      /* As if caught and __cxa_end_catch: destroy and free the object.  */
+      tree exc = jmp_target;
+      --q.global->uncaught_exceptions;
+      if (type_build_dtor_call (TREE_TYPE (exc)))
+	{
+	  temp_override<tree> ovr (current_function_decl);
+	  if (q.call && q.call->fundef)
+	    current_function_decl = q.call->fundef->decl;
+	  tree cleanup = cxx_maybe_build_cleanup (exc, tf_none);
+	  if (cleanup && cleanup != error_mark_node)
+	    {
+	      tree jt = NULL_TREE;
+	      bool nc = false, ov = false;
+	      cxx_eval_constant_expression (&q, cleanup, vc_discard, &nc, &ov,
+					    &jt);
+	    }
+	}
+      DECL_NAME (exc) = heap_deleted_identifier;
+      q.global->destroy_value (exc);
+      q.global->heap_dealloc_count++;
+      return NULL_TREE;
+    }
+  if (jmp_target || non_constant_p || overflow_p)
+    {
+      *msg = xstrdup ("the call is not a constant expression");
+      return NULL_TREE;
+    }
+  return r;
+}
+
 /* Kinds of __cxa_* functions (and a few other EH related ones) we handle as
    magic constexpr functions for C++26.  */
 
@@ -2455,6 +2505,26 @@ cxx_eval_cxa_builtin_fn (const constexpr_ctx *ctx, tree call,
 static vec<tree> call_stack;
 static int call_stack_tick;
 static int last_cx_error_tick;
+
+/* X4 structured native interface: the function that contains the call of
+   std::meta::native_call being evaluated, or NULL_TREE if that call is not
+   inside a function (the scope of access_context::current () for
+   invoke).  */
+
+tree
+cxx_native_call_caller (void)
+{
+  for (unsigned i = call_stack.length (); i-- > 0; )
+    {
+      tree fn = cp_get_callee_fndecl_nofold (call_stack[i]);
+      if (fn
+	  && DECL_NAME (fn)
+	  && id_equal (DECL_NAME (fn), "native_call")
+	  && CP_DECL_CONTEXT (fn) == std_meta_node)
+	return i ? cp_get_callee_fndecl_nofold (call_stack[i - 1]) : NULL_TREE;
+    }
+  return NULL_TREE;
+}
 
 /* Attempt to evaluate T which represents a call to __builtin_constexpr_diag.
    The arguments should be an integer (0 for inform, 1 for warning, 2 for

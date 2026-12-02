@@ -8,25 +8,69 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../cmake")
 include(NativeMacros)
 
 # The native metafunctions: ordinary run-time code, loaded by the compiler.
-add_library(example_macros MODULE macros.cpp)
+# structured.cpp uses the structured interface (token_injection_native.h
+# and the C++ layer token_injection_native.hpp).
+add_library(example_macros MODULE macros.cpp structured.cpp)
+target_include_directories(example_macros PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+# The library is plain C++17; it does not need reflection.
+set_target_properties(example_macros PROPERTIES CXX_STANDARD 17)
 
 add_executable(app main.cpp)
 target_compile_options(app PRIVATE -ftoken-injection)
+target_include_directories(app PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 target_compile_definitions(app PRIVATE
   "SHADER_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/shader.glsl\"")
-# Recompile when the embedded file changes.
-set_property(SOURCE main.cpp APPEND PROPERTY
-  OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shader.glsl")
+# main.cpp is recompiled when shader.glsl changes: read_text (structured
+# interface, version 2) adds it to the -MD output (test "depfile").
 target_native_macros(app PRIVATE example_macros)
 
 enable_testing()
 add_test(NAME app COMMAND app)
-# A native function that reports a failure: its message is a compile error.
+set_tests_properties(app PROPERTIES PASS_REGULAR_EXPRESSION
+  "void main\\(\\) { gl_FragColor = vec4\\(1\\.0\\); }\n.*point: 1 2 3\nshape: 8 2.5\naccessors: .*get_in.*\nfields \\(2\\): id=4 weight=0.5\n")
+
+# Native functions that report a failure: their messages are compile errors.
 separate_arguments(cxx_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
-add_test(NAME missing_file COMMAND ${CMAKE_CXX_COMPILER} ${cxx_flags}
+set(compile_check ${CMAKE_CXX_COMPILER} ${cxx_flags}
   -std=c++26 -ftoken-injection "-fnative-macro-lib=$<TARGET_FILE:example_macros>"
-  -fsyntax-only "${CMAKE_CURRENT_SOURCE_DIR}/missing.cpp")
+  "-I${CMAKE_CURRENT_SOURCE_DIR}/../include" -fsyntax-only)
+add_test(NAME missing_file COMMAND ${compile_check}
+  "${CMAKE_CURRENT_SOURCE_DIR}/missing.cpp")
 set_tests_properties(missing_file PROPERTIES PASS_REGULAR_EXPRESSION
   "embed_file: cannot open no-such-file.glsl")
-set_tests_properties(app PROPERTIES PASS_REGULAR_EXPRESSION
-  "void main\\(\\) { gl_FragColor = vec4\\(1\\.0\\); }\n.*point: 1 2 3\n")
+add_test(NAME structured_not_class COMMAND ${compile_check} -DCASE=1
+  "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
+set_tests_properties(structured_not_class PROPERTIES PASS_REGULAR_EXPRESSION
+  "reflection 'int' is not a class type")
+add_test(NAME structured_version COMMAND ${compile_check} -DCASE=2
+  "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
+set_tests_properties(structured_version PROPERTIES PASS_REGULAR_EXPRESSION
+  "needs version 99 of the structured interface; the compiler provides 2")
+add_test(NAME structured_bad_handle COMMAND ${compile_check} -DCASE=3
+  "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
+set_tests_properties(structured_bad_handle PROPERTIES PASS_REGULAR_EXPRESSION
+  "used an invalid handle: seq_at: 12345 is not a valid token sequence handle")
+
+# Version 2 of the table.
+add_test(NAME structured_v2 COMMAND ${compile_check}
+  "${CMAKE_CURRENT_SOURCE_DIR}/v2.cpp")
+add_test(NAME structured_diagnostics COMMAND ${compile_check} -DCASE=4
+  "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
+set_tests_properties(structured_diagnostics PROPERTIES PASS_REGULAR_EXPRESSION
+  "errors.cpp:19:65: warning: first argument is suspicious.*errors.cpp:19:71: error: second argument rejected.*errors.cpp:19:76: note: third argument noted")
+add_test(NAME structured_token_error COMMAND ${compile_check} -DCASE=5
+  "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
+set_tests_properties(structured_token_error PROPERTIES PASS_REGULAR_EXPRESSION
+  "errors.cpp:22:61: error: read_text: cannot open no-such-file.txt")
+# Ninja folds the .d files of the build into .ninja_deps, so compile
+# main.cpp once more with -MD -MF and look at that file.
+add_test(NAME depfile_compile COMMAND ${compile_check}
+  "-DSHADER_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/shader.glsl\""
+  -MD -MF "${CMAKE_CURRENT_BINARY_DIR}/main.d"
+  "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
+set_tests_properties(depfile_compile PROPERTIES FIXTURES_SETUP depfile)
+add_test(NAME depfile COMMAND ${CMAKE_COMMAND}
+  "-DDEPFILE=${CMAKE_CURRENT_BINARY_DIR}/main.d"
+  -DNEEDLE=shader.glsl -P "${CMAKE_CURRENT_SOURCE_DIR}/check_depfile.cmake")
+set_tests_properties(depfile PROPERTIES FIXTURES_REQUIRED depfile)
