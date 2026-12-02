@@ -55,6 +55,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "analyzer/analyzer-language.h"
 #include "diagnostics/file-cache.h"
 #include "diagnostics/buffering.h"
+#include "mkdeps.h"
 /* X4: the C interface of structured native functions; plain C.  */
 #include "../../contrib/token-injection/include/token_injection_native.h"
 
@@ -16944,11 +16945,15 @@ native_signature (tree fn)
 
 struct native_entry
 {
-  /* 's' token sequence, 't' token, 'i' reflection.  */
+  /* 's' token sequence, 't' token, 'i' reflection, 'a' array of
+     reflections.  */
   char kind;
   vec<cp_token, va_gc> *seq;
   cp_token tok;
   tree info;
+  vec<tree, va_gc> *arr;
+  /* For 'i': the next reflection entry with the same hash, or 0.  */
+  unsigned next_info;
 };
 
 struct native_session
@@ -16961,6 +16966,12 @@ struct native_session
   const char *last_error;
   /* The first invalid handle, as a message.  */
   std::string invalid;
+  /* The message of the first error_at, if any.  */
+  bool error_reported;
+  std::string first_error;
+  /* Reflection entries by native_reflection_hash: the handle of the last
+     one with that hash (the others are chained by next_info).  */
+  hash_map<int_hash<hashval_t, 0, 1>, unsigned> info_buckets;
 };
 
 static native_session *native_cur;
@@ -16988,6 +16999,25 @@ native_add (char kind, vec<cp_token, va_gc> *seq, const cp_token *tok,
   return native_cur->entries.length ();
 }
 
+/* The handle of the reflection R: the same handle for reflections that
+   are equal (compare_reflections, i.e. == on std::meta::info), so that
+   native code can compare handles.  */
+
+static tin_info
+native_add_info (tree r)
+{
+  native_session *s = native_cur;
+  hashval_t h = native_reflection_hash (r);
+  unsigned *head = s->info_buckets.get (h);
+  for (unsigned i = head ? *head : 0; i; i = s->entries[i - 1].next_info)
+    if (compare_reflections (s->entries[i - 1].info, r))
+      return i;
+  tin_info n = native_add ('i', NULL, NULL, r);
+  s->entries[n - 1].next_info = head ? *head : 0;
+  s->info_buckets.put (h, n);
+  return n;
+}
+
 /* The entry of handle H, which must be of KIND; NULL (and the error
    recorded) if it is not.  WHAT names the API function.  */
 
@@ -16998,7 +17028,8 @@ native_get (tin_handle h, char kind, const char *what)
   if (h != 0 && h <= s->entries.length () && s->entries[h - 1].kind == kind)
     return &s->entries[h - 1];
   const char *kname = (kind == 's' ? "token sequence"
-		       : kind == 't' ? "token" : "reflection");
+		       : kind == 't' ? "token"
+		       : kind == 'a' ? "array" : "reflection");
   char buf[160];
   snprintf (buf, sizeof buf, "%s: %u is not a valid %s handle", what,
 	    (unsigned) h, kname);
@@ -17058,7 +17089,7 @@ native_token_entity (tin_token t)
       || !REFLECT_EXPR_P (e->tok.u.value))
     return 0;
   tree r = e->tok.u.value;
-  return native_add ('i', NULL, NULL, r);
+  return native_add_info (r);
 }
 
 static const char *
@@ -17104,7 +17135,7 @@ static tin_info
 native_info_query (tin_info r, int op, const char *what)
 {
   tree t = native_query (r, op, what);
-  return t ? native_add ('i', NULL, NULL, t) : 0;
+  return t ? native_add_info (t) : 0;
 }
 
 static const char *
@@ -17123,7 +17154,7 @@ native_members_query (tin_info r, tin_info *out, uint32_t cap, int op,
     return UINT32_MAX;
   uint32_t n = TREE_VEC_LENGTH (t);
   for (uint32_t i = 0; i < n && i < cap; ++i)
-    out[i] = native_add ('i', NULL, NULL, TREE_VEC_ELT (t, i));
+    out[i] = native_add_info (TREE_VEC_ELT (t, i));
   return n;
 }
 
@@ -17239,6 +17270,376 @@ native_last_error (void)
   return native_cur->last_error;
 }
 
+/* Version 2 of the table.  */
+
+/* A diagnostic of std::meta::error_at, warning_at, note_at (compile time)
+   or of the native functions of those names, at L: KIND 0 error,
+   1 warning (-Wmeta-diagnostics), 2 note.  */
+
+static void
+token_injection_diagnostic (location_t l, int kind, const char *msg)
+{
+  if (kind == 0)
+    error_at (l, "%s", msg);
+  else if (kind == 1)
+    warning_at (l, OPT_Wmeta_diagnostics, "%s", msg);
+  else
+    inform (l, "%s", msg);
+}
+
+static void
+native_fail (const std::string &msg)
+{
+  native_cur->last_error = native_keep (msg.c_str ());
+}
+
+static tin_array
+native_array_new (void)
+{
+  return native_add ('a', NULL, NULL, NULL_TREE);
+}
+
+static uint32_t
+native_array_size (tin_array a)
+{
+  native_entry *e = native_get (a, 'a', "array_size");
+  return e ? vec_safe_length (e->arr) : 0;
+}
+
+static tin_info
+native_array_at (tin_array a, uint32_t i)
+{
+  native_entry *e = native_get (a, 'a', "array_at");
+  if (!e)
+    return 0;
+  if (i >= vec_safe_length (e->arr))
+    {
+      native_cur->last_error = "array_at: index out of range";
+      return 0;
+    }
+  tree r = (*e->arr)[i];
+  return native_add_info (r);
+}
+
+static int32_t
+native_array_append (tin_array a, tin_info r)
+{
+  native_entry *ri = native_get (r, 'i', "array_append");
+  native_entry *e = native_get (a, 'a', "array_append");
+  if (!e || !ri)
+    return 0;
+  vec_safe_push (e->arr, ri->info);
+  return 1;
+}
+
+/* The call std::meta::NAME (ARGS...), built for evaluation (not folded as
+   an immediate invocation here), or NULL_TREE if there is no such function
+   or no overload matches.  */
+
+static tree
+native_meta_call (const char *name, vec<tree, va_gc> *args)
+{
+  tree fns = lookup_qualified_name (std_meta_node, get_identifier (name),
+				    LOOK_want::NORMAL, false);
+  if (fns == error_mark_node || !is_overloaded_fn (fns))
+    return NULL_TREE;
+  processing_template_decl_sentinel ptds;
+  in_consteval_if_p_temp_override icip;
+  in_consteval_if_p = true;
+  /* Not vec_safe_copy: a releasing_vec gives its vector to the cache of
+     make_tree_vector, whose users expect room for a few elements.  */
+  releasing_vec a;
+  for (unsigned i = 0; i < vec_safe_length (args); ++i)
+    vec_safe_push (a, (*args)[i]);
+  tree call = finish_call_expr (fns, &a, /*disallow_virtual=*/false,
+				/*koenig_p=*/false, tf_none);
+  return call == error_mark_node ? NULL_TREE : call;
+}
+
+/* A prvalue of std::meta::access_context: WHICH 0 unchecked (),
+   1 unprivileged (), 2 current () at the call of native_call.  */
+
+static tree
+native_access_arg (int which)
+{
+  tree t = lookup_qualified_name (std_meta_node,
+				  get_identifier ("access_context"),
+				  LOOK_want::TYPE, false);
+  if (TREE_CODE (t) != TYPE_DECL)
+    return NULL_TREE;
+  tree c = native_access_context (native_cur->loc, which, TREE_TYPE (t));
+  return c ? get_target_expr (c) : NULL_TREE;
+}
+
+/* Whether TYPE is the class template specialization std::NAME<...>.  */
+
+static bool
+native_std_class_p (tree type, const char *name)
+{
+  return (CLASS_TYPE_P (type)
+	  && TYPE_NAME (type)
+	  && DECL_P (TYPE_NAME (type))
+	  && id_equal (TYPE_IDENTIFIER (type), name)
+	  && decl_in_std_namespace_p (TYPE_NAME (type)));
+}
+
+/* Evaluate E for invoke; NULL_TREE after a failure (last_error set,
+   prefixed with WHAT).  */
+
+static tree
+native_eval (tree e, const std::string &what)
+{
+  char *msg = NULL;
+  tree r = cxx_eval_native_invoke (native_cur->ctx,
+				   build1 (CLEANUP_POINT_EXPR, TREE_TYPE (e),
+					   e), &msg);
+  if (!r)
+    {
+      native_fail (what + ": " + msg);
+      free (msg);
+    }
+  return r;
+}
+
+static int32_t
+native_invoke (const char *name, const tin_value *args, uint32_t nargs,
+	       tin_value *out)
+{
+  std::string what = std::string ("invoke: std::meta::") + name;
+  memset (out, 0, sizeof *out);
+  releasing_vec targs;
+  for (uint32_t i = 0; i < nargs; ++i)
+    {
+      const tin_value &a = args[i];
+      tree t = NULL_TREE;
+      switch (a.kind)
+	{
+	case TIN_VALUE_INFO:
+	  if (native_entry *e = native_get (a.handle, 'i', "invoke"))
+	    t = e->info;
+	  else
+	    return 0;
+	  break;
+	case TIN_VALUE_INT:
+	  t = build_int_cst (long_long_integer_type_node, a.v.i);
+	  break;
+	case TIN_VALUE_UINT:
+	  t = build_int_cstu (long_long_unsigned_type_node, a.v.u);
+	  break;
+	case TIN_VALUE_DOUBLE:
+	  {
+	    char buf[64];
+	    snprintf (buf, sizeof buf, "%a", a.v.d);
+	    REAL_VALUE_TYPE r;
+	    real_from_string (&r, buf);
+	    t = build_real (double_type_node, r);
+	  }
+	  break;
+	case TIN_VALUE_BOOL:
+	  t = a.v.i ? boolean_true_node : boolean_false_node;
+	  break;
+	case TIN_VALUE_ACCESS:
+	  if (a.v.i < 0 || a.v.i > 2 || !(t = native_access_arg (a.v.i)))
+	    {
+	      native_fail (what + ": not a valid access context");
+	      return 0;
+	    }
+	  break;
+	case TIN_VALUE_STRING:
+	  {
+	    const char *s = a.v.s ? a.v.s : "";
+	    t = fix_string_type (build_string (strlen (s) + 1, s));
+	  }
+	  break;
+	case TIN_VALUE_ARRAY:
+	  {
+	    native_entry *e = native_get (a.handle, 'a', "invoke");
+	    if (!e)
+	      return 0;
+	    unsigned n = vec_safe_length (e->arr);
+	    if (n == 0)
+	      {
+		native_fail (what + ": an empty array cannot be passed");
+		return 0;
+	      }
+	    vec<constructor_elt, va_gc> *elts = NULL;
+	    for (tree r : *e->arr)
+	      CONSTRUCTOR_APPEND_ELT (elts, NULL_TREE, r);
+	    tree atype
+	      = build_cplus_array_type (meta_info_type_node,
+					build_index_type (size_int (n - 1)));
+	    tree ctor = build_constructor (init_list_type_node, elts);
+	    processing_template_decl_sentinel ptds;
+	    t = finish_compound_literal (atype, ctor, tf_none);
+	    if (t == error_mark_node)
+	      {
+		native_fail (what + ": cannot pass the array");
+		return 0;
+	      }
+	  }
+	  break;
+	default:
+	  native_fail (what + ": argument " + std::to_string (i + 1)
+		       + " has an unknown kind");
+	  return 0;
+	}
+      vec_safe_push (targs, t);
+    }
+
+  tree fns = lookup_qualified_name (std_meta_node, get_identifier (name),
+				    LOOK_want::NORMAL, false);
+  if (fns == error_mark_node || !is_overloaded_fn (fns))
+    {
+      native_fail (what + ": there is no such function");
+      return 0;
+    }
+  tree call = native_meta_call (name, targs);
+  if (!call)
+    {
+      /* members_of (r) means members_of (r, access_context::unchecked ()).  */
+      if (tree uc = native_access_arg (0))
+	{
+	  vec_safe_push (targs, uc);
+	  call = native_meta_call (name, targs);
+	}
+      if (!call)
+	{
+	  native_fail (what + ": no overload matches these arguments");
+	  return 0;
+	}
+    }
+
+  tree type = TREE_TYPE (call);
+  if (REFLECTION_TYPE_P (type))
+    {
+      tree r = native_eval (call, what);
+      if (!r)
+	return 0;
+      out->kind = TIN_VALUE_INFO;
+      out->handle = native_add_info (r);
+      return 1;
+    }
+  if (INTEGRAL_OR_ENUMERATION_TYPE_P (type) || SCALAR_FLOAT_TYPE_P (type))
+    {
+      tree r = native_eval (call, what);
+      if (!r)
+	return 0;
+      if (TREE_CODE (r) == REAL_CST)
+	{
+	  char buf[64];
+	  real_to_hexadecimal (buf, &TREE_REAL_CST (r), sizeof buf, 0, 1);
+	  out->kind = TIN_VALUE_DOUBLE;
+	  out->v.d = strtod (buf, NULL);
+	}
+      else if (TREE_CODE (r) != INTEGER_CST)
+	{
+	  native_fail (what + ": the result is not a constant");
+	  return 0;
+	}
+      else if (TREE_CODE (type) == BOOLEAN_TYPE)
+	{
+	  out->kind = TIN_VALUE_BOOL;
+	  out->v.i = !integer_zerop (r);
+	}
+      else if (TYPE_UNSIGNED (type))
+	{
+	  out->kind = TIN_VALUE_UINT;
+	  out->v.u = TREE_INT_CST_LOW (r);
+	}
+      else
+	{
+	  out->kind = TIN_VALUE_INT;
+	  out->v.i = TREE_INT_CST_LOW (r);
+	}
+      return 1;
+    }
+  bool str = native_std_class_p (type, "basic_string_view");
+  if (str || native_std_class_p (type, "vector"))
+    {
+      /* The value is made static (a template parameter object), so nothing
+	 allocated by the call outlives it.  */
+      releasing_vec one;
+      vec_safe_push (one, call);
+      tree wrap = native_meta_call (str ? "reflect_constant_string"
+				    : "reflect_constant_array", one);
+      if (!wrap)
+	{
+	  native_fail (what + ": cannot return the result");
+	  return 0;
+	}
+      tree r = native_eval (wrap, what);
+      if (!r)
+	return 0;
+      tree init = DECL_INITIAL (REFLECT_EXPR_HANDLE (r));
+      if (str)
+	{
+	  if (TREE_CODE (init) != STRING_CST)
+	    {
+	      native_fail (what + ": cannot return the string");
+	      return 0;
+	    }
+	  std::string s (TREE_STRING_POINTER (init), TREE_STRING_LENGTH (init));
+	  while (!s.empty () && s.back () == '\0')
+	    s.pop_back ();
+	  out->kind = TIN_VALUE_STRING;
+	  out->v.s = native_keep (s.c_str ());
+	  return 1;
+	}
+      tin_array h = native_array_new ();
+      if (init && TREE_CODE (init) == CONSTRUCTOR)
+	for (const constructor_elt &ce : *CONSTRUCTOR_ELTS (init))
+	  if (REFLECT_EXPR_P (ce.value))
+	    vec_safe_push (native_cur->entries[h - 1].arr, ce.value);
+      out->kind = TIN_VALUE_ARRAY;
+      out->handle = h;
+      return 1;
+    }
+  native_fail (what + ": the result type '" + type_as_string (type, 0)
+	       + "' cannot be returned");
+  return 0;
+}
+
+/* Diagnostics at a token: KIND 0 error, 1 warning, 2 note.  */
+
+static int32_t
+native_diag (tin_token t, const char *msg, int kind, const char *what)
+{
+  native_entry *e = native_get (t, 't', what);
+  if (!e)
+    return 0;
+  location_t l = e->tok.location;
+  if (l <= BUILTINS_LOCATION)
+    l = native_cur->loc;
+  if (!msg)
+    msg = "";
+  token_injection_diagnostic (l, kind, msg);
+  if (kind == 0 && !native_cur->error_reported)
+    {
+      native_cur->error_reported = true;
+      native_cur->first_error = msg;
+    }
+  return 1;
+}
+
+static int32_t
+native_error_at (tin_token t, const char *msg)
+{ return native_diag (t, msg, 0, "error_at"); }
+static int32_t
+native_warning_at (tin_token t, const char *msg)
+{ return native_diag (t, msg, 1, "warning_at"); }
+static int32_t
+native_note_at (tin_token t, const char *msg)
+{ return native_diag (t, msg, 2, "note_at"); }
+
+static int32_t
+native_depend_on_file (const char *path)
+{
+  if (path)
+    if (class mkdeps *d = cpp_get_deps (parse_in))
+      deps_add_dep (d, path);
+  return 1;
+}
+
 /* std::meta::native_call: call the native function that the reflection FN
    represents.  The function is looked up in the libraries given with
    -fnative-macro-lib=, which are loaded at the first call: by its plain
@@ -17344,7 +17745,11 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
     native_members_of, native_nonstatic_data_members_of,
     native_seq_new, native_seq_append_text, native_seq_append_entity,
     native_seq_append_seq, native_seq_append_token,
-    native_last_error
+    native_last_error,
+    native_invoke, native_array_size, native_array_at, native_array_new,
+    native_array_append,
+    native_error_at, native_warning_at, native_note_at,
+    native_depend_on_file
   };
   union { void *p; result_abi (*f) (const tin_api *, tin_seq,
 				    tin_seq *); } u;
@@ -17353,6 +17758,7 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
   sess.loc = loc;
   sess.ctx = ctx;
   sess.last_error = NULL;
+  sess.error_reported = false;
   native_session *saved = native_cur;
   native_cur = &sess;
   tin_seq a = native_add ('s', vec_safe_copy (args), NULL, NULL_TREE);
@@ -17363,6 +17769,12 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
   if (!ok)
     /* The message may be a string of the session.  */
     message = r.text ? r.text : "the native function reported a failure";
+  else if (sess.error_reported)
+    {
+      /* error_at was called: the call fails with the first message.  */
+      ok = false;
+      message = sess.first_error;
+    }
   if (!sess.invalid.empty ())
     {
       error_at (loc, "%<native_call%>: %qD used an invalid handle: %s", fn,
@@ -17440,6 +17852,9 @@ native_failure_p (vec<cp_token, va_gc> *v)
 	  for the structured interface (token_injection_native.h), the
 	  tokens are passed as a handle and the sequence it builds is the
 	  result
+       11, info, kind, msg: std::meta::error_at (kind 0), warning_at (1),
+	  note_at (2) at the first token of the sequence; returns an empty
+	  sequence
      long __builtin_token_query (int op, info)
        0: the number of tokens
        1: the std::meta::token_kind of the first token
@@ -17610,6 +18025,34 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 		 || (DECL_LANG_SPECIFIC (fn) && DECL_PENDING_INLINE_P (fn)));
 	}
       return build_int_cst (long_integer_type_node, def);
+    }
+
+  if (code == CP_BUILT_IN_TOKEN_SEQ && op == 11)
+    {
+      /* std::meta::error_at, warning_at, note_at: (11, seq, kind, msg).  */
+      vec<cp_token, va_gc> *v = seq_arg (1);
+      RETURN_IF_FAILED;
+      HOST_WIDE_INT kind;
+      if (!int_arg (2, &kind))
+	RETURN_IF_FAILED;
+      std::string msg;
+      tree val = NULL_TREE;
+      int k = eval_token_piece (ctx, loc, CALL_EXPR_ARG (t, 3), &val, msg,
+				non_constant_p, overflow_p, jump_target);
+      RETURN_IF_FAILED;
+      if (k != 2)
+	return fail ("the message must be a string");
+      /* Not during a speculative evaluation, as for native_call.  */
+      if (!cxx_constexpr_begin_native_call (ctx))
+	{
+	  *non_constant_p = true;
+	  return t;
+	}
+      location_t l = loc;
+      if (!vec_safe_is_empty (v) && (*v)[0].location > BUILTINS_LOCATION)
+	l = (*v)[0].location;
+      token_injection_diagnostic (l, kind, msg.c_str ());
+      return build_token_seq_reflection (loc, NULL);
     }
 
   if (code == CP_BUILT_IN_TOKEN_QUERY && op == 7)

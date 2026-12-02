@@ -8304,6 +8304,90 @@ check_metafn_return_type (location_t loc, metafn_kind_ret kind, tree type,
   return false;
 }
 
+/* X4 structured native interface: the value of std::meta::access_context
+   (the class TYPE) for invoke: WHICH 0 unchecked (), 1 unprivileged (),
+   2 current () at the call of std::meta::native_call (the function that
+   contains it; outside a function, as reflect_current_scope says without
+   a caller).  A CONSTRUCTOR, or NULL_TREE if TYPE is not the expected
+   class.  */
+
+tree
+native_access_context (location_t loc, int which, tree type)
+{
+  if (TREE_CODE (type) != RECORD_TYPE)
+    return NULL_TREE;
+  tree scopef = next_aggregate_field (TYPE_FIELDS (type));
+  if (!scopef || !REFLECTION_TYPE_P (TREE_TYPE (scopef)))
+    return NULL_TREE;
+  tree classf = next_aggregate_field (DECL_CHAIN (scopef));
+  if (!classf || !REFLECTION_TYPE_P (TREE_TYPE (classf)))
+    return NULL_TREE;
+  tree scope = get_null_reflection ();
+  if (which == 1)
+    scope = get_reflection_raw (loc, global_namespace);
+  else if (which == 2)
+    {
+      tree s = cxx_native_call_caller ();
+      if (s && DECL_INHERITED_CTOR (s))
+	s = DECL_CONTEXT (s);
+      if (!s)
+	{
+	  if (current_class_type)
+	    s = current_class_type;
+	  else if (!vec_safe_is_empty (decl_namespace_list))
+	    s = decl_namespace_list->last ();
+	  else if (current_namespace)
+	    s = current_namespace;
+	  else
+	    s = global_namespace;
+	}
+      tree lam;
+      while (LAMBDA_FUNCTION_P (s)
+	     && (lam = CLASSTYPE_LAMBDA_EXPR (CP_DECL_CONTEXT (s)))
+	     && LAMBDA_EXPR_CONSTEVAL_BLOCK_P (lam))
+	s = CP_TYPE_CONTEXT (CP_DECL_CONTEXT (s));
+      scope = get_reflection_raw (loc, s);
+    }
+  vec<constructor_elt, va_gc> *elts = nullptr;
+  CONSTRUCTOR_APPEND_ELT (elts, scopef, scope);
+  CONSTRUCTOR_APPEND_ELT (elts, classf, get_null_reflection ());
+  tree c = build_constructor (type, elts);
+  TREE_CONSTANT (c) = true;
+  return c;
+}
+
+/* X4 structured native interface: a hash of the reflection R that is
+   equal for reflections compare_reflections says are equal (it may be
+   equal for others too); never 0 or 1.  */
+
+hashval_t
+native_reflection_hash (tree r)
+{
+  if (null_reflection_p (r))
+    return 2;
+  reflect_kind kind;
+  tree h = r;
+  do
+    {
+      kind = REFLECT_EXPR_KIND (h);
+      h = REFLECT_EXPR_HANDLE (h);
+    }
+  while (REFLECT_EXPR_P (h));
+  h = MAYBE_BASELINK_FUNCTIONS (h);
+  if (TREE_CODE (h) == OVERLOAD)
+    h = OVL_FIRST (h);
+  hashval_t v = iterative_hash_hashval_t (kind, 0);
+  if (TYPE_P (h))
+    v = iterative_hash_hashval_t (TYPE_UID (TYPE_CANONICAL (h)
+					   ? TYPE_CANONICAL (h)
+					   : TYPE_MAIN_VARIANT (h)), v);
+  else if (DECL_P (h) && TREE_CODE (h) != PARM_DECL)
+    v = iterative_hash_hashval_t (DECL_UID (h), v);
+  else
+    v = iterative_hash_hashval_t (TREE_CODE (h), v);
+  return v < 3 ? v + 3 : v;
+}
+
 /* X4, structured native interface (native_call in parser.cc): answer the
    query OP about the reflection R (a REFLECT_EXPR) for native code, with
    the semantics of the std::meta function of that name.  Nothing is

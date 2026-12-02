@@ -1009,6 +1009,38 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       return token_sequence(__token_tag(), __r);
     }
 
+    /// Diagnostics at the source location of the first token of __t
+    /// (tokens of ^^{ } and of macro arguments keep where they were
+    /// written; otherwise the location of the evaluation).  Issued only in
+    /// a manifestly constant evaluation that is not speculative, like
+    /// native_call.  error_at makes the program ill-formed, and evaluation
+    /// continues, so several errors can be reported; warning_at is
+    /// controlled by -Wmeta-diagnostics.  The native functions of the same
+    /// names (token_injection_native.h) share the implementation.
+    consteval void
+    error_at(token_sequence __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 0, __msg); }
+
+    consteval void
+    warning_at(token_sequence __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 1, __msg); }
+
+    consteval void
+    note_at(token_sequence __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 2, __msg); }
+
+    consteval void
+    error_at(token __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 0, __msg); }
+
+    consteval void
+    warning_at(token __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 1, __msg); }
+
+    consteval void
+    note_at(token __t, string_view __msg)
+    { (void) __builtin_token_seq(11, __t._M_info(), 2, __msg); }
+
     /// Whether a definition of the function, member function,
     /// constructor or destructor (or of the function template) that __r
     /// represents is visible where this is evaluated.  A defaulted or

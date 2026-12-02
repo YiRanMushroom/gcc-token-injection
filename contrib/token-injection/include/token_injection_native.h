@@ -30,7 +30,15 @@
    Failures with the meaning of std::meta (identifier_of of something that
    has no identifier, type_of of a namespace, ...) are not errors of the
    compiler: the function returns 0 / NULL and last_error gives the message
-   std::meta::exception would carry.  */
+   std::meta::exception would carry.
+
+   Version 2 adds: invoke, which calls any std::meta function by name
+   through the constant evaluator (the per-function members of version 1
+   stay as fast paths); arrays of reflections (what a std::meta function
+   returning std::vector<info> gives, and what one taking a range of
+   reflections gets); diagnostics at the location of a token; and
+   depend_on_file, which adds a file to the dependency output (-M, -MD,
+   -MMD) of the translation unit.  */
 
 #ifndef TOKEN_INJECTION_NATIVE_H
 #define TOKEN_INJECTION_NATIVE_H
@@ -44,12 +52,49 @@ extern "C" {
 /* The version of the table described here.  A compiler that provides a
    newer version provides every member of the older ones, in the same
    place; new members are only appended.  */
-#define TIN_API_VERSION 1u
+#define TIN_API_VERSION 2u
 
 typedef uint32_t tin_handle;
 typedef tin_handle tin_seq;    /* a token sequence */
 typedef tin_handle tin_token;  /* one token */
 typedef tin_handle tin_info;   /* a reflection */
+typedef tin_handle tin_array;  /* an array of reflections (version 2) */
+
+/* A value passed to or returned by invoke (version 2).  */
+enum
+{
+  TIN_VALUE_NONE = 0,
+  TIN_VALUE_INFO = 1,    /* handle: a reflection */
+  TIN_VALUE_INT = 2,     /* i */
+  TIN_VALUE_UINT = 3,    /* u */
+  TIN_VALUE_DOUBLE = 4,  /* d */
+  TIN_VALUE_BOOL = 5,    /* i: 0 or 1 */
+  TIN_VALUE_STRING = 6,  /* s: NUL-terminated */
+  TIN_VALUE_ARRAY = 7,   /* handle: an array of reflections */
+  TIN_VALUE_ACCESS = 8   /* i: TIN_ACCESS_*, a std::meta::access_context */
+};
+
+/* The access contexts invoke can pass (TIN_VALUE_ACCESS).  */
+enum
+{
+  TIN_ACCESS_UNCHECKED = 0,     /* access_context::unchecked () */
+  TIN_ACCESS_UNPRIVILEGED = 1,  /* access_context::unprivileged () */
+  TIN_ACCESS_CURRENT = 2        /* access_context::current () where
+                                   std::meta::native_call is called */
+};
+
+typedef struct tin_value
+{
+  uint32_t kind;    /* TIN_VALUE_* */
+  uint32_t handle;  /* TIN_VALUE_INFO, TIN_VALUE_ARRAY */
+  union
+  {
+    int64_t i;
+    uint64_t u;
+    double d;
+    const char *s;
+  } v;
+} tin_value;
 
 /* What a structured native function returns; the same layout as
    std::meta::native_result.  */
@@ -130,6 +175,41 @@ typedef struct tin_api
   /* The message of the last failure of a call above (std::meta meaning or
      invalid handle), or NULL if there was none.  */
   const char *(*last_error) (void);
+
+  /* Version 2.  Check api->version >= 2 before using these.  */
+
+  /* Call std::meta::NAME with ARGS and store the result in *OUT; 1 on
+     success, 0 after a failure (no such function, no matching overload,
+     a std::meta::exception, a result type that cannot be returned), with
+     the message in last_error.  Arguments: INFO, INT, UINT, DOUBLE, BOOL,
+     STRING (a string literal of that text: converts to string_view and is
+     a range of char) and ARRAY (an array of reflections: a range of info;
+     not empty).  If no overload matches and one matches with
+     std::meta::access_context::unchecked() appended, that one is called
+     (members_of (r) is members_of (r, unchecked)).  Results: info -> INFO,
+     bool -> BOOL, signed integer or enumeration -> INT, unsigned -> UINT,
+     floating -> DOUBLE, string_view and u8string_view -> STRING,
+     std::vector<info> -> ARRAY.  */
+  int32_t (*invoke) (const char *name, const tin_value *args,
+                     uint32_t nargs, tin_value *out);
+  uint32_t (*array_size) (tin_array a);
+  tin_info (*array_at) (tin_array a, uint32_t i);  /* 0 if i >= size */
+  tin_array (*array_new) (void);
+  int32_t (*array_append) (tin_array a, tin_info r);
+
+  /* Diagnostics at the location of the token T (where it was written, for
+     a token of the argument).  After an error_at the call fails as if the
+     function had returned { 0, message of the first error } (unless it
+     returns { 0, its own message }); several diagnostics may be issued
+     before returning.  1, or 0 for an invalid handle.  */
+  int32_t (*error_at) (tin_token t, const char *msg);
+  int32_t (*warning_at) (tin_token t, const char *msg);
+  int32_t (*note_at) (tin_token t, const char *msg);
+
+  /* Add PATH to the dependency output of the translation unit (-M, -MD,
+     -MMD), like an #include'd file; nothing if no dependency output is
+     requested.  1.  */
+  int32_t (*depend_on_file) (const char *path);
 } tin_api;
 
 /* The signature of a structured native function.  */

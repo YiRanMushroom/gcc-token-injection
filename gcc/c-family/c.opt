@@ -1128,6 +1128,10 @@ Wnamespaces
 C++ ObjC++ Var(warn_namespaces) Warning
 Warn on namespace definition.
 
+Wmeta-diagnostics
+C++ ObjC++ Var(warn_meta_diagnostics) Warning Init(1)
+Warn when std::meta::warning_at or a native metafunction (warning_at) reports a warning.
+
 Wnarrowing
 C ObjC C++ ObjC++ Warning Var(warn_narrowing) Init(-1) LangEnabledBy(C++ ObjC++,Wall || Wc++11-compat)
 Warn about narrowing conversions within { } that are ill-formed in C++11.
