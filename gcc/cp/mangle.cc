@@ -4344,7 +4344,26 @@ write_reflection (tree refl)
   /* If there is no argument, nothing further needs to be mangled.  */
   if (arg == NULL_TREE)
     return;
-  if (strcmp (prefix, "vl") == 0 || strcmp (prefix, "ob") == 0)
+  if (strcmp (prefix, "tk") == 0)
+    {
+      /* tk Lj <token count> E Ly <FNV-1a 64> E <template-arg>* E  */
+      unsigned n;
+      unsigned HOST_WIDE_INT hash;
+      vec<tree, va_gc> *ents;
+      cp_token_seq_mangle_parts (arg, &n, &hash, &ents);
+      write_string ("Lj");
+      write_unsigned_number (n);
+      write_char ('E');
+      write_string ("Ly");
+      write_unsigned_number (hash);
+      write_char ('E');
+      unsigned ix;
+      tree ent;
+      FOR_EACH_VEC_SAFE_ELT (ents, ix, ent)
+	write_template_arg (ent);
+      write_char ('E');
+    }
+  else if (strcmp (prefix, "vl") == 0 || strcmp (prefix, "ob") == 0)
     write_expression (arg);
   else if (strcmp (prefix, "vr") == 0 || strcmp (prefix, "sb") == 0)
     write_name (arg);

@@ -5501,3 +5501,277 @@ branch (no change in its results).
 ### Known limits
 
 KNOWN_ISSUES 287-291.
+
+## Decorated function templates as template code; decorator grammar
+
+Branch `decorator-grammar` on `combo2-fixes`. User decisions (approved
+2026-12-02). Tests: `decorators/fn-template-template-code.C`,
+`member-template-template-code.C`, `grammar.C`, `neg-grammar.C`;
+`diag-reserved-names.C` updated.
+
+### 1. The result for a specialization is template code
+
+Before, the result of the decorators of a function or variable template
+specialization (decorator after the template-head) was parsed as
+non-template code in a reserved namespace, preceded by tokens that bound
+the template parameter names to the arguments (`using T = A;`,
+`constexpr auto N = 3;`): both branches of `if constexpr` were checked,
+packs and template template parameters were not bound, `requires`
+expressions that do not hold were hard errors.
+
+Now, as for the part of a block that waits for the instantiation (Design
+round 2026-12-02 e, section 1), the result is parsed as template code and
+then substituted:
+
+- `cp_decorated_parse_ns` gets the template's parameters:
+  `cp_push_decorated_template_parms` (`pt.cc`) puts them in scope in the
+  reserved namespace (`push_inline_template_parms_recursive`), and the
+  parser of the result starts with `num_template_parameter_lists` set, so
+  each declaration of the result is a template with these parameters.
+- `cp_decorated_specialize` replaces, in what the result declares under the
+  template's name, every template with these parameters by its
+  specialization with the arguments of the decorated specialization
+  (`instantiate_template`): overload resolution among the transformed
+  functions is unchanged (they are functions, not templates), and a
+  variable template gives the variable.
+- The pushed parameters get the specialization's arguments as default
+  template arguments: a helper the result declares (`static R impl(...)`
+  next to the function) is also a template, and a call to it from the
+  transformed function would not deduce its parameters; with the defaults
+  it is the specialization with the same arguments.
+- Member function templates and static data member templates
+  (`cp_decorated_parse_class`): the levels of enclosing class templates
+  are bound by name as before (`cp_bind_template_parms` on the outer
+  levels only); the parameters of the member template of the class
+  specialization (`DECL_TEMPLATE_PARMS (DECL_TI_TEMPLATE (spec))`, one
+  level, lowered when the class is a specialization of a class template)
+  are pushed inside the class scope, the result's members are member
+  templates, and `cp_decorated_specialize` specializes them with the
+  innermost arguments. `cp_decorated_class_entity` and the member check
+  accept member variable templates; the fields hold the pattern of a
+  member template, which is mapped to its template.
+- Overload resolution on the declaration as written and the
+  discard-and-re-resolve rule are unchanged. What changes is what is
+  checked when the transformed form is tried: its declaration (the
+  signature) only. An error in its body is an error of its instantiation,
+  as in any template (before, the body was parsed when the result was
+  parsed and an error discarded the candidate).
+- Diagnostics: the transformed specialization prints as a specialization,
+  `'int C::h<int>(T) const [with T = int]'`.
+- Class templates with decorators (per-instantiation prototypes,
+  `cp_metaclass_instantiate`) are not changed: their written body is
+  injected into the class instantiation with the parameters bound
+  (`cp_begin_class_instantiation_injection`), a different mechanism;
+  making it template code would mean instantiating a class template made
+  for each instantiation, not a cheap change.
+
+### 2. Decorator grammar
+
+    decorator:
+        @ ::opt nested-name-specifier-opt unqualified-name template-args-opt call-opt
+        @ ( expression )
+
+with at most one call. `cp_parser_decorator` (`parser.cc`):
+
+- `@(`: an expression in parentheses.
+- otherwise a name is required ("expected a name or '(' after '@'"); it is
+  parsed with `cp_parser_primary_expression` (an id-expression, qualified
+  or a template-id) and, if a `(` follows, one call
+  (`cp_parser_parenthesized_expression_list`, `finish_call_expr`).
+- the next token must be able to follow a decorator (`@`, a name, a
+  keyword, `::`, `[[`, a splice, `~`, ...: `cp_decorator_follow_p`); else
+  "a decorator is a name, possibly qualified and with template arguments,
+  and at most one call of it; write any other expression in parentheses"
+  (`@a.b`, `@x + y`, `@f()()`), and the rest of the expression is skipped
+  up to a keyword that can begin a declaration.
+- `::` after a decorator name continues the qualified name. When the
+  `::` has white space before it (`@ns::d ::T f();`, found by the lexical
+  scan `cp_decorator_extent`) and the longer name does not parse, or the
+  parse stops at that `::`, the error says so and points to the
+  parenthesized form `@(ns::d) ::T f();`; parsing resumes at the `::`.
+- Attributes before the decorators (`[[nodiscard]] @d int f();`):
+  `cp_parser_decorator_next_p`, used at the four places where decorators
+  are recognized, scans the attribute-specifier-seq and the decorators
+  lexically and moves the attributes after the decorators
+  (`cp_decorator_rotate`: in the lexer buffer and in its pristine copy, so
+  `declaration_tokens_of` sees `[[nodiscard]] int f();`). Attributes after
+  the decorators need nothing. Both also after a template-head and in a
+  class.
+- No existing test used another form after `@`.
+
+KNOWN_ISSUES 292-297.
+
+### 3. Braced-init-list decorators
+
+`@T{...}` (also `@ns::T{.x = 1}`, `@tag<int>{1, 2}`, a class template
+deduced: `@tag{4, 5}`): after the name, one braced-init-list instead of
+the call makes the decorator object (designated initializers allowed),
+which is then called with the reflection like any callable. The lexical
+scan (`cp_decorator_extent`) marks a braced group after the name;
+`cp_parser_decorator` then parses a simple-type-specifier and
+`cp_parser_functional_cast`, as a postfix-expression does for `T{...}`.
+One only: `@T{}{}`, `@T{}()`, `@T(){}` get the "parenthesize" error.
+Test `decorators/grammar-braced.C`, `neg-grammar.C`.
+
+### 4. Decorator macros
+
+User decision: a decorator macro is a distinct kind,
+
+    consteval std::meta::token_sequence m(std::meta::token_sequence args,
+                                          std::meta::info target);
+
+written after `@` with or without `!`: `@m(...)`, `@m{...}`, `@m[...]`,
+`@m` (empty arguments), qualified names and template-ids
+(`@ns::m<1>{...}`). `args` are the bracketed tokens, not parsed; `target`
+reflects the prototype of the declaration.
+
+- Recognition by lookup (`cp_decorator_macro_kind`): the name is parsed as
+  a primary expression (for the braced form tentatively, then as a type if
+  it is not a decorator macro); if every function it names has the
+  signature above (consteval, not an object member function), it is a
+  decorator macro (`cp_parser_decorator_macro` collects the tokens and
+  returns a TREE_LIST: functions, TREE_VEC of the TOKEN_SEQ and the
+  location); a mix: "names decorator macros and other functions"; `!`
+  after anything else: "is not a decorator macro".
+- `cp_parser_decorated_declaration`: if the decorators include a macro
+  call, `cp_parser_macro_decorated_declaration` parses the declaration once
+  as the prototype (`cp_parser_decorated_prototype`, factored out of the
+  namespace/class scope path), expands every macro decorator with that
+  prototype as target (`cp_decorator_macro_apply`), and reads the
+  expansion (a buffer with "in expansion of macro" context) as decorators
+  and attributes (`cp_decorator_expand`); macro decorators in it are
+  expanded again, to a fixpoint (256 deep: "decorator macros nested more
+  than 256 deep"); an empty expansion adds nothing; anything else than
+  decorators and attributes is an error. Then the declaration is parsed
+  again from its tokens, preceded by the attributes of the expansions,
+  with the resulting metafunction decorators
+  (`cp_parser_decorated_declaration_1`, the former body).
+- Order: the existing split (`cp_metaclass_split_void`, a stable
+  partition: replacing ones bottom-up, void ones after them, also
+  bottom-up). The "void decorator below a replacing one" warning is not
+  given for decorators that an expansion made (`decorators_generated`).
+- Not at block scope, after a template-head or in a templated entity
+  (error).
+- Tests: `decorators/decorator-macro.C`, `neg-decorator-macro.C`.
+
+### 5. Structured decorator results
+
+User decision. `<meta>`:
+
+    enum class when { now, deferred };
+    struct decorator_result { int kind; info tokens; when timing;
+                              info metafn; info next;
+                              consteval decorator_result
+                              with_next(decorator_result) const; };
+    keep(), redefine(ts, when = now), add_members(ts, when = deferred),
+    define_outside(ts), then(info metafn)
+
+`tokens` holds the reflection of the token sequence (`token_sequence` has
+a private member, so a member of that type would make `decorator_result`
+non-structural and `reflect_constant` of it, which `with_next` needs,
+impossible). `next` is `reflect_constant` of the next result.
+
+- `cp_metaclass_apply_ops` calls a decorator and returns its operations
+  (`cp_decorator_result_ops` walks the chain by reading the fields of the
+  constant); a `token_sequence` result is `redefine(ts, now)`.
+- `cp_metaclass_chain` (namespace and class scope) keeps the tokens of the
+  declaration and the prototype: `now` operations change the tokens
+  (redefine: replaced; add_members: inserted before the `}` that closes
+  the class body, `cp_decorator_add_members`) and mark the prototype
+  stale; it is parsed again (`cp_parser_metaclass_stage`) only before the
+  next decorator or check needs it, so decorators that only defer run on
+  one prototype. `deferred` operations are applied to the tokens after
+  all decorators, in order; `define_outside` tokens are appended after
+  the final declaration; `then` metafunctions are kept
+  (`decorator_thens`, saved around nested declarations) and run on the
+  final entity after it is parsed (`cp_metaclass_run_thens`), in order,
+  before the void decorators; their results may be void, keep,
+  define_outside (parsed at once after the declaration) or then (queued),
+  anything else is an error.
+- `add_members` on a declaration that is not a class definition: error.
+- Elsewhere (block scope, decorated class templates, transformed function
+  templates: `cp_metaclass_apply`), only keep and redefine-now results.
+- Mangling: a template parameter object of type `decorator_result` holds a
+  reflection of a token sequence, which had no mangling ("sorry,
+  unimplemented: mangling a token sequence"). Now `tk Lj <count> E Ly
+  <FNV-1a 64> E <template-arg>* E`, the hash of the canonical spelling as
+  for the unparsed tokens of a waiting macro call
+  (`cp_token_seq_mangle_parts`).
+- The optional<token_sequence> result form was implemented and then
+  dropped (user decision: `keep()` says "no replacement").
+- Performance smoke test (`-fsyntax-only`, loaded machine, user time above
+  the 8.0-8.2 s of the empty file): 20 decorators adding a member each to
+  one class, deferred `add_members` and token_sequence results that re-emit
+  the class both about 0.7-1.0 s; 60 decorators: 0.1-1.3 s /
+  134 MB against 0.8-2.4 s / 142 MB. The deferred form parses one
+  prototype instead of one per decorator.
+- Tests: `decorators/decorator-result.C`, `neg-decorator-result.C`.
+
+KNOWN_ISSUES 298-303.
+
+### 6. Decorator results on templates; define_outside into a namespace
+
+User decision: the same `decorator_result` for decorators before the
+template-head (target: the template) and per specialization (written
+after the head, or attached with `on_instantiation`).
+
+- New field `ns` and `define_outside(ts, info ns = {})`: every
+  define_outside is a namespace injection right after the final
+  declaration (`cp_decorator_define_outside`: `push_to_top_level`, the
+  namespace, a parser of its own), into `ns` or, if null, into the
+  namespace that encloses the declaration (the outermost class). Before,
+  the tokens were appended to the final declaration's tokens, which put
+  them in the class for a member.
+- New operation `on_instantiation(info metafn)` (kind 5): for a class
+  template, recorded on the final template after it is parsed
+  (`decorated_on_instantiation`, `cp_decorated_add_on_instantiation`); the
+  metafunction runs on each specialization when it is completed
+  (`cp_decorated_class_instantiated`, after `finish_struct_1`), with the
+  per-specialization rules.
+- Before the head: `add_members` applies to a class template (the tokens
+  are inserted into the template's tokens, so they may name the
+  parameters); `redefine` replaces the whole template declaration;
+  `define_outside` is injected once after the final template; `then`
+  runs once on the final template and its results may also be
+  `on_instantiation`.
+- Per specialization (`cp_decorated_specialization_ops`): `add_members`
+  adds to the completed specialization (`cp_decorated_add_members_now`,
+  the reopening of `cp_decorated_parse_class` without renaming: member
+  functions, static data members, friends); `then` runs on it; `redefine`
+  is only for decorators written after the head (it replaces the
+  per-instantiation prototype, as before); `define_outside` is an error
+  ("needs -fdecorator-eager-instantiation", an option that does not exist
+  on this branch). Written after-head decorators give their add_members
+  and then operations to `cp_metaclass_instantiate`, which passes them to
+  the completion hook (`instantiate_class_template` keeps them in a
+  local).
+- Function templates: `add_members` is an error.
+- The motivating case works: `@hashable template <class T> struct Box`,
+  hashable returning `define_outside(<std::hash partial specialization>)
+  .with_next(on_instantiation(^^add_hash_friend))`, the friend added to
+  each completed specialization; hashing Box<int>, Box<long> (hash named
+  before the specialization is complete) and Box<short> (inside a
+  function template's instantiation), the orders of t16.
+- `find_member_slot` asserted when a static data member was entered by
+  hand into a reopened class that already had its binding; the binding is
+  checked first.
+- Tests: `decorators/decorator-result-templates.C`,
+  `neg-decorator-result.C`.
+
+KNOWN_ISSUES 304-306.
+
+### 7. Annotations survive replacement
+
+User decision. `cp_metaclass_chain` collects the annotations of every
+prototype it parses (`cp_collect_annotations`: the first, and each one
+parsed again after a `now` edit), without duplicates (equal type and
+`cp_tree_equal` values), into `decorator_annotations` (saved around
+nested declarations). After the final declaration,
+`cp_transfer_annotations` adds them to the final entity (decl attributes,
+or the type's for a class, the pattern's for a template) when it has the
+same name and kind as the prototype, skipping equal annotations it already
+has (written again by the result's tokens); otherwise "annotations of 'x'
+are lost: the decorator's result does not declare 'x'" (warning).
+`std::meta::annotate` does not exist on this branch; annotations it would
+add to a prototype are collected the same way. Only at namespace and class
+scope (the chain of section 5). Test `decorators/annotations-survive.C`.

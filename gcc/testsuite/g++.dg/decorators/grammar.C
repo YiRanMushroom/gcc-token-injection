@@ -1,0 +1,64 @@
+// Decorator grammar (user decision): @ is followed by a name, possibly
+// qualified and with template arguments, and at most one call; any other
+// expression in parentheses.  Attributes before or after the decorators.
+// { dg-do run }
+// { dg-options "-std=c++26 -fmetaclass" }
+
+#include <meta>
+
+using seq = std::meta::token_sequence;
+
+namespace ns {
+  consteval seq same(std::meta::info p) { return declaration_tokens_of(p); }
+  template <int N>
+  consteval seq plus(std::meta::info p) {
+    return ^^{ int \(std::meta::id(identifier_of(p)))() { return \(N); } };
+  }
+  struct Maker {
+    int k;
+    consteval seq operator()(std::meta::info p) const {
+      return ^^{ int \(std::meta::id(identifier_of(p)))() { return \(k); } };
+    }
+  };
+  consteval Maker make(int k) { return Maker{k}; }
+  namespace inner { constexpr Maker five{5}; }
+}
+struct T0 { int v = 7; };
+
+@ns::same int a() { return 1; }
+@::ns::same int b() { return 2; }
+@ns::plus<3> int c();
+@ns::make(4) int d();
+@ns::inner::five int e();
+@(ns::make(2 + 4)) int f();
+@(ns::plus<1 + 6>) int g();
+@ns::same @ns::same int h() { return 8; }
+// The prototype is the declaration with its attributes, wherever they
+// were written: [[nodiscard]] int i() { return 9; } is 14 tokens.
+template <int N>
+consteval seq sized(std::meta::info p) {
+  if (declaration_tokens_of(p).size() != N)
+    throw std::meta::exception(u8"wrong token count", ^^p);
+  return declaration_tokens_of(p);
+}
+[[nodiscard]] @sized<14> int i() { return 9; }
+@sized<14> [[nodiscard]] int j() { return 10; }
+[[maybe_unused]] @ns::same [[nodiscard]] int k() { return 11; }
+// A declaration that begins with :: follows a parenthesized decorator.
+@(ns::same) ::T0 t0() { return {}; }
+// After a template-head, in a class.
+template <class T> [[nodiscard]] @ns::same T tf(T x) { return x; }
+template <class T> @ns::same [[nodiscard]] T tg(T x) { return x + 1; }
+struct S {
+  [[nodiscard]] @ns::same int m() const { return 12; }
+  @ns::same [[nodiscard]] static int n() { return 13; }
+};
+
+int main() {
+  if (a() != 1 || b() != 2 || c() != 3 || d() != 4 || e() != 5 || f() != 6
+      || g() != 7 || h() != 8 || i() != 9 || j() != 10 || k() != 11
+      || t0().v != 7)
+    __builtin_abort ();
+  if (tf(1) != 1 || tg(1) != 2 || S{}.m() != 12 || S::n() != 13)
+    __builtin_abort ();
+}

@@ -9744,7 +9744,7 @@ extern void print_token_seq (cxx_pretty_printer *, tree);
 /* M3: queued injection.  In constexpr.cc and parser.cc.  */
 extern tree cxx_take_pending_injections (void);
 extern int cxx_decorator_evaluation;
-extern void cp_decorated_class_instantiated (tree, tree, tree);
+extern void cp_decorated_class_instantiated (tree, tree, tree, tree);
 extern bool cp_annotate_entity (location_t, tree, tree);
 extern void cp_decorated_complete_args (tree);
 extern void cp_decorated_complete_type (tree);
@@ -9759,7 +9759,7 @@ extern bool cp_decorated_spec_p (tree);
 extern tree cp_decorated_transform (tree);
 extern tree cp_decorated_spec_of_name (tree);
 extern tree cp_decorated_function_value (tree, tsubst_flags_t);
-extern tree cp_metaclass_instantiate (tree, tree);
+extern tree cp_metaclass_instantiate (tree, tree, tree *);
 extern void cp_metaclass_inject_members (tree, tree);
 extern void cp_inject_at_instantiation (tree, bool, tree);
 extern int cp_inst_block_kind;
@@ -9768,6 +9768,9 @@ extern int cp_statement_context;
 extern tree cp_inst_block_closure;
 extern tree cp_inst_block_args;
 extern tree cp_macro_expansion_context (location_t);
+extern void cp_token_seq_mangle_parts (tree, unsigned *,
+				       unsigned HOST_WIDE_INT *,
+				       vec<tree, va_gc> **);
 extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);
@@ -9777,6 +9780,8 @@ extern tree cp_region_fn;
 extern int cp_region_begin (tree, tree);
 extern void cp_region_end (int);
 extern void cp_region_tsubst (tree, tree);
+extern int cp_push_decorated_template_parms (tree, tree);
+extern void cp_pop_decorated_template_parms (int);
 extern tree cp_region_known_expr (tree);
 extern tree cp_region_known_type (tree);
 extern bool cp_region_decl_p (tree);

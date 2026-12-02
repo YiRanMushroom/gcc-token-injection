@@ -1417,7 +1417,10 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     a target type would match the transformed function.
 218. **Template template parameters and packs are not bound** in the
     tokens of a transformed function or variable template specialization
-    (like M6, KNOWN_ISSUES 111).
+    (like M6, KNOWN_ISSUES 111). Fixed on branch decorator-grammar: the
+    result is parsed as template code and specialized; still so for the
+    levels of an enclosing class template of a member template (bound by
+    name) and for decorated class templates (294).
 219. **A prototype variable's constant initializer is still evaluated by
     the parser** (it is part of parsing the declaration: a `constexpr`
     initializer that is not a constant expression is an error); only its
@@ -1819,3 +1822,59 @@ interface only; the structured interface carries bound elements both ways.
      used to pass an argument) are skipped too.
 291. **`template [: r :]<args>(...)`** (the token before `(` is `>`) is still
      access-checked.
+
+## Decorator grammar and template code for decorated function templates
+
+292. **Helpers of a transformed function template get default template
+     arguments**: every declaration of the result is a template with the
+     template's parameters, defaulted to the specialization's arguments. A
+     result that declares the same template twice (declaration, then
+     definition) gets "redefinition of default argument"; a pack parameter
+     has no default and is deduced as empty when a helper does not deduce
+     it.
+293. **Only the signature of a transformed specialization decides whether
+     it is accepted**: an error in its body is an error of the
+     instantiation, not a reason to discard the candidate.
+294. **Decorated class templates** (per-instantiation prototypes) still
+     parse the written body with the template parameters bound by name.
+295. **The extent of a decorator is found lexically first**: template
+     arguments by counting `<` and `>` (`>>` counts two); an expression in
+     template arguments that contains `>` needs parentheses, as elsewhere.
+296. **The `::` rule looks at white space**: `@ns::d ::T f();` gets the
+     error that points to `@(ns::d) ::T f();`; `@ns::d::T f();` is the name
+     `ns::d::T` and gets the ordinary lookup error.
+297. **Attributes before decorators** are moved after them only when they
+     and the decorators are plain tokens of one buffer; across a macro
+     expansion: "attributes before decorators are not supported here".
+     Only `[[...]]`, `alignas(...)` and `__attribute__((...))` are
+     recognized before decorators.
+298. **Decorator macros** are not implemented at block scope, after a
+     template-head or in a templated entity; their expansion may contain
+     only decorators and attributes.
+299. **A decorator macro's declaration is parsed twice** (prototype, then
+     the declaration with the final decorators) and the final parse comes
+     from injected tokens: its diagnostics have "in token sequence
+     injected here" context.
+300. **Void decorators still run last and bottom-up**; `then`
+     metafunctions run before them, in order.
+301. **Structured results only at namespace and class scope**: block scope,
+     decorated class templates and transformed function templates accept
+     keep and redefine-now only.
+302. **add_members inserts before the first brace group at depth 0** of the
+     declaration tokens: a base-clause with braces (`struct S : B<T{}>`)
+     would be taken for the class body.
+303. **Token sequence mangling hashes the canonical spelling**: two token
+     sequences with the same spelling and entities have the same mangling
+     (they are equal for `reflect_constant` too).
+304. **Members added to a completed specialization** (add_members per
+     specialization) may only be member functions, static data members and
+     friends, like transformed members (240); `redefine` from a
+     metafunction attached by `on_instantiation` is an error.
+305. **`-fdecorator-eager-instantiation` does not exist on this branch**:
+     define_outside per specialization is always an error.
+306. **define_outside of a member is parsed while the class is
+     incomplete** (right after the member, in the enclosing namespace).
+307. **Annotations survive replacement only at namespace and class scope**
+     (not at block scope, for decorated class templates' specializations or
+     transformed function templates); `std::meta::annotate` is not on this
+     branch.
