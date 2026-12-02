@@ -892,7 +892,19 @@ struct decorator_pending
   unsigned fin_at;
   /* Set when the decorators have run: the entity they ran on.  */
   tree entity;
+  /* A DECL_UID allocated when the declaration began: an entity with a
+     greater one was first declared by this declaration (std::meta::remove
+     of a namespace-scope function).  */
+  int uid_mark;
 };
+
+/* The decorators that are running (cp_decorators_run), or null.  */
+static decorator_pending *decorators_running;
+
+/* Set by cp_parser_function_definition_from_specifiers_and_declarator
+   when the decorators of the function removed it: its body is skipped
+   and nothing is emitted.  */
+static bool parser_drop_function_body;
 
 /* The decorators that wait; null inside a lambda, a class-specifier or a
    function body that they are not for.  */
@@ -37715,6 +37727,12 @@ cp_parser_init_declarator (cp_parser* parser,
 			 `explicit' constructor cannot be used.  */
 		      ((is_direct_init || !is_initialized)
 		       ? LOOKUP_NORMAL : LOOKUP_IMPLICIT));
+      /* std::meta::remove by the variable's own decorators, which ran
+	 before its initializer: it is neither initialized nor
+	 emitted.  */
+      if (flag_metaclass && VAR_P (decl) && DECL_NAMESPACE_SCOPE_P (decl)
+	  && cp_removed_member_p (decl))
+	cp_forget_removed_decl (decl);
       check_module_decl_linkage (decl);
     }
   else if ((cxx_dialect != cxx98) && friend_p
@@ -43354,7 +43372,18 @@ cp_decorators_expand_macros (cp_parser *parser, int where, tree exprs,
 	  if (TREE_CODE (t) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (t))
 	    t = TREE_TYPE (t);
 	  if (a && TYPE_P (t))
-	    cplus_decl_attributes (&t, a, (int) ATTR_FLAG_TYPE_IN_PLACE);
+	    {
+	      /* An open class: as if the attributes were in its class-head,
+		 before its members (handlers such as visibility refuse a
+		 class with members, "already defined").  */
+	      bool open = CLASS_TYPE_P (t) && TYPE_BEING_DEFINED (t);
+	      tree fields = open ? TYPE_FIELDS (t) : NULL_TREE;
+	      if (open)
+		TYPE_FIELDS (t) = NULL_TREE;
+	      cplus_decl_attributes (&t, a, (int) ATTR_FLAG_TYPE_IN_PLACE);
+	      if (open)
+		TYPE_FIELDS (t) = fields;
+	    }
 	  else if (a)
 	    cplus_decl_attributes (&t, a, 0);
 	}
@@ -43374,6 +43403,7 @@ cp_decorators_run (cp_parser *parser, decorator_pending *p, tree entity)
   p->entity = target;
   location_t loc = p->loc;
   location_t saved_loc = input_location;
+  temp_override<decorator_pending *> running (decorators_running, p);
   ++function_depth;
   /* declaration_tokens_of: what has been parsed so far, with the closing
      brace of a class; the whole declaration once it has been parsed
@@ -43409,6 +43439,20 @@ cp_decorators_run (cp_parser *parser, decorator_pending *p, tree entity)
   decorator_roots->truncate (root);
   --function_depth;
   input_location = saved_loc;
+}
+
+/* std::meta::remove of the namespace-scope function or function template
+   ENT: 1 if it is called from the decorators of ENT's own declaration and
+   that is its first declaration, 2 if it is called from them but ENT was
+   declared before, 0 otherwise.  */
+
+int
+cp_decorated_removable_p (tree ent, location_t *)
+{
+  decorator_pending *p = decorators_running;
+  if (!p || p->where == 1 || p->entity != ent)
+    return 0;
+  return DECL_UID (ent) > p->uid_mark ? 1 : 2;
 }
 
 /* The function FN is declared and its body is next: run the decorators P
@@ -44182,6 +44226,7 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
   p.exprs = exprs;
   p.loc = loc;
   p.where = where;
+  p.uid_mark = allocate_decl_uid ();
   p.lexer = parser->lexer;
   p.first = parser->lexer->next_token;
   p.class_key = cp_decorated_class_key (parser);
@@ -50970,6 +51015,13 @@ cp_parser_function_definition_from_specifiers_and_declarator
 		new_body_site = tree_to_uhwi (TREE_PURPOSE (*e));
 		set_body_pending->remove (f);
 	      }
+	    /* std::meta::remove by its own decorators: the body is
+	       dropped.  */
+	    if (cp_removed_member_p (f))
+	      {
+		parser_drop_function_body = true;
+		new_body = NULL_TREE;
+	      }
 	  }
       temp_override<decorator_pending *> no_decorators (decorator_pending_decl,
 							NULL);
@@ -51032,6 +51084,8 @@ cp_parser_function_definition_after_declarator (cp_parser* parser,
 
   saved_in_function_body = parser->in_function_body;
   parser->in_function_body = true;
+  bool drop_body = parser_drop_function_body;
+  parser_drop_function_body = false;
   /* If the next token is `return', then the code may be trying to
      make use of the "named return value" extension that G++ used to
      support.  */
@@ -51075,7 +51129,23 @@ cp_parser_function_definition_after_declarator (cp_parser* parser,
      or function-transaction-block.  Note that all of these include the
      function-body.  */
   cp_token *body_first = parser->lexer->next_token;
-  if (cp_lexer_next_token_is_keyword (parser->lexer, RID_TRANSACTION_ATOMIC))
+  if (drop_body)
+    {
+      /* Removed by its own decorators (std::meta::remove): the body is
+	 never parsed; an empty one finishes the function, which is not
+	 emitted.  */
+      cp_parser_skip_function_definition (parser);
+      finish_function_body (begin_function_body ());
+      tree fn = current_function_decl;
+      suppress_warning (fn, OPT_Wreturn_type);
+      for (tree parm = DECL_ARGUMENTS (fn); parm; parm = DECL_CHAIN (parm))
+	{
+	  TREE_USED (parm) = true;
+	  DECL_READ_P (parm) = true;
+	}
+    }
+  else if (cp_lexer_next_token_is_keyword (parser->lexer,
+					   RID_TRANSACTION_ATOMIC))
     cp_parser_function_transaction (parser, RID_TRANSACTION_ATOMIC);
   else if (cp_lexer_next_token_is_keyword (parser->lexer,
       RID_TRANSACTION_RELAXED))
@@ -51086,11 +51156,14 @@ cp_parser_function_definition_after_declarator (cp_parser* parser,
     cp_parser_ctor_initializer_opt_and_function_body
       (parser, /*in_function_try_block=*/false);
   /* For std::meta::function_body_of.  */
-  cp_parser_note_tokens (current_function_decl, body_first,
-			 parser->lexer->next_token);
+  if (!drop_body)
+    cp_parser_note_tokens (current_function_decl, body_first,
+			   parser->lexer->next_token);
 
   /* Finish the function.  */
   fn = finish_function (inline_p);
+  if (drop_body)
+    cp_forget_removed_decl (fn);
   check_module_decl_linkage (fn);
 
   if ((errorcount + sorrycount) > errs)
@@ -51104,7 +51177,8 @@ cp_parser_function_definition_after_declarator (cp_parser* parser,
     set_defining_module (fn);
 
   /* Generate code for it, if necessary.  */
-  expand_or_defer_fn (fn);
+  if (!drop_body)
+    expand_or_defer_fn (fn);
 
   /* Restore the saved values.  */
   parser->in_unbraced_linkage_specification_p

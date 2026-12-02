@@ -1918,6 +1918,11 @@ note_failed_type_completion (tree t, tsubst_flags_t complain)
 	return;
       t = TYPE_MAIN_DECL (t);
     }
+  /* Likewise for the deduced return type of a member function of the
+     open class (its body is parsed after the class is complete).  */
+  else if (cxx_decorator_evaluation && DECL_CLASS_SCOPE_P (t)
+	   && TYPE_BEING_DEFINED (DECL_CONTEXT (t)))
+    return;
   if (!(complain & tf_error)
       && warning_enabled_at (DECL_SOURCE_LOCATION (t),
 			     OPT_Wsfinae_incomplete_))

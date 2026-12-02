@@ -3077,8 +3077,8 @@ cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
 		   int code = CP_BUILT_IN_ANNOTATE)
 {
   location_t loc = EXPR_LOCATION (t);
-  /* annotate, annotate (e, v, true) or deannotate.  */
-  const char *name = code == CP_BUILT_IN_DEANNOTATE ? "deannotate" : "annotate";
+  /* annotate or annotate (e, v, true).  */
+  const char *name = "annotate";
   if (!call_stack.is_empty ())
     if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
       if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), name))
@@ -3123,12 +3123,9 @@ cxx_eval_annotate (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
     }
   /* The call has an effect each time, do not cache the caller.  */
   ctx->global->state_dependent = true;
-  if (code == CP_BUILT_IN_DEANNOTATE
-      ? !cp_deannotate_entity (loc, REFLECT_EXPR_HANDLE (args[0]),
-			       REFLECT_EXPR_HANDLE (args[1]))
-      : !cp_annotate_entity (loc, REFLECT_EXPR_HANDLE (args[0]),
-			     REFLECT_EXPR_HANDLE (args[1]),
-			     code == CP_BUILT_IN_ANNOTATE_DUP))
+  if (!cp_annotate_entity (loc, REFLECT_EXPR_HANDLE (args[0]),
+			   REFLECT_EXPR_HANDLE (args[1]),
+			   code == CP_BUILT_IN_ANNOTATE_DUP))
     {
       *non_constant_p = true;
       return t;
@@ -3772,7 +3769,6 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
 
       case CP_BUILT_IN_ANNOTATE:
       case CP_BUILT_IN_ANNOTATE_DUP:
-      case CP_BUILT_IN_DEANNOTATE:
 	return cxx_eval_annotate (ctx, t, non_constant_p, overflow_p,
 				  jump_target, DECL_FE_FUNCTION_CODE (fun));
 

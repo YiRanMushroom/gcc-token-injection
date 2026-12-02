@@ -5490,6 +5490,8 @@ qualified_name_lookup_error (tree scope, tree name,
 	}
       else
 	error_at (location, "%qD is not a member of %qD", name, scope);
+      /* A function removed by std::meta::remove.  */
+      cp_note_removed_name (scope, name);
     }
   else
     {
@@ -5502,6 +5504,7 @@ qualified_name_lookup_error (tree scope, tree name,
 	  error_at (&richloc,
 		    "%<::%D%> has not been declared; did you mean %qs?",
 		    name, suggestion);
+	  cp_note_removed_name (global_namespace, name);
 	}
       else
 	error_at (location, "%<::%D%> has not been declared", name);

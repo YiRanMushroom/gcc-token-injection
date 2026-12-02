@@ -1,6 +1,9 @@
-// X2 decorators round 2 exit — void and replacing decorators together: replacing ones run first (bottom-up), void ones after them on the final real entity; a void decorator written below a replacing one is warned about; a void decorator on a class template runs once per specialization; on a function it registers the function in a table
+// Replacing and observing decorators together (ported from the prototype
+// model): value replaces the data members of the open class (remove +
+// add_members); describe (on_finalize) sees the final class whether it is
+// written above or below value; on a class template it runs once per
+// specialization; on a function it registers the function in a table.
 // { dg-do run }
-// { dg-skip-if "needs std::meta::remove (open-entity)" { *-*-* } }
 // { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 
 #include <meta>
@@ -11,15 +14,15 @@
 using seq = std::meta::token_sequence;
 
 // Replacing: data members become private `name_` with getters.
-consteval seq value(std::meta::info proto) {
-  auto name = std::meta::id(identifier_of(proto));
+consteval std::meta::decorator_result value(std::meta::info cls) {
   seq body = ^^{ };
-  for (auto m : nonstatic_data_members_of(proto, std::meta::access_context::unchecked())) {
+  for (auto m : nonstatic_data_members_of(cls, std::meta::access_context::unchecked())) {
     auto id = std::meta::id(identifier_of(m));
     auto member = std::meta::id(identifier_of(m), "_");
     body += ^^{ private: \(type_of(m)) \(member) = 0; public: constexpr \(type_of(m)) \(id)() const { return \(member); } };
+    std::meta::remove(m);
   }
-  return ^^{ struct \(name) { \(body) }; };
+  return std::meta::add_members(body);
 }
 
 // Void: records the data member names of the class it is given.

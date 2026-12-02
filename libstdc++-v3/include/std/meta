@@ -1468,12 +1468,6 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	__builtin_annotate(__entity, __value);
     }
 
-    // Remove every annotation of __entity equal to __value (written in the
-    // source or added by annotate); nothing if there is none.
-    consteval void
-    deannotate(info __entity, info __value)
-    { __builtin_deannotate(__entity, __value); }
-
     /// The access of a base made by define_base (project extension).
     enum class access_kind { public_, protected_, private_ };
 

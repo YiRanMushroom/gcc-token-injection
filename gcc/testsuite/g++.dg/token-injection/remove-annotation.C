@@ -1,4 +1,4 @@
-// std::meta::remove of a reflection of an annotation (from annotations_of) removes exactly that annotation from its entity, written in the source or added by annotate; also when the reflection was kept in a constexpr variable; on classes, variables, functions, non-static data members (also of a class being defined) and type aliases.  deannotate still works and shares the code.
+// std::meta::remove of a reflection of an annotation (from annotations_of) removes exactly that annotation from its entity, written in the source or added by annotate; also when the reflection was kept in a constexpr variable; on classes, variables, functions, non-static data members (also of a class being defined) and type aliases.  (std::meta::deannotate was dropped: removing each matching annotation does the same.)
 // { dg-do compile }
 // { dg-options "-std=c++26 -ftoken-injection" }
 
@@ -61,8 +61,12 @@ struct M
 };
 static_assert (value (annotations_of (^^M::m)[0]) == 9);
 
-// deannotate (entity, value) is unchanged.
+// Every annotation equal to a value (what deannotate did).
 struct [[=tag{1}, =tag{1}, =tag{2}]] V { };
-consteval { deannotate (^^V, reflect_constant (tag{1})); }
+consteval {
+  for (info a : annotations_of (^^V))
+    if (constant_of (a) == reflect_constant (tag{1}))
+      remove (a);
+}
 static_assert (annotations_of (^^V).size () == 1);
 static_assert (value (annotations_of (^^V)[0]) == 2);

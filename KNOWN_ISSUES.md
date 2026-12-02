@@ -2034,13 +2034,9 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 354. **Tests waiting for new operations** (dg-skip-if "needs std::meta::<op>
    (open-entity)"; the original test unchanged, to be ported when the
    operation exists):
-   - remove: `basic-needs-remove.C`, `chain-needs-remove.C`,
-     `class-head-extras-needs-remove.C`, `decorator-result-needs-remove.C`,
-     `decorator-result-templates-needs-remove.C`, `exit-alias-needs-remove.C`,
-     `exit-chain.C`, `exit-interface.C`, `exit-template-needs-remove.C`,
-     `exit-value-needs-remove.C`, `exit-variable-needs-remove.C`,
-     `exit-void-order-needs-remove.C`, `neg-templates-needs-remove.C`,
-     `nested-copy-needs-remove.C`;
+   - remove: ported in `remove-2` (renamed `-remove.C`, exit-chain.C and
+     exit-interface.C in place); `class-head-extras-needs-remove.C` stays
+     skipped (it drops the declarators after a class);
    - set_body, set_initializer: ported on branch `set-body` (see
      IMPLEMENTATION_NOTES "set_body and set_initializer"); still skipped
      because they change a signature (remove + define_outside):
@@ -2082,9 +2078,11 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
    or on_finalize.
 329. **Decorator macro attributes are applied after the declaration**
    (`cplus_decl_attributes` on the open entity): attributes that act only
-   when a declaration is made (for example on the layout of a class that is
-   already laid out, or on an already used function) may not take effect;
-   only `[[nodiscard]]` and annotations are tested.
+   when a declaration is made (on an already used function) may not take
+   effect. Linkage, ABI and layout attributes are tested and work
+   (`remove-2`: visibility, section, used, weak, always_inline, noinline,
+   abi_tag, packed, alignas, aligned, deprecated, maybe_unused,
+   constructor, destructor).
 330. **No rollback**: when a decorator fails, the members added by earlier
    decorators stay and the remaining decorators do not run.
 331. **The 256-round limit** is per class and counts rounds, not
@@ -2147,10 +2145,9 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
 
 ## std::meta::remove and std::meta::is_open (2026-12-02)
 
-343. **Namespace-scope functions cannot be removed** ("not supported yet"),
-     so the "change the signature" idiom (remove + define_outside) works
-     only for members. Friends declared in a class are namespace-scope
-     functions too.
+343. **Namespace-scope functions cannot be removed**: fixed in `remove-2`
+     (by their own decorators at their first declaration). Friends declared
+     in a class cannot be decorated and so cannot be removed.
 344. **Using-declarations and inheriting constructors**: a member function
      that hid a function brought in by `using Base::f;` took its place in
      the overload set (`add_method` drops the using one); removing the
@@ -2160,7 +2157,9 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      reflections kept in constexpr variables and used in a function body)
      are matched by value: the first equal one in `annotations_of` order
      of the entity goes, not necessarily the one reflected; equal
-     annotations on two entities are an error (use deannotate).
+     annotations on two entities can be an error (deannotate, the former
+     way out, was dropped in `remove-2`; the tested cases, `[[=2]]` and a
+     class value on two variables, work).
      Annotations of base class relationships cannot be removed.
 346. **Removed annotations and decorators**: the decorator pipeline notes
      annotations removed from a prototype by value
@@ -2185,8 +2184,8 @@ than members of class templates), 275, 288, 289, 295 to 297, 303, 305,
      (`cp_note_class_completion`: closing brace, point of instantiation);
      classes completed in other ways (modules) give "declared here".
 352. **is_open on functions** is a plain "not defined yet" test; it does not
-     say whether the function could still be removed (it cannot at
-     namespace scope).
+     say whether the function could still be removed (at namespace scope
+     only its own decorators at its first declaration can, `remove-2`).
 353. **Upstream `compare_reflections` compares annotations by the identity
      of the attribute's TREE_VALUE**, which `unshare_expr` copies when a
      reflection is a call argument: such a reflection may compare unequal
@@ -2226,3 +2225,37 @@ Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
 369. **A decorator cannot read the value of the variable it decorates**
    (decorators run before the initializer) and `type_of` of an `auto`
    variable throws there.
+## remove-2: namespace-scope remove, deannotate dropped, decorator macro attributes (2026-12-02)
+
+370. **Only at the first declaration, only by its own decorators**: a
+     namespace-scope function, variable or alias declared before (also
+     an anticipated builtin such as `printf`, merged with its builtin
+     declaration) cannot be removed, and nothing else can remove it.
+     Removing a function in order to redeclare it differently therefore
+     needs the decorator on its first declaration.
+371. **Block-scope variables, block-scope function declarations, friends,
+     namespace-scope classes, enumerations and namespaces cannot be
+     removed** (`basic-remove.C` dropped its `@erase struct Gone { };`,
+     `exit-variable-remove.C` its block-scope variable).
+372. **A removed function's decorators still finish**: `define_outside`
+     and `on_finalize` queued by them run, `on_finalize` with a
+     reflection of the removed function; `declaration_tokens_of` of it
+     still answers.
+373. **The removed function's definition is still finished** (an empty
+     body through `finish_function`): a `constexpr`/`auto` function gets
+     the deduced type `void`, `[[gnu::constructor]]` and similar
+     attributes written on it are dropped with it. Nothing is emitted.
+374. **Modules**: a binding that is a `BINDING_VECTOR` (imported or
+     exported names) cannot be unbound ("its binding cannot be undone");
+     not tested with modules at all.
+375. **The DECL_UID test assumes duplicate_decls keeps the old entity**:
+     any path that creates a fresh decl for a redeclaration and replaces
+     the old one (none known) would make a redeclaration look like a
+     first declaration.
+376. **Hiding TYPE_FIELDS while macro attributes are applied to an open
+     class** is a blanket workaround for handlers that check whether the
+     class has members; a handler that needs the members (none known
+     among those tested) would see none.
+377. **`cp_deannotate_entity` has no caller** since deannotate was dropped
+     and the open-entity pipeline stopped re-applying removals; kept as
+     the brief asked.
