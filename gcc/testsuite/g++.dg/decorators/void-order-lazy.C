@@ -1,6 +1,6 @@
 // Instantiation order for void decorators: class templates without void decorators keep lazy instantiation, also as template arguments and in type-ids, in a translation unit that has a decorated class template
 // { dg-do compile }
-// { dg-options "-std=c++26 -fmetaclass" }
+// { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 
 #include <meta>
 #include <type_traits>

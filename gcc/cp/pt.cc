@@ -10772,7 +10772,7 @@ lookup_template_class (tree d1, tree arglist, tree in_decl, tree context,
 	 void decorators are completed first, so that what their
 	 decorators inject (std::hash<Box<long>>) is visible to this
 	 lookup.  */
-      if (flag_metaclass)
+      if (flag_decorator_eager_instantiation)
 	cp_decorated_complete_args (arglist);
 
       /* In the scope of a template class, explicit references to the
@@ -24608,7 +24608,7 @@ instantiate_template (tree tmpl, tree orig_args, tsubst_flags_t complain)
 
   /* X2: as in lookup_template_class, an injected explicit
      specialization of a function or variable template is visible.  */
-  if (flag_metaclass)
+  if (flag_decorator_eager_instantiation)
     cp_decorated_complete_args (targ_ptr);
 
   hashval_t hash = spec_hasher::hash (gen_tmpl, targ_ptr);

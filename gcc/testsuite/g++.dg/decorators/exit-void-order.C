@@ -1,6 +1,6 @@
 // X2 decorators round 2 exit — void and replacing decorators together: replacing ones run first (bottom-up), void ones after them on the final real entity; a void decorator written below a replacing one is warned about; a void decorator on a class template runs once per specialization; on a function it registers the function in a table
 // { dg-do run }
-// { dg-options "-std=c++26 -fmetaclass" }
+// { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 
 #include <meta>
 #include <string>

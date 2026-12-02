@@ -16180,7 +16180,7 @@ grokdeclarator (const cp_declarator *declarator,
      as the type of the declaration or type-id itself (or as the return
      type of a declared function) is completed here, so that what its
      decorators inject is visible from here on.  */
-  if (flag_metaclass && type != error_mark_node)
+  if (flag_decorator_eager_instantiation && type != error_mark_node)
     {
       cp_decorated_complete_type (type);
       if (FUNC_OR_METHOD_TYPE_P (type))

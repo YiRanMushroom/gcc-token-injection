@@ -1,6 +1,6 @@
 // Instantiation order for void decorators: a declaration that names a specialization only under a pointer or a reference, outside template arguments, does not complete it; a template argument that mentions it in any form (Box<long>*) does
 // { dg-do compile }
-// { dg-options "-std=c++26 -fmetaclass" }
+// { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 
 #include <meta>
 #include <vector>
