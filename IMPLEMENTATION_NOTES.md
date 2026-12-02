@@ -5954,3 +5954,21 @@ Commit "Merge fix: annotate-extras with decorator-grammar":
   the tokens (KNOWN_ISSUES 312).
 - Tests: `decorators/merge6-at-runtime-results.C` (output `9 0 4`),
   `merge6-deannotate-replace.C`.
+
+## Entity tokens for member templates in template arguments
+
+`^^\(r)` in injected tokens becomes the token `r` itself: a REFLECT_EXPR
+whose handle is the bare TEMPLATE_DECL. As a template argument inside a template, e.g.
+`template <class... A> void k(A&&...) { this->h<^^\(r)>(); }`,
+`convert_nontype_argument` calls `instantiate_non_dependent_expr`, which
+substitutes null arguments. The REFLECT_EXPR case of `tsubst_expr`
+recurred into the handle, and the TEMPLATE_DECL case sends any member
+function template to `tsubst_template_decl`. For a variadic member
+template of a non-dependent class (`std::vector<int>::emplace_back`,
+whether defined in or outside the class), substituting into its
+DECL_TI_ARGS rebuilt the `U...` pack, so the arguments differed and
+`retrieve_specialization` asserted on the depth. The REFLECT_EXPR case
+now leaves a TEMPLATE_DECL handle alone when it is a member of a class
+that does not use template parameters; a member template of a dependent
+class is substituted as before. Test:
+`token-injection/entity-token-member-template-nttp.C`.
