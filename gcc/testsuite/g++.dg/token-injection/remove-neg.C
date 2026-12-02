@@ -41,7 +41,7 @@ consteval { remove (^^Tmpl<int>::t); }  // { dg-error "cannot remove a member of
 void ns_fn (int);
 consteval { remove (^^ns_fn); }  // { dg-error "cannot remove 'void ns_fn\\(int\\)' here: a namespace-scope function can only be removed by its own decorators" }
 int ns_var;
-consteval { remove (^^ns_var); }  // { dg-error "'ns_var' is not a member of a class and cannot be removed" }
+consteval { remove (^^ns_var); }  // { dg-error "cannot remove 'ns_var' here: a namespace-scope variable can only be removed by its own decorators" }
 
 struct C
 {
