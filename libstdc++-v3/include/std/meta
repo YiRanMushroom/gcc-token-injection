@@ -1050,26 +1050,54 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     symbol_of(punctuator __p)
     { return string_view(__builtin_token_stringize(__builtin_token_seq(5, int(__p)))); }
 
-    // What the compiler calls for the interpolator \(v).
+    // Whether the class __c or one of its bases declares a conversion
+    // function (not a template, not explicit) to info, whatever its
+    // access.
+    consteval bool
+    __has_info_conversion(info __c)
+    {
+      auto __ctx = access_context::unchecked();
+      for (info __m : members_of(__c, __ctx))
+	if (is_conversion_function(__m) && !is_explicit(__m)
+	    && dealias(remove_cvref(return_type_of(__m))) == dealias(^^info))
+	  return true;
+      for (info __b : bases_of(__c, __ctx))
+	if (__has_info_conversion(type_of(__b)))
+	  return true;
+      return false;
+    }
+
+    // What the compiler calls for the interpolator \(v).  The operand is
+    // passed as it is written (an lvalue stays non-const), so that a class
+    // operand is converted to info exactly as by static_cast<info>(v).
     template<typename _Tp>
       consteval token_sequence
-      __interp(const _Tp& __v)
+      __interp(_Tp&& __v)
       {
-	if constexpr (is_convertible_v<const _Tp&, token_sequence>)
+	using _Up = remove_cvref_t<_Tp>;
+	if constexpr (is_convertible_v<_Tp, token_sequence>)
 	  return __v;
-	else if constexpr (is_convertible_v<const _Tp&, info>)
+	else if constexpr (is_convertible_v<_Tp, info>)
 	  {
 	    info __r = __v;
 	    return token_sequence(__token_tag(), __builtin_token_seq(1, __r));
 	  }
-	else if constexpr (same_as<_Tp, token>)
+	else if constexpr (same_as<_Up, token>)
 	  return token_sequence(__token_tag(), __v._M_info());
-	else if constexpr (same_as<_Tp, operators>)
+	else if constexpr (same_as<_Up, operators>)
 	  return token_sequence(__token_tag(),
 				__builtin_token_seq(4, int(__v)));
-	else if constexpr (same_as<_Tp, punctuator>)
+	else if constexpr (same_as<_Up, punctuator>)
 	  return token_sequence(__token_tag(),
 				__builtin_token_seq(5, int(__v)));
+	else if constexpr (is_class_v<_Up> && __has_info_conversion(^^_Up))
+	  {
+	    // A conversion to info that is ambiguous or not accessible: the
+	    // conversion is still what the interpolation means, and it gives
+	    // the usual error.
+	    info __r = __v;
+	    return token_sequence(__token_tag(), __builtin_token_seq(1, __r));
+	  }
 	else
 	  return token_sequence(__token_tag(), __builtin_token_seq(0, __v));
       }
