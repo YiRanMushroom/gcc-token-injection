@@ -13432,8 +13432,13 @@ instantiate_class_template (tree type)
   if (inject_p)
     cp_begin_class_instantiation_injection
       (DECL_TEMPLATE_PARMS (t ? TI_TEMPLATE (t) : templ), args);
+  /* add_members and then operations of decorators after the
+     template-head: done when the specialization is complete.  */
+  tree metaclass_pending = NULL_TREE;
   tree metaclass_members
-    = metaclass_p ? cp_metaclass_instantiate (pattern, args) : NULL_TREE;
+    = (metaclass_p ? cp_metaclass_instantiate (pattern, args,
+					      &metaclass_pending)
+       : NULL_TREE);
 
   pushclass (type);
 
@@ -13802,7 +13807,7 @@ instantiate_class_template (tree type)
   /* X2: void decorators of the class template, once per specialization,
      now that it is complete.  */
   if (flag_metaclass)
-    cp_decorated_class_instantiated (pattern, type, args);
+    cp_decorated_class_instantiated (pattern, type, args, metaclass_pending);
 
   return type;
 }
