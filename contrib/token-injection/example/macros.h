@@ -71,4 +71,10 @@ extern "C" tin_result report_second (const tin_api *, tin_seq, tin_seq *);
 // dependency of the translation unit (-MD).
 tin_result read_text (const tin_api *, tin_seq, tin_seq *);
 
+// Version 3 of the table.
+// \(^^lib::square) \(^^lib::twice) -> constexpr facts computed with
+// invoke by reflection (tin::invoke (info, ...), tin::extract; see
+// v3.cpp).
+tin_result v3_facts (const tin_api *, tin_seq, tin_seq *);
+
 #endif

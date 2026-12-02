@@ -8725,6 +8725,328 @@ native_reflect_query (location_t loc, const constexpr_ctx *ctx, int op,
     }
 }
 
+/* Call by reflection: the native invoke and invoke_info
+   (token_injection_native.h) and std::meta::invoke / invoke_reflect share
+   invoke_callee, invoke_build_call and invoke_result_reflection.  Their
+   messages are malloc'ed and go to *ERR.  */
+
+/* The name of what R reflects for messages of call by reflection,
+   malloc'ed: the qualified name of a function or function template
+   (without its signature), the display string of anything else.  */
+
+char *
+invoke_name (tree r)
+{
+  tree h = MAYBE_BASELINK_FUNCTIONS (REFLECT_EXPR_HANDLE (r));
+  tree f = TREE_CODE (h) == OVERLOAD ? OVL_FIRST (h) : h;
+  if (REFLECT_EXPR_KIND (r) == REFLECT_UNDEF
+      && (TREE_CODE (f) == FUNCTION_DECL || DECL_FUNCTION_TEMPLATE_P (f)))
+    return xstrdup (lang_decl_name (f, 1, false));
+  return display_string_text (REFLECT_EXPR_HANDLE (r), REFLECT_EXPR_KIND (r));
+}
+
+/* The callee that the reflection R designates: a FUNCTION_DECL (a
+   function, a static member function or a function template
+   specialization) or an OVERLOAD (of function templates, or what lookup
+   found); NULL_TREE and *ERR if R is something else, a constructor,
+   destructor or non-static member function.  */
+
+tree
+invoke_callee (tree r, char **err)
+{
+  tree h = REFLECT_EXPR_HANDLE (r);
+  if (REFLECT_EXPR_KIND (r) == REFLECT_UNDEF)
+    {
+      h = MAYBE_BASELINK_FUNCTIONS (h);
+      if (TREE_CODE (h) == TEMPLATE_DECL && DECL_FUNCTION_TEMPLATE_P (h))
+	h = ovl_make (h, NULL_TREE);
+      if (TREE_CODE (h) == FUNCTION_DECL || TREE_CODE (h) == OVERLOAD)
+	{
+	  for (tree f : lkp_range (h))
+	    {
+	      tree d = STRIP_TEMPLATE (f);
+	      const char *why = NULL;
+	      if (DECL_CONSTRUCTOR_P (d) || DECL_DESTRUCTOR_P (d))
+		why = "is a constructor or destructor";
+	      else if (DECL_OBJECT_MEMBER_FUNCTION_P (d))
+		why = "is a non-static member function";
+	      if (why)
+		{
+		  char *text = invoke_name (r);
+		  *err = xasprintf ("'%s' %s", text, why);
+		  free (text);
+		  return NULL_TREE;
+		}
+	    }
+	  return h;
+	}
+    }
+  char *text = invoke_name (r);
+  *err = xasprintf ("'%s' is not a function or function template", text);
+  free (text);
+  return NULL_TREE;
+}
+
+/* How a reflection given as argument I of a call of FNS is passed: 0 as
+   the reflection (every candidate has a parameter of type
+   std::meta::info there), 1 as what it reflects (every candidate has a
+   parameter of another non-dependent type there), 2 decided by the
+   reflection: a value or an object as the value, anything else as the
+   reflection (a dependent parameter type, a pack, an ellipsis, or
+   candidates that disagree).  */
+
+static int
+invoke_param_class (tree fns, unsigned i)
+{
+  int cls = -1;
+  for (tree f : lkp_range (fns))
+    {
+      tree d = STRIP_TEMPLATE (f);
+      int c = -1;
+      unsigned j = 0;
+      tree p;
+      for (p = FUNCTION_FIRST_USER_PARMTYPE (d);
+	   p && p != void_list_node; p = TREE_CHAIN (p), ++j)
+	{
+	  tree t = TREE_VALUE (p);
+	  if (PACK_EXPANSION_P (t))
+	    {
+	      c = 2;
+	      break;
+	    }
+	  if (j == i)
+	    {
+	      if (uses_template_parms (t))
+		c = 2;
+	      else
+		c = REFLECTION_TYPE_P (non_reference (t)) ? 0 : 1;
+	      break;
+	    }
+	}
+      if (c < 0 && !p)
+	c = 2;  /* The ellipsis.  */
+      if (c < 0)
+	continue;  /* No parameter I: not viable.  */
+      cls = (cls < 0 || cls == c) ? c : 2;
+    }
+  return cls < 0 ? 2 : cls;
+}
+
+/* The value that the reflection R represents as an expression (as
+   [: R :] gives it): R reflects a value or an object, or, if ENTITIES, a
+   variable or an enumerator.  NULL_TREE otherwise.  */
+
+static tree
+invoke_reflected_value (tree r, bool entities)
+{
+  tree h = REFLECT_EXPR_HANDLE (r);
+  switch (REFLECT_EXPR_KIND (r))
+    {
+    case REFLECT_VALUE:
+    case REFLECT_OBJECT:
+      break;
+    case REFLECT_UNDEF:
+    case REFLECT_VAR:
+      if (entities && (VAR_P (h) || TREE_CODE (h) == CONST_DECL))
+	break;
+      return NULL_TREE;
+    default:
+      return NULL_TREE;
+    }
+  if (DECL_P (h) && !mark_used (h, tf_none))
+    return NULL_TREE;
+  return convert_from_reference (unshare_expr (h));
+}
+
+/* The call of FNS (from invoke_callee or lookup) with ARGS, built for
+   evaluation (an immediate invocation is not folded here); NULL_TREE and
+   *ERR if no candidate matches.  A REFLECT_EXPR among ARGS is replaced by
+   the value it reflects where invoke_param_class says so (a reflection
+   that must be passed as a value and is not one of a value, object,
+   variable or enumerator is an error).  */
+
+tree
+invoke_build_call (tree fns, vec<tree, va_gc> *args, char **err)
+{
+  for (unsigned i = 0; i < vec_safe_length (args); ++i)
+    {
+      tree a = (*args)[i];
+      if (!REFLECT_EXPR_P (a))
+	continue;
+      int c = invoke_param_class (fns, i);
+      if (c == 0)
+	continue;
+      if (tree v = invoke_reflected_value (a, c == 1))
+	(*args)[i] = v;
+      else if (c == 1)
+	{
+	  char *text = display_string_text (REFLECT_EXPR_HANDLE (a),
+					    REFLECT_EXPR_KIND (a));
+	  *err = xasprintf ("argument %u: '%s' is not a reflection of a "
+			    "value, object, variable or enumerator", i + 1,
+			    text);
+	  free (text);
+	  return NULL_TREE;
+	}
+    }
+  processing_template_decl_sentinel ptds;
+  in_consteval_if_p_temp_override icip;
+  in_consteval_if_p = true;
+  /* Pushed into a vector from the cache of make_tree_vector, whose users
+     expect room for a few elements (not vec_safe_copy).  */
+  releasing_vec a;
+  for (unsigned i = 0; i < vec_safe_length (args); ++i)
+    vec_safe_push (a, (*args)[i]);
+  tree call = finish_call_expr (fns, &a, /*disallow_virtual=*/false,
+				/*koenig_p=*/false, tf_none);
+  if (call == error_mark_node)
+    {
+      *err = xstrdup ("no overload matches these arguments (deduction or "
+		      "conversion failed)");
+      return NULL_TREE;
+    }
+  return call;
+}
+
+/* For the forms of call by reflection that return a reflection: an
+   expression giving the reflection of the result of CALL.  A void result
+   gives the null reflection (after CALL), a glvalue reflect_object of the
+   object it designates (which must have static storage duration), a
+   prvalue of structural type reflect_constant of the value; a prvalue of
+   another type is an error.  NULL_TREE and *ERR on failure.  */
+
+tree
+invoke_result_reflection (tree call, char **err)
+{
+  tree type = TREE_TYPE (call);
+  if (VOID_TYPE_P (type))
+    return build2 (COMPOUND_EXPR, meta_info_type_node, call,
+		   get_null_reflection ());
+  bool obj = glvalue_p (call);
+  if (!obj && !structural_type_p (type))
+    {
+      *err = xasprintf ("the result type '%s' is not a structural type: "
+			"its value cannot be reflected (use invoke<R> to get "
+			"it by value)", type_as_string (type, 0));
+      return NULL_TREE;
+    }
+  tree fns = lookup_qualified_name (std_meta_node,
+				    get_identifier (obj ? "reflect_object"
+						    : "reflect_constant"),
+				    LOOK_want::NORMAL, false);
+  tree r = NULL_TREE;
+  if (fns != error_mark_node && is_overloaded_fn (fns))
+    {
+      processing_template_decl_sentinel ptds;
+      in_consteval_if_p_temp_override icip;
+      in_consteval_if_p = true;
+      releasing_vec a;
+      vec_safe_push (a, call);
+      r = finish_call_expr (fns, &a, false, false, tf_none);
+    }
+  if (!r || r == error_mark_node)
+    {
+      *err = xasprintf ("the result (of type '%s') cannot be reflected",
+			type_as_string (type, 0));
+      return NULL_TREE;
+    }
+  return r;
+}
+
+/* std::meta::invoke<R> (fn, args...) and std::meta::invoke_reflect (fn,
+   args...) (REFLECT_FORM): the call of what FN designates with ARGS,
+   which are references to the arguments of the user's call; a
+   std::meta::info argument is passed as the value it reflects where the
+   parameter is not std::meta::info (invoke_build_call).  Returns the
+   expression to evaluate: the call itself (invoke<R>: its type must be R
+   after removing cv-qualifiers), or the reflection of its result
+   (invoke_result_reflection).  The callee is evaluated as part of the
+   user's evaluation: an exception it throws propagates, a callee that is
+   not constant is the usual error.  Wrong arguments, a FN that is not a
+   function and a wrong R throw std::meta::exception.  */
+
+static tree
+eval_invoke (location_t loc, const constexpr_ctx *ctx, tree fun, tree call,
+	     bool reflect_form, bool *non_constant_p, bool *overflow_p,
+	     tree *jump_target)
+{
+  tree info = get_info (loc, ctx, call, 0, non_constant_p, overflow_p,
+			jump_target);
+  if (*jump_target || *non_constant_p)
+    return NULL_TREE;
+  auto fail = [&] (char *msg) -> tree
+    {
+      char *m = xasprintf ("%s: %s", reflect_form ? "invoke_reflect"
+			   : "invoke", msg);
+      free (msg);
+      tree r = throw_exception (loc, ctx, m, fun, non_constant_p,
+				jump_target);
+      free (m);
+      return r;
+    };
+  char *err = NULL;
+  tree fns = invoke_callee (info, &err);
+  if (!fns)
+    return fail (err);
+  int nargs = (TREE_CODE (call) == AGGR_INIT_EXPR
+	       ? aggr_init_expr_nargs (call) : call_expr_nargs (call));
+  releasing_vec args;
+  for (int i = 1; i < nargs; ++i)
+    {
+      tree a = get_nth_callarg (call, i);
+      tree v = cxx_eval_constant_expression (ctx, a, vc_prvalue,
+					     non_constant_p, overflow_p,
+					     jump_target);
+      if (*jump_target || *non_constant_p)
+	return NULL_TREE;
+      tree reft = TREE_TYPE (a);
+      if (TYPE_REF_P (reft))
+	{
+	  /* The object the forwarding reference refers to, alive in the
+	     user's evaluation.  */
+	  v = cp_build_fold_indirect_ref (v);
+	  if (REFLECTION_TYPE_P (TREE_TYPE (v)))
+	    {
+	      v = cxx_eval_constant_expression (ctx, v, vc_prvalue,
+						non_constant_p, overflow_p,
+						jump_target);
+	      if (*jump_target || *non_constant_p)
+		return NULL_TREE;
+	    }
+	  else if (TYPE_REF_IS_RVALUE (reft))
+	    v = move (v);
+	}
+      vec_safe_push (args, v);
+    }
+  tree c = invoke_build_call (fns, args, &err);
+  if (!c)
+    return fail (err);
+  if (reflect_form)
+    {
+      tree r = invoke_result_reflection (c, &err);
+      return r ? r : fail (err);
+    }
+  tree rtype = TREE_VEC_ELT (get_template_innermost_arguments (fun), 0);
+  if (VOID_TYPE_P (rtype))
+    return (VOID_TYPE_P (TREE_TYPE (c)) ? c
+	    : build1 (CONVERT_EXPR, void_type_node, c));
+  if (!same_type_ignoring_top_level_qualifiers_p (TREE_TYPE (c), rtype))
+    {
+      /* type_as_string prints into one buffer: copy the first.  */
+      char *got = xstrdup (type_as_string (TREE_TYPE (c), 0));
+      char *m = xasprintf ("the result type is '%s', not '%s'", got,
+			   type_as_string (rtype, 0));
+      free (got);
+      return fail (m);
+    }
+  /* A class prvalue: constructed in the object that the user call of
+     invoke initializes, not in a temporary that is then copied (a
+     std::string would point into the temporary).  */
+  if (TREE_CODE (c) == TARGET_EXPR)
+    c = TARGET_EXPR_INITIAL (c);
+  return c;
+}
+
 /* Expand a call to a metafunction FUN.  CALL is the CALL_EXPR.
    JUMP_TARGET is set if we are throwing std::meta::exception.  */
 
@@ -8736,6 +9058,10 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
   tree name = DECL_NAME (fun);
   const char *ident = IDENTIFIER_POINTER (name);
   const location_t loc = cp_expr_loc_or_input_loc (call);
+  /* Call by reflection (token injection): variadic, outside the table.  */
+  if (id_equal (name, "invoke") || id_equal (name, "invoke_reflect"))
+    return eval_invoke (loc, ctx, fun, call, id_equal (name, "invoke_reflect"),
+			non_constant_p, overflow_p, jump_target);
   const metafn_info *minfo
     = metafn_lookup::find (ident, IDENTIFIER_LENGTH (name));
   if (minfo == NULL)

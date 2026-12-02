@@ -17984,6 +17984,7 @@ native_access_arg (int which)
 static bool
 native_std_class_p (tree type, const char *name)
 {
+  type = TYPE_MAIN_VARIANT (type);
   return (CLASS_TYPE_P (type)
 	  && TYPE_NAME (type)
 	  && DECL_P (TYPE_NAME (type))
@@ -18016,10 +18017,60 @@ native_eval (tree e, const std::string &what)
    enumerator.  Each component but the last must name a namespace or a
    class.  */
 
+/* The fundamental type that NAME spells (one spelling each: "unsigned",
+   "long long", "long double", ...), or NULL_TREE.  */
+
+static tree
+native_fundamental_type (const std::string &name)
+{
+  static const struct { const char *name; int which; } types[] = {
+    { "void", 0 }, { "bool", 1 }, { "char", 2 }, { "signed char", 3 },
+    { "unsigned char", 4 }, { "wchar_t", 5 }, { "char8_t", 6 },
+    { "char16_t", 7 }, { "char32_t", 8 }, { "short", 9 },
+    { "unsigned short", 10 }, { "int", 11 }, { "unsigned", 12 },
+    { "unsigned int", 12 }, { "long", 13 }, { "unsigned long", 14 },
+    { "long long", 15 }, { "unsigned long long", 16 }, { "float", 17 },
+    { "double", 18 }, { "long double", 19 }, { "decltype(nullptr)", 20 }
+  };
+  for (const auto &t : types)
+    if (name == t.name)
+      switch (t.which)
+	{
+	case 0: return void_type_node;
+	case 1: return boolean_type_node;
+	case 2: return char_type_node;
+	case 3: return signed_char_type_node;
+	case 4: return unsigned_char_type_node;
+	case 5: return wchar_type_node;
+	case 6: return char8_type_node;
+	case 7: return char16_type_node;
+	case 8: return char32_type_node;
+	case 9: return short_integer_type_node;
+	case 10: return short_unsigned_type_node;
+	case 11: return integer_type_node;
+	case 12: return unsigned_type_node;
+	case 13: return long_integer_type_node;
+	case 14: return long_unsigned_type_node;
+	case 15: return long_long_integer_type_node;
+	case 16: return long_long_unsigned_type_node;
+	case 17: return float_type_node;
+	case 18: return double_type_node;
+	case 19: return long_double_type_node;
+	case 20: return nullptr_type_node;
+	}
+  return NULL_TREE;
+}
+
 static int32_t
 native_lookup (const char *qname, tin_value *out)
 {
   std::string what = std::string ("invoke: lookup: ") + qname;
+  if (tree ft = native_fundamental_type (qname))
+    {
+      out->kind = TIN_VALUE_INFO;
+      out->handle = native_add_info (get_reflection (native_cur->loc, ft));
+      return 1;
+    }
   std::string n = qname;
   if (n.compare (0, 2, "::") == 0)
     n = n.substr (2);
@@ -18103,126 +18154,129 @@ native_member_call (tree obj, const char *name)
   return c == error_mark_node ? NULL_TREE : c;
 }
 
-static int32_t
-native_invoke (const char *name, const tin_value *args, uint32_t nargs,
-	       tin_value *out)
+/* Argument I of invoke as a tree in *T: a REFLECT_EXPR for INFO (which
+   invoke_build_call may replace by the value it reflects), constants,
+   a string literal, an array of reflections, an access context.  False
+   after a failure (last_error set).  */
+
+static bool
+native_arg_tree (const std::string &what, const tin_value &a, uint32_t i,
+		 tree *t)
 {
-  if (!strcmp (name, "lookup"))
+  *t = NULL_TREE;
+  switch (a.kind)
     {
-      memset (out, 0, sizeof *out);
-      if (nargs != 1 || args[0].kind != TIN_VALUE_STRING || !args[0].v.s)
+    case TIN_VALUE_INFO:
+      if (native_entry *e = native_get (a.handle, 'i', "invoke"))
+	*t = e->info;
+      else
+	return false;
+      break;
+    case TIN_VALUE_INT:
+      *t = build_int_cst (long_long_integer_type_node, a.v.i);
+      break;
+    case TIN_VALUE_UINT:
+      *t = build_int_cstu (long_long_unsigned_type_node, a.v.u);
+      break;
+    case TIN_VALUE_DOUBLE:
+      {
+	char buf[64];
+	snprintf (buf, sizeof buf, "%a", a.v.d);
+	REAL_VALUE_TYPE r;
+	real_from_string (&r, buf);
+	*t = build_real (double_type_node, r);
+      }
+      break;
+    case TIN_VALUE_BOOL:
+      *t = a.v.i ? boolean_true_node : boolean_false_node;
+      break;
+    case TIN_VALUE_ACCESS:
+      if (a.v.i < 0 || a.v.i > 2 || !(*t = native_access_arg (a.v.i)))
 	{
-	  native_fail ("invoke: lookup: needs one string argument");
-	  return 0;
+	  native_fail (what + ": not a valid access context");
+	  return false;
 	}
-      return native_lookup (args[0].v.s, out);
+      break;
+    case TIN_VALUE_STRING:
+      {
+	const char *str = a.v.s ? a.v.s : "";
+	*t = fix_string_type (build_string (strlen (str) + 1, str));
+      }
+      break;
+    case TIN_VALUE_ARRAY:
+      {
+	native_entry *e = native_get (a.handle, 'a', "invoke");
+	if (!e)
+	  return false;
+	unsigned n = vec_safe_length (e->arr);
+	if (n == 0)
+	  {
+	    native_fail (what + ": an empty array cannot be passed");
+	    return false;
+	  }
+	vec<constructor_elt, va_gc> *elts = NULL;
+	for (tree r : *e->arr)
+	  CONSTRUCTOR_APPEND_ELT (elts, NULL_TREE, r);
+	tree atype
+	  = build_cplus_array_type (meta_info_type_node,
+				    build_index_type (size_int (n - 1)));
+	tree ctor = build_constructor (init_list_type_node, elts);
+	processing_template_decl_sentinel ptds;
+	*t = finish_compound_literal (atype, ctor, tf_none);
+	if (*t == error_mark_node)
+	  {
+	    native_fail (what + ": cannot pass the array");
+	    return false;
+	  }
+      }
+      break;
+    default:
+      native_fail (what + ": argument " + std::to_string (i + 1)
+		   + " has an unknown kind");
+      return false;
     }
-  std::string what = std::string ("invoke: std::meta::") + name;
-  memset (out, 0, sizeof *out);
-  releasing_vec targs;
-  for (uint32_t i = 0; i < nargs; ++i)
-    {
-      const tin_value &a = args[i];
-      tree t = NULL_TREE;
-      switch (a.kind)
-	{
-	case TIN_VALUE_INFO:
-	  if (native_entry *e = native_get (a.handle, 'i', "invoke"))
-	    t = e->info;
-	  else
-	    return 0;
-	  break;
-	case TIN_VALUE_INT:
-	  t = build_int_cst (long_long_integer_type_node, a.v.i);
-	  break;
-	case TIN_VALUE_UINT:
-	  t = build_int_cstu (long_long_unsigned_type_node, a.v.u);
-	  break;
-	case TIN_VALUE_DOUBLE:
-	  {
-	    char buf[64];
-	    snprintf (buf, sizeof buf, "%a", a.v.d);
-	    REAL_VALUE_TYPE r;
-	    real_from_string (&r, buf);
-	    t = build_real (double_type_node, r);
-	  }
-	  break;
-	case TIN_VALUE_BOOL:
-	  t = a.v.i ? boolean_true_node : boolean_false_node;
-	  break;
-	case TIN_VALUE_ACCESS:
-	  if (a.v.i < 0 || a.v.i > 2 || !(t = native_access_arg (a.v.i)))
-	    {
-	      native_fail (what + ": not a valid access context");
-	      return 0;
-	    }
-	  break;
-	case TIN_VALUE_STRING:
-	  {
-	    const char *s = a.v.s ? a.v.s : "";
-	    t = fix_string_type (build_string (strlen (s) + 1, s));
-	  }
-	  break;
-	case TIN_VALUE_ARRAY:
-	  {
-	    native_entry *e = native_get (a.handle, 'a', "invoke");
-	    if (!e)
-	      return 0;
-	    unsigned n = vec_safe_length (e->arr);
-	    if (n == 0)
-	      {
-		native_fail (what + ": an empty array cannot be passed");
-		return 0;
-	      }
-	    vec<constructor_elt, va_gc> *elts = NULL;
-	    for (tree r : *e->arr)
-	      CONSTRUCTOR_APPEND_ELT (elts, NULL_TREE, r);
-	    tree atype
-	      = build_cplus_array_type (meta_info_type_node,
-					build_index_type (size_int (n - 1)));
-	    tree ctor = build_constructor (init_list_type_node, elts);
-	    processing_template_decl_sentinel ptds;
-	    t = finish_compound_literal (atype, ctor, tf_none);
-	    if (t == error_mark_node)
-	      {
-		native_fail (what + ": cannot pass the array");
-		return 0;
-	      }
-	  }
-	  break;
-	default:
-	  native_fail (what + ": argument " + std::to_string (i + 1)
-		       + " has an unknown kind");
-	  return 0;
-	}
-      vec_safe_push (targs, t);
-    }
+  return true;
+}
 
-  tree fns = lookup_qualified_name (std_meta_node, get_identifier (name),
-				    LOOK_want::NORMAL, false);
-  if (fns == error_mark_node || !is_overloaded_fn (fns))
-    {
-      native_fail (what + ": there is no such function");
-      return 0;
-    }
-  tree call = native_meta_call (name, targs);
-  if (!call)
-    {
-      /* members_of (r) means members_of (r, access_context::unchecked ()).  */
-      if (tree uc = native_access_arg (0))
-	{
-	  vec_safe_push (targs, uc);
-	  call = native_meta_call (name, targs);
-	}
-      if (!call)
-	{
-	  native_fail (what + ": no overload matches these arguments");
-	  return 0;
-	}
-    }
+/* The string a pointer to char points to, from its evaluated value R:
+   the address of (the first element of) a string literal or of a constant
+   array initialized by one (reflect_constant_string, a template parameter
+   object); NULL otherwise.  */
 
+static tree
+native_pointed_string (tree r)
+{
+  STRIP_NOPS (r);
+  if (TREE_CODE (r) != ADDR_EXPR)
+    return NULL_TREE;
+  r = TREE_OPERAND (r, 0);
+  if (TREE_CODE (r) == ARRAY_REF && integer_zerop (TREE_OPERAND (r, 1)))
+    r = TREE_OPERAND (r, 0);
+  if (VAR_P (r) && DECL_INITIAL (r))
+    r = DECL_INITIAL (r);
+  return TREE_CODE (r) == STRING_CST ? r : NULL_TREE;
+}
+
+/* Evaluate CALL (built by invoke_build_call) and convert its result to
+   *OUT.  META: the call is of a std::meta function by name (version 2:
+   an enumeration is INT/UINT); otherwise invoke_info (an enumeration is
+   reflected like any other structural type).  */
+
+static int32_t
+native_invoke_result (const std::string &what, tree call, tin_value *out,
+		      bool meta)
+{
   tree type = TREE_TYPE (call);
-  if (REFLECTION_TYPE_P (type))
+  if (VOID_TYPE_P (type))
+    {
+      /* NONE: the call was made, there is no value.  */
+      if (!native_eval (call, what))
+	return 0;
+      out->kind = TIN_VALUE_NONE;
+      return 1;
+    }
+  bool glvalue = glvalue_p (call);
+  if (!glvalue && REFLECTION_TYPE_P (type))
     {
       tree r = native_eval (call, what);
       if (!r)
@@ -18231,7 +18285,10 @@ native_invoke (const char *name, const tin_value *args, uint32_t nargs,
       out->handle = native_add_info (r);
       return 1;
     }
-  if (INTEGRAL_OR_ENUMERATION_TYPE_P (type) || SCALAR_FLOAT_TYPE_P (type))
+  if (!glvalue
+      && ((INTEGRAL_OR_ENUMERATION_TYPE_P (type)
+	   && (meta || TREE_CODE (type) != ENUMERAL_TYPE))
+	  || SCALAR_FLOAT_TYPE_P (type)))
     {
       tree r = native_eval (call, what);
       if (!r)
@@ -18265,7 +18322,8 @@ native_invoke (const char *name, const tin_value *args, uint32_t nargs,
 	}
       return 1;
     }
-  if (CLASS_TYPE_P (type)
+  if (!glvalue
+      && CLASS_TYPE_P (type)
       && TYPE_NAME (type)
       && DECL_P (TYPE_NAME (type))
       && id_equal (TYPE_IDENTIFIER (type), "member_offset")
@@ -18291,7 +18349,7 @@ native_invoke (const char *name, const tin_value *args, uint32_t nargs,
       out->v.i = bytes * BITS_PER_UNIT + bits;
       return 1;
     }
-  if (native_std_class_p (type, "source_location"))
+  if (!glvalue && native_std_class_p (type, "source_location"))
     {
       /* std::source_location: STRING "file:line:column".  */
       tree f = native_member_call (call, "file_name");
@@ -18314,8 +18372,36 @@ native_invoke (const char *name, const tin_value *args, uint32_t nargs,
       out->v.s = native_keep (loc.c_str ());
       return 1;
     }
-  bool str = native_std_class_p (type, "basic_string_view");
-  if (str || native_std_class_p (type, "vector"))
+  if (!glvalue && TYPE_PTR_P (type)
+      && char_type_p (TYPE_MAIN_VARIANT (TREE_TYPE (type))))
+    {
+      /* A pointer to char: STRING (NULL for a null pointer).  */
+      tree r = native_eval (call, what);
+      if (!r)
+	return 0;
+      out->kind = TIN_VALUE_STRING;
+      if (integer_zerop (r))
+	return 1;
+      tree str = native_pointed_string (r);
+      if (!str)
+	{
+	  native_fail (what + ": the result does not point to a constant "
+		       "string");
+	  return 0;
+	}
+      std::string v (TREE_STRING_POINTER (str), TREE_STRING_LENGTH (str));
+      v.resize (strlen (v.c_str ()));
+      out->v.s = native_keep (v.c_str ());
+      return 1;
+    }
+  bool str = (!glvalue
+	      && (native_std_class_p (type, "basic_string_view")
+		  || native_std_class_p (type, "basic_string")));
+  bool arr = (!glvalue && native_std_class_p (type, "vector")
+	      && CLASSTYPE_TEMPLATE_INFO (type)
+	      && REFLECTION_TYPE_P (TREE_VEC_ELT (CLASSTYPE_TI_ARGS (type),
+						  0)));
+  if (str || arr)
     {
       /* The value is made static (a template parameter object), so nothing
 	 allocated by the call outlives it.  */
@@ -18355,9 +18441,114 @@ native_invoke (const char *name, const tin_value *args, uint32_t nargs,
       out->handle = h;
       return 1;
     }
-  native_fail (what + ": the result type '" + type_as_string (type, 0)
-	       + "' cannot be returned");
-  return 0;
+  /* Anything else: INFO, reflect_constant of a structural value,
+     reflect_object of the object a reference result designates.  */
+  char *err = NULL;
+  tree wrap = invoke_result_reflection (call, &err);
+  if (!wrap)
+    {
+      native_fail (what + ": " + err);
+      free (err);
+      return 0;
+    }
+  tree r = native_eval (wrap, what);
+  if (!r)
+    return 0;
+  out->kind = TIN_VALUE_INFO;
+  out->handle = native_add_info (r);
+  return 1;
+}
+
+/* The common part of invoke and invoke_info: call FNS (a std::meta
+   function by name if META) with ARGS and store the result in *OUT.  */
+
+static int32_t
+native_invoke_fns (const std::string &what, tree fns, const tin_value *args,
+		   uint32_t nargs, tin_value *out, bool meta)
+{
+  releasing_vec targs;
+  for (uint32_t i = 0; i < nargs; ++i)
+    {
+      tree t;
+      if (!native_arg_tree (what, args[i], i, &t))
+	return 0;
+      vec_safe_push (targs, t);
+    }
+  /* invoke_build_call replaces reflections in its argument vector.  */
+  releasing_vec first;
+  for (tree t : *targs)
+    vec_safe_push (first, t);
+  char *err = NULL;
+  tree call = invoke_build_call (fns, first, &err);
+  if (!call && meta)
+    /* members_of (r) means members_of (r, access_context::unchecked ()).  */
+    if (tree uc = native_access_arg (0))
+      {
+	vec_safe_push (targs, uc);
+	char *err2 = NULL;
+	call = invoke_build_call (fns, targs, &err2);
+	free (err2);
+      }
+  if (!call)
+    {
+      native_fail (what + ": " + (meta ? "no overload matches these arguments"
+				  : err));
+      free (err);
+      return 0;
+    }
+  free (err);
+  return native_invoke_result (what, call, out, meta);
+}
+
+static int32_t
+native_invoke (const char *name, const tin_value *args, uint32_t nargs,
+	       tin_value *out)
+{
+  memset (out, 0, sizeof *out);
+  if (!strcmp (name, "lookup"))
+    {
+      if (nargs != 1 || args[0].kind != TIN_VALUE_STRING || !args[0].v.s)
+	{
+	  native_fail ("invoke: lookup: needs one string argument");
+	  return 0;
+	}
+      return native_lookup (args[0].v.s, out);
+    }
+  std::string what = std::string ("invoke: std::meta::") + name;
+  tree fns = lookup_qualified_name (std_meta_node, get_identifier (name),
+				    LOOK_want::NORMAL, false);
+  if (fns == error_mark_node || !is_overloaded_fn (fns))
+    {
+      native_fail (what + ": there is no such function");
+      return 0;
+    }
+  return native_invoke_fns (what, fns, args, nargs, out, true);
+}
+
+/* invoke_info (version 3): call the function, function template or
+   specialization that FN reflects.  */
+
+static int32_t
+native_invoke_info (tin_info fn, const tin_value *args, uint32_t nargs,
+		    tin_value *out)
+{
+  memset (out, 0, sizeof *out);
+  native_entry *e = native_get (fn, 'i', "invoke_info");
+  if (!e)
+    return 0;
+  tree r = e->info;
+  char *name = invoke_name (r);
+  std::string what = std::string ("invoke_info: ") + name;
+  free (name);
+  char *err = NULL;
+  tree fns = invoke_callee (r, &err);
+  if (!fns)
+    {
+      native_fail (what + ": " + err);
+      free (err);
+      return 0;
+    }
+  return native_invoke_fns (what, fns, args, nargs, out, false);
 }
 
 /* Diagnostics at a token: KIND 0 error, 1 warning, 2 note.  */
@@ -18510,7 +18701,8 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
     native_invoke, native_array_size, native_array_at, native_array_new,
     native_array_append,
     native_error_at, native_warning_at, native_note_at,
-    native_depend_on_file
+    native_depend_on_file,
+    native_invoke_info
   };
   union { void *p; result_abi (*f) (const tin_api *, tin_seq,
 				    tin_seq *); } u;

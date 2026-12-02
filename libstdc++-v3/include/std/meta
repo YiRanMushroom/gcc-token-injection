@@ -376,6 +376,31 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     template<class _Tp>
       consteval _Tp extract(info);
 
+    // Call by reflection (token injection extension).
+    /// The result of calling what __fn reflects, which need not be a
+    /// constant: a function (constexpr or consteval; a static member
+    /// function), a function template (its template arguments deduced from
+    /// the arguments as for a call) or a specialization (substitute gives
+    /// one: explicit template arguments).  A non-static member function, a
+    /// constructor or a destructor is not supported.  An info argument
+    /// where the parameter type is not info is the value it reflects (a
+    /// value, object, variable or enumerator, as [: r :] gives it; for a
+    /// dependent parameter type only a value or an object).  The result
+    /// type must be _Rp after removing cv-qualifiers (a reference result:
+    /// _Rp is the referenced type; the value is copied); any type,
+    /// structural or not.  Throws exception if __fn is not a function, no
+    /// overload matches or the result type is not _Rp; an exception the
+    /// callee throws propagates.
+    template<class _Rp, class... _Args>
+      consteval _Rp invoke(info __fn, _Args&&... __args);
+
+    /// Like invoke, but the result as a reflection: the null reflection
+    /// for void (after the call), reflect_object of the object a reference
+    /// result designates (static storage duration), reflect_constant of a
+    /// structural value; a value of any other type throws (use invoke<R>).
+    template<class... _Args>
+      consteval info invoke_reflect(info __fn, _Args&&... __args);
+
     // [meta.reflection.substitute], reflection substitution
     template<class _Rg>
       concept reflection_range = ranges::input_range<_Rg>

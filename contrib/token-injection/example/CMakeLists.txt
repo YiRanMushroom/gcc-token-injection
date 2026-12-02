@@ -46,7 +46,7 @@ set_tests_properties(structured_not_class PROPERTIES PASS_REGULAR_EXPRESSION
 add_test(NAME structured_version COMMAND ${compile_check} -DCASE=2
   "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
 set_tests_properties(structured_version PROPERTIES PASS_REGULAR_EXPRESSION
-  "needs version 99 of the structured interface; the compiler provides 2")
+  "needs version 99 of the structured interface; the compiler provides 3")
 add_test(NAME structured_bad_handle COMMAND ${compile_check} -DCASE=3
   "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
 set_tests_properties(structured_bad_handle PROPERTIES PASS_REGULAR_EXPRESSION
@@ -63,6 +63,9 @@ add_test(NAME structured_token_error COMMAND ${compile_check} -DCASE=5
   "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
 set_tests_properties(structured_token_error PROPERTIES PASS_REGULAR_EXPRESSION
   "errors.cpp:22:61: error: read_text: cannot open no-such-file.txt")
+# Version 3: invoke by reflection.
+add_test(NAME structured_v3 COMMAND ${compile_check}
+  "${CMAKE_CURRENT_SOURCE_DIR}/v3.cpp")
 # Ninja folds the .d files of the build into .ninja_deps, so compile
 # main.cpp once more with -MD -MF and look at that file.
 add_test(NAME depfile_compile COMMAND ${compile_check}

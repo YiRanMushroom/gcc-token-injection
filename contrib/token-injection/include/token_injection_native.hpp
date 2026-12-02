@@ -36,6 +36,7 @@
 #include "token_injection_native.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -349,13 +350,14 @@ struct arg_holder
 
 template <class R>
 R
-from_value (const tin_value &v, const char *name)
+from_value (const tin_value &v, const std::string &what)
 {
   auto wrong = [&] {
-    throw exception (std::string ("invoke: std::meta::") + name
-                     + ": the result has another type");
+    throw exception (what + ": the result has another type");
   };
-  if constexpr (std::is_same_v<R, info>)
+  if constexpr (std::is_void_v<R>)
+    return;
+  else if constexpr (std::is_same_v<R, info>)
     {
       if (v.kind != TIN_VALUE_INFO)
         wrong ();
@@ -385,7 +387,7 @@ from_value (const tin_value &v, const char *name)
     {
       if (v.kind != TIN_VALUE_STRING)
         wrong ();
-      return std::string_view (v.v.s);
+      return v.v.s ? std::string_view (v.v.s) : std::string_view ();
     }
   else
     {
@@ -421,7 +423,46 @@ invoke (const char *name, const A &...args)
   tin_value out {};
   if (!a.invoke (name, vs, sizeof...(A), &out))
     detail::fail ("invoke");
-  return detail::from_value<R> (out, name);
+  return detail::from_value<R> (out, std::string ("invoke: std::meta::")
+                                     + name);
+}
+
+namespace detail {
+
+inline const tin_api &
+api3 (const char *what)
+{
+  const tin_api &a = api ();
+  if (a.version < 3)
+    throw exception (std::string (what)
+                     + ": needs version 3 of the structured interface");
+  return a;
+}
+
+} // namespace detail
+
+/// Version 3: call the function, function template (deduction from the
+/// arguments) or specialization (made by substitute: explicit template
+/// arguments) that FN reflects, through the constant evaluator; any
+/// constexpr or consteval function, not only std::meta ones (a user's
+/// function found with lookup or passed in as an entity token, a static
+/// member function).  An info argument where the parameter type is not
+/// std::meta::info is the value it reflects, so reflect_constant (42) can
+/// stand for 42.  R as for the by-name invoke, and void; a result of
+/// another structural type (an enumeration, a class) comes back as the
+/// info of reflect_constant of the value, a reference result as the info
+/// of reflect_object.  See invoke_info in token_injection_native.h.
+template <class R, class... A>
+R
+invoke (info fn, const A &...args)
+{
+  const tin_api &a = detail::api3 ("invoke");
+  detail::arg_holder h;
+  tin_value vs[sizeof...(A) + 1] = { h.make (args)... };
+  tin_value out {};
+  if (!a.invoke_info (fn.handle (), vs, sizeof...(A), &out))
+    detail::fail ("invoke");
+  return detail::from_value<R> (out, "invoke");
 }
 
 // A few more std::meta names, on top of invoke.
@@ -457,6 +498,8 @@ inline std::vector<info> parameters_of (info r)
 inline info return_type_of (info r) { return invoke<info> ("return_type_of", r); }
 inline info substitute (info tmpl, const std::vector<info> &args)
 { return invoke<info> ("substitute", tmpl, args); }
+inline info substitute (info tmpl, std::initializer_list<info> args)
+{ return substitute (tmpl, std::vector<info> (args)); }
 inline std::size_t size_of (info r) { return invoke<std::size_t> ("size_of", r); }
 /// std::meta::offset_of as the total number of bits (bytes * 8 + bits):
 /// tin_value cannot carry the member_offset struct.
@@ -471,6 +514,86 @@ inline info lookup (const char *qualified_name)
 { return invoke<info> ("lookup", qualified_name); }
 inline std::size_t alignment_of (info r)
 { return invoke<std::size_t> ("alignment_of", r); }
+
+namespace detail {
+
+template <class T> struct is_string_like
+  : std::bool_constant<std::is_same_v<T, std::string_view>
+                       || std::is_same_v<T, std::string>> { };
+
+/// The spelling lookup accepts for an arithmetic type (version 3).
+template <class T>
+constexpr const char *
+fundamental_name ()
+{
+  using U = std::remove_cv_t<T>;
+  if constexpr (std::is_same_v<U, bool>) return "bool";
+  else if constexpr (std::is_same_v<U, char>) return "char";
+  else if constexpr (std::is_same_v<U, signed char>) return "signed char";
+  else if constexpr (std::is_same_v<U, unsigned char>) return "unsigned char";
+  else if constexpr (std::is_same_v<U, wchar_t>) return "wchar_t";
+  else if constexpr (std::is_same_v<U, char16_t>) return "char16_t";
+  else if constexpr (std::is_same_v<U, char32_t>) return "char32_t";
+  else if constexpr (std::is_same_v<U, short>) return "short";
+  else if constexpr (std::is_same_v<U, unsigned short>) return "unsigned short";
+  else if constexpr (std::is_same_v<U, int>) return "int";
+  else if constexpr (std::is_same_v<U, unsigned>) return "unsigned";
+  else if constexpr (std::is_same_v<U, long>) return "long";
+  else if constexpr (std::is_same_v<U, unsigned long>) return "unsigned long";
+  else if constexpr (std::is_same_v<U, long long>) return "long long";
+  else if constexpr (std::is_same_v<U, unsigned long long>)
+    return "unsigned long long";
+  else if constexpr (std::is_same_v<U, float>) return "float";
+  else if constexpr (std::is_same_v<U, double>) return "double";
+  else
+    {
+      static_assert (std::is_same_v<U, long double>,
+                     "an arithmetic type or bool");
+      return "long double";
+    }
+}
+
+} // namespace detail
+
+/// The reflection of the arithmetic type T (^^T), version 3.
+template <class T>
+info reflect_type ()
+{ return lookup (detail::fundamental_name<T> ()); }
+
+/// std::meta::reflect_constant (v) with v of exactly the type T
+/// (reflect_constant<T> called by reflection), for an arithmetic T or bool:
+/// extract<T> gives it back.  Version 3.
+template <class T,
+          class = std::enable_if_t<std::is_arithmetic_v<T>>>
+info reflect_constant (T v)
+{
+  return invoke<info> (substitute (lookup ("std::meta::reflect_constant"),
+                                   { reflect_type<T> () }), v);
+}
+
+/// std::meta::extract<T> (r) for an arithmetic T or bool, and for
+/// std::string_view / std::string (extract<const char *> of a reflection
+/// of a string, as reflect_constant_string makes it).  Implemented with
+/// substitute and invoke by reflection (version 3).
+template <class T>
+T extract (info r)
+{
+  if constexpr (detail::is_string_like<T>::value)
+    {
+      info cp = invoke<info> ("add_pointer",
+                              invoke<info> ("add_const", lookup ("char")));
+      info ex = substitute (lookup ("std::meta::extract"), { cp });
+      return T (invoke<std::string_view> (ex, r));
+    }
+  else
+    {
+      static_assert (std::is_arithmetic_v<T>,
+                     "tin::extract: an arithmetic type, bool or a string");
+      info ex = substitute (lookup ("std::meta::extract"),
+                            { reflect_type<T> () });
+      return invoke<T> (ex, r);
+    }
+}
 
 /// An exception that run() reports at a token (error_at) before failing.
 class token_error : public exception
