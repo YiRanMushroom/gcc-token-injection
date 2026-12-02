@@ -1,0 +1,37 @@
+// std::meta::at_runtime (seq, allow_duplicates): by default (true) every call runs; with false a token sequence equal to one queued before in the translation unit (bound elements included) is not queued again
+// { dg-do run }
+// { dg-options "-std=c++26 -fmetaclass" }
+
+#include <meta>
+#include <cstdio>
+
+using namespace std::meta;
+
+int n1 = 0, n2 = 0, n3 = 0, n4 = 0;
+
+// The same registration from two places, checked: once.
+consteval { at_runtime(^^{ ++n1; }, false); }
+consteval { at_runtime(^^{ ++n1; }, false); }
+
+// Default: twice.
+consteval { at_runtime(^^{ ++n2; }); at_runtime(^^{ ++n2; }); }
+
+// Every instantiation queues identical tokens, checked: once.
+consteval void once(info) { at_runtime(^^{ ++n3; }, false); }
+template <class T> @once struct B { };
+B<int> b1;
+B<char> b2;
+
+// Different bound elements are different sequences: both.
+consteval void each(info c) { at_runtime(^^{ n4 += sizeof(\(c)); }, false); }
+template <class T> @each struct C { T v[4]; };
+C<int> c1;
+C<char> c2;
+C<int> c3;
+
+int main() {
+  std::printf("%d %d %d %d\n", n1, n2, n3, n4);
+  if (n1 != 1 || n2 != 2 || n3 != 1 || n4 != 20)
+    __builtin_abort();
+}
+// { dg-output "1 2 1 20" }
