@@ -6738,6 +6738,7 @@ where they disagree, this section is current. Tests: `g++.dg/decorators/`
   | function definition (namespace or block scope, also out-of-class member definitions) | after `start_function`, before the body is parsed; evaluated after `push_to_top_level` | `cp_decorated_function_open`, hook in `cp_parser_function_definition_from_specifiers_and_declarator` |
   | function declaration (namespace, block scope) | after the init-declarator | hook at the end of `cp_parser_init_declarator` |
   | variable (namespace, block scope) | after `start_decl`, **before the initializer is parsed** (branch `set-body`; the initializer is scanned for `initializer_tokens_of` and may be replaced by `set_initializer`) | hook before "Parse the initializer" in `cp_parser_init_declarator` |
+  | static data member initialized in its class, static data member template | as a variable, before the initializer (branch `set-init-2`) | `cp_parser_static_member_initializer`; `cp_parser_init_declarator` with `member_p` |
   | member (function, data member, alias, member template) | after the member-declaration (a member function's body waits for the class anyway) | fallback in `cp_parser_decorated_declaration_1` |
   | alias, class that is only declared, anything else | after the declaration, on what it added to its scope | fallback (`cp_decorated_mark` / `cp_decorated_new_entity`) |
   | function / variable template, decorator after the template-head | on each specialization when it is first used (selected by overload resolution, named, address taken, explicitly instantiated), once per TU, for effects only | `cp_decorated_spec_used` (call.cc, class.cc, pt.cc hooks) |
@@ -7151,8 +7152,8 @@ listed under "Tests" below.
 |---|---|
 | `void set_body(info f, token_sequence body)` | the body of the function `f`, not parsed yet, is `body`: a compound-statement `{ ... }`, a function-try-block `try { ... } catch ...`, or for a constructor either of them preceded by a ctor-initializer `: a(1), B{2}`. The tokens are parsed where the written body would have been (same scope, same parameters, `auto` deduced from them) |
 | `void set_initializer(info v, token_sequence init)` | the initializer of `v`, not parsed yet, is `init` as written after a declarator: `= e`, `{ ... }`, `( ... )` (not for a data member); the empty sequence removes it (or adds none) |
-| `bool is_open(info r)` | a class being defined and not complete; a function whose body can still be set (below); a variable whose decorators run (or a variable template specialization not instantiated); a non-static data member of a class being defined |
-| `token_sequence initializer_tokens_of(info v)` (with `-ftoken-reflections`) | a variable's or data member's initializer as written after the declarator (`= e` with the `=`, `{ ... }`, `( ... )`), what `set_initializer` takes, so `set_initializer(v, initializer_tokens_of(v))` changes nothing; empty when there is none; after a `set_initializer` the new one. Throws for other entities and when the tokens are not recorded (a static data member's in-class initializer) |
+| `bool is_open(info r)` | a class being defined and not complete; a function whose body can still be set (below); a variable whose decorators run (or a variable template specialization not instantiated); a non-static data member of a class being defined (branch `set-init-2`: also of a class template specialization being instantiated; a function parameter whose default argument can still be set) |
+| `token_sequence initializer_tokens_of(info v)` (with `-ftoken-reflections`) | a variable's or data member's initializer as written after the declarator (`= e` with the `=`, `{ ... }`, `( ... )`), what `set_initializer` takes, so `set_initializer(v, initializer_tokens_of(v))` changes nothing; empty when there is none; after a `set_initializer` the new one. Throws for other entities and when the tokens are not recorded. Branch `set-init-2`: also static data members initialized in their class, members of specializations (the template's tokens) and function parameters (`= e`) |
 
 `set_body` and `set_initializer` are builtins (`__builtin_set_body`,
 `__builtin_set_initializer`, `cxx_eval_set_body` in `constexpr.cc`) and
@@ -7187,8 +7188,9 @@ X1 functions; there is no `body_tokens_of(f)` overload). The wrap idiom:
 | namespace or block scope (also `constexpr`, `auto`, a variable template decorated before its template-head: the pattern) | while its decorators run: `cp_parser_init_declarator` runs them after `start_decl` and before the initializer (`cp_parser_initializer_extent`: parentheses, braces, or `= e` ended as an NSDMI is, `cp_parser_cache_defarg`; rolled back); a replacement skips the written tokens and parses the new ones from a pushed lexer; an empty sequence parses none (`DECL_INITIAL` reset) |
 | variable template specialization at namespace scope (decorated after its template-head: `cp_decorated_spec_used` runs when it is named, before it is instantiated) | until instantiated: `instantiate_body` calls `cp_set_init_instantiate`, which parses the tokens with the template parameter names bound and passes the result to `cp_finish_decl` |
 | non-static data member of a class being defined (not of a class template specialization) | until the class is complete: the tokens are materialized and become the `DEFERRED_PARSE` of the member (queued in `unparsed_nsdmis` if it had none, or if GCC had parsed a literal initializer early, `cp_parser_early_parsing_nsdmi`, which is parsed again); empty: `DECL_INITIAL` cleared and the member taken out of the queue |
-| static data member with an in-class initializer | error ("already parsed": member decorators run after the member-declaration) |
-| function parameter (default argument) | error, not supported (the default argument lives in the shared `TYPE_ARG_TYPES`) |
+| static data member with an in-class initializer | while its decorators run, before the initializer is parsed (branch `set-init-2`, see "set_initializer: static data members, specializations, default arguments" below) |
+| function parameter (default argument) | branch `set-init-2` (below) |
+| member of a class template specialization | branch `set-init-2` (below) |
 
 ### Diagnostics
 
@@ -7248,8 +7250,9 @@ decorators `type_of(v)` of an `auto` variable throws "the type of the
 variable is not deduced yet (its initializer has not been parsed)"
 (`eval_type_of`); `declaration_tokens_of(v)` is the declaration through
 the declarator (no initializer); a decorator cannot read the variable's
-value. The fallback for members is unchanged (static data members run
-after their initializer).
+value. The fallback for members is unchanged; static data members
+initialized in their class run before their initializer since branch
+`set-init-2` (below).
 
 ### One entity per decorated declaration
 
@@ -7284,6 +7287,110 @@ about to change.
 | Queries on a description | only `==` and `display_string_of` |
 
 KNOWN_ISSUES 323-330.
+
+## set_initializer: static data members, specializations, default arguments
+
+Branch `set-init-2` on `083f23b5837`. Closes the three gaps "set_body and
+set_initializer" left (KNOWN_ISSUES 363). Tests:
+`g++.dg/decorators/set-initializer-static.C`, `set-initializer-spec.C`,
+`set-default-argument.C`, `set-initializer-neg2.C`.
+
+### Static data members initialized in their class
+
+`@d static constexpr int n = 42;`, `static inline std::string s = "x";`,
+`static const int k = 1;`, `static constexpr auto a = 1;`, also with `{ }`:
+the decorators run like those of a namespace-scope variable, after
+`start_initialized_static_member` and before the initializer is parsed
+(`cp_parser_static_member_initializer`, called from both static branches
+of `cp_parser_member_declaration`; it takes the decorators that wait for
+the member-declaration, `cp_decorated_take_member`). The initializer is
+scanned (`cp_parser_initializer_extent`) for `initializer_tokens_of`; a
+replacement is parsed from a pushed lexer (`= e` or `{ ... }`: `( ... )`
+is "must begin with '=' or '{'", the member-declarator has a
+brace-or-equal-initializer); the empty sequence removes it
+(`DECL_INITIALIZED_IN_CLASS_P` cleared, `finish_static_data_member_decl`
+without initializer; a `constexpr` member is then "'constexpr' static data
+member 'S::b' must have an initializer" with the note "initializer set
+here"; an `auto` one gets the usual "has no initializer" and the note).
+Afterwards the member is parsed: a consteval block later in the class, an
+`on_class_completing` metafunction or later code get "the initializer of
+'S::n' has already been parsed" with the note "'S::n' declared here" (a
+`constexpr` member may be used as a constant later in the class body, so
+the initializer is not kept unparsed). Static data member templates in a
+class (`@d template <class U> static constexpr U v = 4;`, parsed by
+`cp_parser_init_declarator` with `member_p`) take their decorators the same
+way, before the initializer.
+
+The in-class initializer of every static data member (decorated or not,
+also in a class template) is now recorded for `initializer_tokens_of`
+(KNOWN_ISSUES 368 resolved).
+
+### Members of class template specializations
+
+The decorators of a member of a class template run per specialization
+while it is instantiated (`cp_decorated_class_open`). There:
+
+| Member | `set_initializer` |
+|---|---|
+| non-static data member | while the specialization is being instantiated (`TYPE_BEING_DEFINED`, before `finish_struct_1`; `cp_spec_field_open_p`): the tokens are stored in `set_init_pending`, `DECL_INITIAL` of the member becomes `void_node` (the mark `tsubst_decl` uses for an NSDMI not instantiated yet; `retrofit_lang_decl` when the template had none) or null for the empty sequence, so `finish_struct_1` computes the class properties from the new state. `maybe_instantiate_nsdmi_init` parses them (`cp_set_nsdmi_instantiate`) instead of substituting the template's NSDMI: own parser, in the class scope with `this` (as set up for the substitution), a block scope binding the template parameter names to the arguments (of the most specialized partial specialization, as for add_base initializers), then `digest_nsdmi_init` |
+| static data member (in-class or out-of-class initializer in the template) | until its initializer is instantiated, like a variable template specialization: `cp_var_spec_open_p` accepts class scope; `instantiate_body` calls `cp_set_init_instantiate` also for class-scope variables (no namespace pushed: the class is the current scope), `regenerate_decl_from_template` no longer substitutes the template's initializer when one was set (so a template initializer that is ill-formed for this specialization is not diagnosed) |
+| specialization of a member variable template decorated after its template-head (`template <class U> @d static constexpr U v = 21;`, run by `cp_decorated_spec_used`) | same as the static data member |
+
+`initializer_tokens_of` of such a member is the template's written
+initializer (`token_refl_lookup` goes from the specialization to the
+pattern), after `set_initializer` the new one. Several specializations
+can get different initializers (a decorator testing
+`template_arguments_of(parent_of(v))`).
+
+### Default arguments
+
+`set_initializer(p, init)` with `p = parameters_of(f)[i]`: `init` is
+`= expr` ("the default argument given to 'set_initializer' must begin
+with '='"); the empty sequence removes the default argument.
+`initializer_tokens_of(p)` is the written one with its `=` (token kind 12:
+the range `default_argument_of` uses, which begins after the `=`, from
+one token earlier), empty when there is none, after `set_initializer` the
+new one. `has_default_argument(p)` sees the current state.
+
+| Function | How (`cp_defargs_open_kind`) |
+|---|---|
+| declared or defined outside a class (namespace or block scope, out-of-class member function definition, function template decorated before its template-head) | kind 1, while its decorators run. When decorators wait for the declaration (`cp_decorated_defer_defargs_p`: not a class-specifier, not a member-declaration, `default_arg_ok_p`), `cp_parser_parameter_declaration` saves each default argument as a `DEFERRED_PARSE` (`cp_parser_cache_defarg`) instead of parsing it. Before `start_decl` / `start_function`, `cp_decorated_strip_defargs` takes them out of the function declarator into `stripped_defargs`, so the declaration (and `duplicate_decls`) sees none. The decorators run with `open_defargs_fn` / `open_defargs` (one element per parameter); `set_initializer` materializes the tokens into a new `DEFERRED_PARSE` (or null) in that vector. Afterwards `cp_decorated_add_defargs` gives the function a new type with them (`cp_fntype_with_args`: as `change_return_type`, keeping attributes, exception specification, ref-qualifier; also the `TREE_TYPE` of the template) and parses them with `cp_parser_late_parsing_default_args`, which ends with `check_default_args` |
+| member function declared in a class being defined (also static, constructor, member function template) | kind 2, until the class is complete (its decorators, a consteval block in the class, `on_class_completing`): the default arguments are `DEFERRED_PARSE` until the end of the outermost class anyway; `set_initializer` gives the function a new type with the new `DEFERRED_PARSE` (or none) for that parameter (`cp_fn_set_defarg`) and queues it in `unparsed_funs_with_default_args` if it was not |
+| specialization (function template decorated after its template-head, member of a class template specialization) | error "'set_initializer' on a parameter of the specialization 'f' is not supported (its default arguments are those of its template)" with the note "declared here" |
+| anything else (a function whose default arguments were parsed) | error "the default arguments of 'f' have already been parsed", note "'f' declared here" |
+
+The rules are applied after the replacement: a parameter after one with
+a default argument needs one (`check_default_args` at the end of
+`cp_parser_late_parsing_default_args`, now followed by the note
+"initializer set here" for each parameter whose default argument
+`set_initializer` set or removed, `defarg_set_sites`); a default argument
+for a parameter that has one from an earlier declaration is "default
+argument given for parameter N of 'f'" at the decorated declaration (with
+the note when it was set). Malformed tokens are diagnosed when they are
+parsed, with the note (injection context). An explicit object parameter
+cannot get one.
+
+`is_open(p)`: the default argument of `p` can still be set (kind 1 or
+2).
+
+To let a decorator before the template-head of a function template name
+its parameters, `parameters_of` of a function template gives the
+parameters of its pattern with `-fmetaclass` (extension).
+
+### Decisions taken where the brief was silent
+
+| Point | Choice |
+|---|---|
+| Static data member without an in-class initializer (`@d static inline int x;`) | unchanged: decorated after the member-declaration; `set_initializer` cannot add an in-class initializer ("is not open") |
+| `( ... )` for a static data member initialized in its class | rejected (brace-or-equal-initializer only), as for NSDMIs; allowed for a static data member specialization (its definition may be out of class) |
+| NSDMI of a specialization | settable while the specialization is being instantiated (the decorators of its members, its own, on_instantiation, its work queue); after `finish_struct_1` "already parsed (its class is complete)", though GCC instantiates it lazily |
+| Static data member of a specialization | open until its initializer is instantiated (the rule of variable template specializations), not only while the class is instantiated |
+| In-class member functions | default arguments settable until the class is complete (as NSDMIs and set_body of in-class bodies), not only during the function's own decorators |
+| Written default arguments of a decorated declaration | not part of the declaration until its decorators ran: a redeclaration conflict that the decorator removes is not an error; the conflict diagnostic has no "previous specification" note |
+| Parameters of a decorated function template | `parameters_of(template)` gives the pattern's parameters under `-fmetaclass` |
+| Errors | hard errors at the call, as for the other open-entity operations |
+
+KNOWN_ISSUES 363, 368 (resolved), 386-393.
 
 
 ## std::meta::remove and std::meta::is_open

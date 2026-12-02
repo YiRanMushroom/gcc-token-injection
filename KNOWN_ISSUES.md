@@ -2198,10 +2198,11 @@ Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
 362. **set_body needs a definition at namespace scope**: a function only
    declared at namespace scope cannot get a body (members of a class being
    defined can). Lambda call operators are not supported.
-363. **set_initializer**: not for static data members with an in-class
+363. ~~**set_initializer**: not for static data members with an in-class
    initializer (member decorators run after it is parsed), not for static
    data member template specializations, not for members of class template
-   specializations, not for default arguments.
+   specializations, not for default arguments.~~ Resolved on branch
+   `set-init-2`; what remains: 370-377.
 364. **Specializations need the template's definition**: set_body on a
    specialization whose template is only declared is an error (the new
    body is parsed by `instantiate_body`, which is not reached without a
@@ -2220,8 +2221,9 @@ Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
    with a `<` followed by a comma is cut where GCC would cut a default
    member initializer.
 368. **initializer_tokens_of** records the initializer of every variable
-   (with `-ftoken-reflections`, a hash entry per variable); static data
-   members initialized in the class are not recorded (throws).
+   (with `-ftoken-reflections`, a hash entry per variable). ~~Static data
+   members initialized in the class are not recorded (throws).~~ Recorded
+   since branch `set-init-2`.
 369. **A decorator cannot read the value of the variable it decorates**
    (decorators run before the initializer) and `type_of` of an `auto`
    variable throws there.
@@ -2259,3 +2261,45 @@ Branch `set-body` (IMPLEMENTATION_NOTES "set_body and set_initializer").
 377. **`cp_deannotate_entity` has no caller** since deannotate was dropped
      and the open-entity pipeline stopped re-applying removals; kept as
      the brief asked.
+
+## set_initializer: static data members, specializations, default arguments (2026-12-02)
+
+Branch `set-init-2` (IMPLEMENTATION_NOTES "set_initializer: static data
+members, specializations, default arguments").
+
+386. **Static data members without an in-class initializer** are still
+   decorated after their member-declaration: set_initializer cannot add an
+   in-class initializer to `@d static inline int x;` ("is not open").
+387. **Specializations are frozen once instantiated**: the initializer of a
+   static data member of a class template specialization can be set until
+   it is instantiated (a use as a constant earlier in the class, e.g. an
+   array bound, instantiates it before the member decorators run); the
+   NSDMI of a specialization only while the specialization is being
+   instantiated (after `finish_struct_1`: "already parsed"), although GCC
+   instantiates NSDMIs lazily. A static data member of a specialization
+   whose template has no definition never uses the initializer that was
+   set (nothing instantiates it).
+388. **No per-specialization default arguments**: set_initializer on a
+   parameter of a specialization (function template decorated after its
+   template-head, member function of a class template specialization) is
+   an error; the default arguments are the template's.
+389. **Default arguments of a decorated function definition are parsed
+   after `start_function`**, in the function's parameter scope (the
+   decorators run there), not in the declarator; a lambda in such a default
+   argument is created in that scope (it works in the tests, no
+   difference was found). Default arguments of
+   a decorated declaration are not part of it while its decorators run
+   (they are added afterwards); the conflict with an earlier declaration is
+   reported at the decorated declaration, without the "previous
+   specification" note.
+390. **initializer_tokens_of(p)** throws for a default argument that comes
+   from an earlier declaration when the declaration being looked at is a
+   definition (the tokens are recorded per parameter declaration and a
+   definition replaces the parameters).
+391. **Removing the initializer of a static data member template** decorated
+   before its template-head does not diagnose a `constexpr` member without
+   initializer at the template (the specializations do).
+392. **parameters_of a function template** gives its pattern's parameters
+   with `-fmetaclass` (needed by decorators before the template-head), an
+   extension of P2996.
+393. **Decorators directly on parameters** are still not supported.

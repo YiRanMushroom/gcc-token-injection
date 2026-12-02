@@ -934,11 +934,38 @@ static cp_token *open_var_first, *open_var_last;
 static GTY(()) hash_map<tree, tree> *set_body_pending;
 static GTY(()) hash_map<tree, tree> *set_init_pending;
 
+/* set_initializer on function parameters (default arguments).  The
+   default arguments written in the declarator of a decorated function
+   declared outside a class are saved, not parsed (DEFERRED_PARSE), and
+   taken out of the declarator before the function is declared
+   (cp_decorated_strip_defargs) into STRIPPED_DEFARGS (one element per
+   parameter: null or the DEFERRED_PARSE); while its decorators run,
+   OPEN_DEFARGS_FN is the function and OPEN_DEFARGS its default arguments,
+   which set_initializer changes; afterwards they are added to the function
+   and parsed (cp_decorated_add_defargs).  */
+static tree open_defargs_fn;
+static GTY(()) vec<tree, va_gc> *open_defargs;
+static GTY(()) vec<tree, va_gc> *stripped_defargs;
+static bool stripped_defargs_p;
+/* A parameter whose default argument set_initializer set or removed ->
+   the location of the call (the note "initializer set here").  */
+static GTY(()) hash_map<tree, tree> *defarg_set_sites;
+
 static const cp_token *cp_body_compound_start (const cp_token *,
 					       const cp_token *,
 					       const cp_token **);
 static cp_token *cp_parser_initializer_extent (cp_parser *);
 static bool cp_var_spec_open_p (tree);
+static void cp_parser_static_member_initializer (cp_parser *, tree, tree);
+static bool cp_decorated_defer_defargs_p (cp_parser *, bool);
+static void cp_decorated_strip_defargs (const cp_declarator *);
+static void cp_decorated_add_defargs (cp_parser *, tree, vec<tree, va_gc> *,
+				      location_t);
+static void cp_note_defargs_set (tree);
+static bool cp_set_default_argument (location_t, tree, tree);
+static bool cp_spec_field_open_p (tree);
+static tree cp_parm_default_arg (tree);
+static int cp_defargs_open_kind (tree);
 
 /* Decorators: a decorated entity -> its declaration as written (a
    TOKEN_SEQ), for std::meta::declaration_tokens_of.  The key is the main
@@ -955,6 +982,7 @@ static tree cp_metaclass_written (cp_token *, cp_token *, location_t);
 static void cp_decorated_register_template_member (tree, tree, tree,
 						   location_t);
 static decorator_pending *cp_decorated_take (cp_token *);
+static decorator_pending *cp_decorated_take_member (void);
 static void cp_decorators_run (cp_parser *, decorator_pending *, tree);
 static void cp_decorated_class_closing (cp_parser *, tree,
 					decorator_pending *);
@@ -15705,7 +15733,7 @@ token_reflection_of (location_t loc, tree decl, int kind)
   if (!token_refl_ranges)
     return NULL_TREE;
   tree r = NULL_TREE, where = NULL_TREE;
-  if (kind == 0)
+  if (kind == 0 || kind == 12)
     {
       tree fn = DECL_CONTEXT (decl);
       int idx = 0;
@@ -15752,6 +15780,9 @@ token_reflection_of (location_t loc, tree decl, int kind)
     }
   if (kind == 0 || kind == 5 || kind == 11)
     return token_refl_build (loc, first, last);
+  if (kind == 12)
+    /* A default argument with its `=', which precedes the range.  */
+    return token_refl_build (loc, first - 1, last);
   cp_token *tok = &(*token_refl_pristine)[first];
   if (kind == 1)
     /* `= e' gives e, `{ ... }' gives the braces too.  */
@@ -37323,9 +37354,13 @@ cp_parser_init_declarator (cp_parser* parser,
 							declarator,
 							prefix_attributes);
 	  else
-	    decl =
-	      (cp_parser_function_definition_from_specifiers_and_declarator
-	       (parser, decl_specifiers, prefix_attributes, declarator));
+	    {
+	      if (cp_decorated_defer_defargs_p (parser, false))
+		cp_decorated_strip_defargs (declarator);
+	      decl =
+		(cp_parser_function_definition_from_specifiers_and_declarator
+		 (parser, decl_specifiers, prefix_attributes, declarator));
+	    }
 
 	  if (decl != error_mark_node && DECL_STRUCT_FUNCTION (decl))
 	    {
@@ -37518,6 +37553,8 @@ cp_parser_init_declarator (cp_parser* parser,
     {
       if (parser->in_unbraced_linkage_specification_p)
 	decl_specifiers->storage_class = sc_extern;
+      if (!range_for_decl_p && cp_decorated_defer_defargs_p (parser, false))
+	cp_decorated_strip_defargs (declarator);
       decl = start_decl (declarator, decl_specifiers,
 			 range_for_decl_p? SD_INITIALIZED : is_initialized,
 			 attributes, prefix_attributes, &pushed_scope);
@@ -37564,10 +37601,13 @@ cp_parser_init_declarator (cp_parser* parser,
      only scanned for initializer_tokens_of.  */
   bool init_replaced = false;
   cp_token *init_first = parser->lexer->next_token;
-  if (decorator_pending_decl && !member_p && decl && decl != error_mark_node
+  if (decorator_pending_decl && decl && decl != error_mark_node
       && VAR_P (decl) && !range_for_decl_p
       && !cp_parser_uncommitted_to_tentative_parse_p (parser))
-    if (decorator_pending *p = cp_decorated_take (NULL))
+    /* Also a static data member template initialized in its class (a
+       member: start_initialized_static_member above).  */
+    if (decorator_pending *p = (member_p ? cp_decorated_take_member ()
+				: cp_decorated_take (NULL)))
       {
 	cp_token *last = (is_initialized ? cp_parser_initializer_extent (parser)
 			  : init_first);
@@ -37658,7 +37698,7 @@ cp_parser_init_declarator (cp_parser* parser,
 	}
     }
   /* For std::meta::initializer_tokens_of.  */
-  if (is_initialized && !member_p && decl && VAR_P (decl))
+  if (is_initialized && decl && VAR_P (decl))
     cp_parser_note_tokens (decl, init_first, parser->lexer->next_token);
   if (init_replaced)
     {
@@ -37779,7 +37819,24 @@ cp_parser_init_declarator (cp_parser* parser,
       && !range_for_decl_p
       && !cp_parser_uncommitted_to_tentative_parse_p (parser))
     if (decorator_pending *p = cp_decorated_take (NULL))
-      cp_decorators_run (parser, p, decl);
+      {
+	/* A function: its default arguments wait for the decorators.  */
+	tree fn = STRIP_TEMPLATE (decl);
+	vec<tree, va_gc> *defs = NULL;
+	bool fn_p = stripped_defargs_p && TREE_CODE (fn) == FUNCTION_DECL;
+	if (fn_p)
+	  defs = stripped_defargs;
+	stripped_defargs = NULL;
+	stripped_defargs_p = false;
+	{
+	  temp_override<tree> o1 (open_defargs_fn, fn_p ? fn : NULL_TREE);
+	  temp_override<vec<tree, va_gc> *> o2 (open_defargs, defs);
+	  cp_decorators_run (parser, p, decl);
+	  defs = open_defargs;
+	}
+	if (fn_p)
+	  cp_decorated_add_defargs (parser, fn, defs, declarator->id_loc);
+      }
 
   return decl;
 }
@@ -40070,6 +40127,12 @@ cp_parser_parameter_declaration (cp_parser *parser,
 	  && !LAMBDA_TYPE_P (current_class_type))
 	default_argument = cp_parser_cache_defarg (parser, /*nsdmi=*/false);
 
+      /* set_initializer: the default arguments of a decorated function
+	 declared outside a class wait for its decorators.  */
+      else if (!template_parm_p
+	       && cp_decorated_defer_defargs_p (parser, /*parm_p=*/true))
+	default_argument = cp_parser_cache_defarg (parser, /*nsdmi=*/false);
+
       /* A constrained-type-specifier may declare a type
 	 template-parameter.  */
       else if (declares_constrained_type_template_parameter (type))
@@ -41253,6 +41316,19 @@ cp_decorated_take (cp_token *key)
   if (!p)
     return NULL;
   if (key ? p->class_key != key : (p->class_key || p->where == 1))
+    return NULL;
+  decorator_pending_decl = NULL;
+  return p;
+}
+
+/* Take the decorators that wait for the member-declaration being parsed
+   (a static data member initialized in its class), or null.  */
+
+static decorator_pending *
+cp_decorated_take_member (void)
+{
+  decorator_pending *p = decorator_pending_decl;
+  if (!p || p->where != 1 || p->class_key)
     return NULL;
   decorator_pending_decl = NULL;
   return p;
@@ -43680,7 +43756,13 @@ cp_entity_open_p (tree h)
   if (VAR_P (h))
     return h == open_var_decl || cp_var_spec_open_p (h);
   if (TREE_CODE (h) == FIELD_DECL)
-    return cp_field_open_p (h);
+    return cp_field_open_p (h) || cp_spec_field_open_p (h);
+  if (TREE_CODE (h) == PARM_DECL)
+    {
+      tree fn = DECL_CONTEXT (maybe_update_function_parm (h));
+      return fn && TREE_CODE (fn) == FUNCTION_DECL
+	     && cp_defargs_open_kind (fn) != 0;
+    }
   return false;
 }
 
@@ -43900,7 +43982,8 @@ cp_set_body_instantiate (tree d, tree tmpl, tree args)
   return true;
 }
 
-/* Whether V is a specialization of a variable template at namespace scope
+/* Whether V is a specialization of a variable template (at namespace or
+   class scope) or a static data member of a class template specialization
    whose definition has not been instantiated (set_initializer gives the
    initializer it will be instantiated with).  */
 
@@ -43910,7 +43993,7 @@ cp_var_spec_open_p (tree v)
   return (DECL_LANG_SPECIFIC (v) && DECL_TEMPLATE_INFO (v)
 	  && DECL_TEMPLATE_INSTANTIATION (v)
 	  && !DECL_TEMPLATE_INSTANTIATED (v)
-	  && DECL_NAMESPACE_SCOPE_P (v)
+	  && (DECL_NAMESPACE_SCOPE_P (v) || DECL_CLASS_SCOPE_P (v))
 	  && !uses_template_parms (DECL_TI_ARGS (v)));
 }
 
@@ -43938,8 +44021,12 @@ cp_set_init_instantiate (tree d, tree tmpl, tree args, tree *init,
 
   ++function_depth;
   push_deferring_access_checks (dk_no_deferred);
+  /* A static data member: its class is the current scope already
+     (instantiate_body).  */
+  bool member_p = DECL_CLASS_SCOPE_P (d);
   tree ns = decl_namespace_context (d);
-  push_nested_namespace (ns);
+  if (!member_p)
+    push_nested_namespace (ns);
   begin_scope (sk_block, NULL_TREE);
   cp_bind_template_parms (DECL_TEMPLATE_PARMS (tmpl), args);
 
@@ -43975,7 +44062,8 @@ cp_set_init_instantiate (tree d, tree tmpl, tree args, tree *init,
   injection_parser_frames = f->prev;
 
   poplevel (0, 0, 0);
-  pop_nested_namespace (ns);
+  if (!member_p)
+    pop_nested_namespace (ns);
   pop_deferring_access_checks ();
   --function_depth;
   return true;
@@ -43990,23 +44078,22 @@ cp_set_initializer (location_t loc, tree h, tree seq)
   vec<cp_token, va_gc> *toks = TOKEN_SEQ_TOKENS (seq);
   const cp_token *t0 = vec_safe_is_empty (toks) ? NULL : &(*toks)[0];
   if (v != error_mark_node && TREE_CODE (v) == PARM_DECL)
-    {
-      error_at (loc, "%<set_initializer%> on a function parameter (a "
-		"default argument) is not supported");
-      return false;
-    }
+    return cp_set_default_argument (loc, maybe_update_function_parm (v), seq);
   if (v == error_mark_node || (!VAR_P (v) && TREE_CODE (v) != FIELD_DECL))
     {
-      error_at (loc, "%<set_initializer%> applies to a variable or a "
-		"non-static data member");
+      error_at (loc, "%<set_initializer%> applies to a variable, a "
+		"non-static data member or a function parameter");
       return false;
     }
+  /* A brace-or-equal-initializer for a member declared in its class.  */
+  bool in_class = (TREE_CODE (v) == FIELD_DECL
+		   || (v == open_var_decl && DECL_CLASS_SCOPE_P (v)));
   if (t0 && t0->type != CPP_EQ && t0->type != CPP_OPEN_BRACE
-      && (t0->type != CPP_OPEN_PAREN || TREE_CODE (v) == FIELD_DECL))
+      && (t0->type != CPP_OPEN_PAREN || in_class))
     {
       error_at (loc, "the initializer given to %<set_initializer%> must "
 		"begin with %<=%>%s or %<{%>",
-		TREE_CODE (v) == FIELD_DECL ? "" : ", %<(%>");
+		in_class ? "" : ", %<(%>");
       return false;
     }
   if (VAR_P (v))
@@ -44028,17 +44115,30 @@ cp_set_initializer (location_t loc, tree h, tree seq)
       set_init_pending->put (v, build_tree_list (size_int (loc), seq));
       return true;
     }
+  if (cp_spec_field_open_p (v))
+    {
+      /* A member of a class template specialization being instantiated:
+	 its default member initializer is instantiated when it is needed
+	 (maybe_instantiate_nsdmi_init); from now on it is parsed from SEQ
+	 (cp_set_nsdmi_instantiate).  */
+      if (!set_init_pending)
+	set_init_pending = hash_map<tree, tree>::create_ggc (16);
+      set_init_pending->put (v, build_tree_list (size_int (loc), seq));
+      if (!t0)
+	DECL_INITIAL (v) = NULL_TREE;
+      else
+	{
+	  if (!DECL_LANG_SPECIFIC (v))
+	    retrofit_lang_decl (v);
+	  DECL_INITIAL (v) = void_node;
+	}
+      return true;
+    }
   if (!cp_field_open_p (v))
     {
       auto_diagnostic_group d;
-      tree ctx = DECL_CONTEXT (v);
-      if (CLASS_TYPE_P (ctx) && CLASSTYPE_TEMPLATE_INSTANTIATION (ctx)
-	  && TYPE_BEING_DEFINED (ctx))
-	error_at (loc, "%<set_initializer%> on a member of a class template "
-		  "specialization is not supported");
-      else
-	error_at (loc, "the default member initializer of %qD has already "
-		  "been parsed (its class is complete)", v);
+      error_at (loc, "the default member initializer of %qD has already "
+		"been parsed (its class is complete)", v);
       inform (DECL_SOURCE_LOCATION (v), "%qD declared here", v);
       return false;
     }
@@ -44087,6 +44187,15 @@ cp_set_initializer (location_t loc, tree h, tree seq)
 tree
 cp_initializer_tokens (location_t loc, tree v)
 {
+  if (TREE_CODE (v) == PARM_DECL)
+    {
+      /* A default argument: `= e'.  */
+      if (tree t = token_reflection_of (loc, v, 12))
+	return t;
+      if (!cp_parm_default_arg (v))
+	return build_token_seq_reflection (loc, NULL);
+      return NULL_TREE;
+    }
   if (set_init_pending)
     if (set_init_pending->get (v))
       return token_reflection_of (loc, v, 11);
@@ -44103,6 +44212,540 @@ cp_initializer_tokens (location_t loc, tree v)
   if (!DECL_INITIAL (v) && !(VAR_P (v) && DECL_INITIALIZED_P (v)))
     return build_token_seq_reflection (loc, NULL);
   return NULL_TREE;
+}
+
+/* set_initializer on static data members initialized in their class, on
+   members of class template specializations and on function parameters
+   (IMPLEMENTATION_NOTES.md, "set_initializer: static data members,
+   specializations, default arguments").  */
+
+/* The in-class initializer of the static data member DECL (begun with
+   start_initialized_static_member) is next, `=' or `{': run the
+   decorators of DECL that wait (as for a variable: before the initializer
+   is parsed, set_initializer may replace it), parse the initializer or the
+   one set_initializer gave, and finish DECL.  */
+
+static void
+cp_parser_static_member_initializer (cp_parser *parser, tree decl,
+				     tree asm_specification)
+{
+  cp_token *init_first = parser->lexer->next_token;
+  bool replaced = false, removed = false;
+  location_t site = UNKNOWN_LOCATION;
+  decorator_pending *p = NULL;
+  if (decl != error_mark_node && VAR_P (decl))
+    p = cp_decorated_take_member ();
+  if (p)
+    {
+      cp_token *last = cp_parser_initializer_extent (parser);
+      {
+	temp_override<tree> o1 (open_var_decl, decl);
+	temp_override<cp_token *> o2 (open_var_first, init_first);
+	temp_override<cp_token *> o3 (open_var_last, last);
+	cp_decorators_run (parser, p, decl);
+      }
+      if (tree *e = set_init_pending ? set_init_pending->get (decl) : NULL)
+	{
+	  tree seq = TREE_VALUE (*e);
+	  site = tree_to_uhwi (TREE_PURPOSE (*e));
+	  set_init_pending->remove (decl);
+	  while (parser->lexer->next_token < last)
+	    cp_lexer_consume_token (parser->lexer);
+	  cp_token_cache *cache = NULL;
+	  if (!vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
+	    cache = cp_materialize_injection (seq, site, false);
+	  if (cache)
+	    {
+	      injected_buffers->last ().set_what = 2;
+	      cp_parser_push_lexer_for_tokens (parser, cache);
+	      replaced = true;
+	      init_first = parser->lexer->next_token;
+	    }
+	  else
+	    {
+	      removed = true;
+	      init_first = parser->lexer->next_token;
+	    }
+	}
+    }
+  tree initializer = NULL_TREE;
+  if (!removed)
+    {
+      if (decl != error_mark_node)
+	start_lambda_scope (decl);
+      if (!cp_lexer_next_token_is (parser->lexer, CPP_EQ))
+	initializer = cp_parser_initializer (parser);
+      else if (cxx_dialect >= cxx11)
+	{
+	  cp_lexer_consume_token (parser->lexer);
+	  initializer = cp_parser_initializer_clause (parser);
+	}
+      else
+	initializer = cp_parser_constant_initializer (parser);
+      if (decl != error_mark_node)
+	finish_lambda_scope ();
+    }
+  /* For std::meta::initializer_tokens_of.  */
+  if (decl != error_mark_node)
+    cp_parser_note_tokens (decl, init_first, parser->lexer->next_token);
+  if (replaced)
+    {
+      cp_parser_require_end_of_injection (parser);
+      cp_parser_pop_lexer (parser);
+    }
+  if (!removed)
+    {
+      finish_initialized_static_member (decl, initializer,
+					asm_specification);
+      return;
+    }
+  /* set_initializer removed the initializer.  */
+  DECL_INITIALIZED_IN_CLASS_P (decl) = false;
+  int errs = errorcount;
+  if (DECL_DECLARED_CONSTEXPR_P (decl))
+    error_at (DECL_SOURCE_LOCATION (decl), "%<constexpr%> static data "
+	      "member %qD must have an initializer", decl);
+  else
+    finish_static_data_member_decl (decl, NULL_TREE,
+				    /*init_const_expr_p=*/true,
+				    asm_specification, LOOKUP_IMPLICIT);
+  if (errorcount > errs)
+    inform (site, "initializer set here");
+}
+
+/* Whether FIELD is a non-static data member of a class template
+   specialization being instantiated (the decorators of its members run,
+   cp_decorated_class_open) whose default member initializer has not been
+   instantiated.  */
+
+static bool
+cp_spec_field_open_p (tree field)
+{
+  tree ctx = DECL_CONTEXT (field);
+  tree init = DECL_INITIAL (field);
+  return (ctx && CLASS_TYPE_P (ctx) && CLASSTYPE_TEMPLATE_INSTANTIATION (ctx)
+	  && TYPE_BEING_DEFINED (ctx) && !COMPLETE_TYPE_P (ctx)
+	  && (!init || init == void_node));
+}
+
+/* Whether set_initializer gave DECL, a specialization not instantiated
+   yet (a member of a class template specialization, a variable template
+   specialization), its own initializer (maybe_instantiate_nsdmi_init,
+   regenerate_decl_from_template).  */
+
+bool
+cp_set_init_pending_p (tree member)
+{
+  return set_init_pending && set_init_pending->get (member);
+}
+
+/* The default member initializer set_initializer gave MEMBER, a member of
+   a class template specialization (cp_set_init_pending_p), parsed now, in the
+   scope of its class with `this' (maybe_instantiate_nsdmi_init), the names
+   of the template parameters bound to the arguments.  */
+
+tree
+cp_set_nsdmi_instantiate (tree member)
+{
+  tree *e = set_init_pending->get (member);
+  tree seq = TREE_VALUE (*e);
+  location_t site = tree_to_uhwi (TREE_PURPOSE (*e));
+  if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
+    return NULL_TREE;
+  cp_token_cache *cache = cp_materialize_injection (seq, site, false);
+  if (!cache)
+    return error_mark_node;
+  injected_buffers->last ().set_what = 2;
+
+  /* No garbage collection under our callers.  */
+  ++function_depth;
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
+  cp_lexer_note_injection (lexer);
+  cp_parser *p = cp_parser_new (lexer);
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+  cp_lexer_set_source_position_from_token (lexer->next_token);
+
+  /* The parameters and arguments as instantiate_class_template has
+     them.  */
+  tree type = DECL_CONTEXT (member);
+  tree parms = NULL_TREE, targs = NULL_TREE;
+  tree templ = most_general_template (CLASSTYPE_TI_TEMPLATE (type));
+  tree t = most_specialized_partial_spec (type, tf_none);
+  if (t && t != error_mark_node)
+    {
+      parms = DECL_TEMPLATE_PARMS (TI_TEMPLATE (t));
+      targs = TI_ARGS (t);
+    }
+  else if (templ && TREE_CODE (templ) == TEMPLATE_DECL)
+    {
+      parms = DECL_TEMPLATE_PARMS (templ);
+      targs = CLASSTYPE_TI_ARGS (type);
+    }
+  if (parms)
+    {
+      begin_scope (sk_block, NULL_TREE);
+      cp_bind_template_parms (parms, targs);
+    }
+
+  tree init = cp_parser_initializer (p);
+  if (BRACE_ENCLOSED_INITIALIZER_P (init))
+    maybe_warn_cpp0x (CPP0X_INITIALIZER_LISTS);
+  cp_parser_require_end_of_injection (p);
+  if (parms)
+    poplevel (0, 0, 0);
+
+  pop_unparsed_function_queues (p);
+  cp_lexer_forget_injection (lexer);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+  --function_depth;
+  return init;
+}
+
+/* Default arguments.  */
+
+/* Whether the default arguments of the parameter-declaration-clause being
+   parsed wait for the decorators of a function declared outside a class
+   (they are saved, not parsed).  PARM_P: asked by a parameter-declaration
+   (otherwise before the declaration, cp_decorated_strip_defargs).  */
+
+static bool
+cp_decorated_defer_defargs_p (cp_parser *parser, bool parm_p)
+{
+  decorator_pending *p = decorator_pending_decl;
+  return (p && p->where != 1 && !p->class_key && parser->lexer == p->lexer
+	  && (!parm_p || parser->default_arg_ok_p));
+}
+
+/* The function declarator in DECLARATOR (of a declaration whose default
+   arguments were saved, cp_decorated_defer_defargs_p) is about to declare
+   the function: take the saved default arguments out of it, into
+   STRIPPED_DEFARGS, so that the declaration has none until its decorators
+   ran (cp_decorated_add_defargs).  */
+
+static void
+cp_decorated_strip_defargs (const cp_declarator *declarator)
+{
+  stripped_defargs = NULL;
+  stripped_defargs_p = false;
+  const cp_declarator *d = declarator;
+  while (d && !(d->kind == cdk_function && d->declarator
+		&& d->declarator->kind == cdk_id))
+    {
+      if (d->kind == cdk_id || d->kind == cdk_decomp || d->kind == cdk_error)
+	return;
+      d = d->declarator;
+    }
+  if (!d || d->u.function.parameters == error_mark_node)
+    return;
+  vec<tree, va_gc> *v = NULL;
+  for (tree p = d->u.function.parameters;
+       p && p != void_list_node && p != explicit_void_list_node;
+       p = TREE_CHAIN (p))
+    {
+      tree a = TREE_PURPOSE (p);
+      if (a && TREE_CODE (a) == DEFERRED_PARSE)
+	TREE_PURPOSE (p) = NULL_TREE;
+      else
+	a = NULL_TREE;
+      vec_safe_push (v, a);
+    }
+  stripped_defargs = v;
+  stripped_defargs_p = true;
+}
+
+/* FNTYPE with the parameter types (and default arguments) ARGS.  */
+
+static tree
+cp_fntype_with_args (tree fntype, tree args)
+{
+  tree ret = TREE_TYPE (fntype);
+  tree t;
+  if (TREE_CODE (fntype) == FUNCTION_TYPE)
+    {
+      t = build_function_type (ret, args,
+			       TYPE_NO_NAMED_ARGS_STDARG_P (fntype));
+      t = apply_memfn_quals (t, type_memfn_quals (fntype));
+    }
+  else
+    t = build_method_type_directly (class_of_this_parm (fntype), ret,
+				    TREE_CHAIN (args));
+  if (tree attrs = TYPE_ATTRIBUTES (fntype))
+    t = cp_build_type_attribute_variant (t, attrs);
+  return cxx_copy_lang_qualifiers (t, fntype);
+}
+
+/* Give the function FN the default argument DEF (null: none) for its
+   parameter I (counted from the first after `this'), by a new type.  */
+
+static void
+cp_fn_set_defarg (tree fn, unsigned i, tree def)
+{
+  tree fntype = TREE_TYPE (fn);
+  tree args = TYPE_ARG_TYPES (fntype);
+  unsigned skip = TREE_CODE (fntype) == METHOD_TYPE;
+  tree head = NULL_TREE, *tail = &head;
+  unsigned n = 0;
+  for (tree a = args; a; a = TREE_CHAIN (a), ++n)
+    {
+      if (a == void_list_node)
+	{
+	  *tail = a;
+	  break;
+	}
+      *tail = tree_cons (n == i + skip ? def : TREE_PURPOSE (a),
+			 TREE_VALUE (a), NULL_TREE);
+      tail = &TREE_CHAIN (*tail);
+    }
+  tree t = cp_fntype_with_args (fntype, head);
+  TREE_TYPE (fn) = t;
+  if (DECL_LANG_SPECIFIC (fn) && DECL_TEMPLATE_INFO (fn))
+    {
+      tree tmpl = DECL_TI_TEMPLATE (fn);
+      if (TREE_CODE (tmpl) == TEMPLATE_DECL
+	  && DECL_TEMPLATE_RESULT (tmpl) == fn)
+	TREE_TYPE (tmpl) = t;
+    }
+}
+
+/* The position of the parameter PARM among the parameters of its function
+   after `this', or -1.  */
+
+static int
+cp_parm_index (tree parm)
+{
+  tree fn = DECL_CONTEXT (parm);
+  if (!fn || TREE_CODE (fn) != FUNCTION_DECL)
+    return -1;
+  int i = 0;
+  for (tree p = FUNCTION_FIRST_USER_PARM (fn); p; p = DECL_CHAIN (p), ++i)
+    if (p == parm)
+      return i;
+  return -1;
+}
+
+/* The default argument of PARM as it is now: null, a DEFERRED_PARSE or
+   the parsed expression.  */
+
+static tree
+cp_parm_default_arg (tree parm)
+{
+  tree fn = DECL_CONTEXT (parm);
+  int i = cp_parm_index (parm);
+  if (i < 0)
+    return NULL_TREE;
+  if (fn == open_defargs_fn && (unsigned) i < vec_safe_length (open_defargs)
+      && (*open_defargs)[i])
+    return (*open_defargs)[i];
+  tree a = FUNCTION_FIRST_USER_PARMTYPE (fn);
+  for (int n = 0; a && n < i; ++n)
+    a = TREE_CHAIN (a);
+  return a && a != void_list_node ? TREE_PURPOSE (a) : NULL_TREE;
+}
+
+/* std::meta::has_default_argument (PARM) while the decorators of its
+   function run (cp_decorated_add_defargs has not given the function its
+   default arguments yet).  */
+
+bool
+cp_open_default_argument_p (tree parm)
+{
+  return (DECL_CONTEXT (parm) == open_defargs_fn
+	  && cp_parm_default_arg (parm) != NULL_TREE);
+}
+
+/* How the default arguments of FN can still be set: 1 its decorators run
+   (a function declared outside a class, cp_decorated_add_defargs), 2 it is
+   a member function of a class being defined (its default arguments are
+   parsed at the end of the outermost class); 0 neither.  */
+
+static int
+cp_defargs_open_kind (tree fn)
+{
+  if (fn == open_defargs_fn)
+    return 1;
+  if (TREE_CODE (fn) != FUNCTION_DECL || !DECL_CLASS_SCOPE_P (fn)
+      || (DECL_LANG_SPECIFIC (fn) && DECL_TEMPLATE_INFO (fn)
+	  && DECL_TEMPLATE_INSTANTIATION (fn)))
+    return 0;
+  tree ctx = DECL_CONTEXT (fn);
+  return (CLASS_TYPE_P (ctx) && TYPE_BEING_DEFINED (ctx)
+	  && !COMPLETE_TYPE_P (ctx)
+	  && !CLASSTYPE_TEMPLATE_INSTANTIATION (ctx)
+	  && !injection_parser_frames
+	  && the_parser && !vec_safe_is_empty (the_parser->unparsed_queues))
+	 ? 2 : 0;
+}
+
+/* std::meta::set_initializer (PARM, SEQ), called at LOC: the default
+   argument of the function parameter PARM.  */
+
+static bool
+cp_set_default_argument (location_t loc, tree parm, tree seq)
+{
+  tree fn = DECL_CONTEXT (parm);
+  int i = cp_parm_index (parm);
+  if (i < 0)
+    {
+      error_at (loc, "%<set_initializer%> applies to a variable, a "
+		"non-static data member or a function parameter");
+      return false;
+    }
+  vec<cp_token, va_gc> *toks = TOKEN_SEQ_TOKENS (seq);
+  const cp_token *t0 = vec_safe_is_empty (toks) ? NULL : &(*toks)[0];
+  if (t0 && t0->type != CPP_EQ)
+    {
+      error_at (loc, "the default argument given to %<set_initializer%> "
+		"must begin with %<=%>");
+      return false;
+    }
+  if (i == 0 && DECL_XOBJ_MEMBER_FUNCTION_P (fn))
+    {
+      error_at (loc, "an explicit object parameter cannot have a default "
+		"argument");
+      return false;
+    }
+  int how = cp_defargs_open_kind (fn);
+  if (!how)
+    {
+      auto_diagnostic_group d;
+      tree ctx = DECL_CONTEXT (fn);
+      if ((DECL_LANG_SPECIFIC (fn) && DECL_TEMPLATE_INFO (fn)
+	   && DECL_TEMPLATE_INSTANTIATION (fn))
+	  || (CLASS_TYPE_P (ctx) && CLASSTYPE_TEMPLATE_INSTANTIATION (ctx)))
+	error_at (loc, "%<set_initializer%> on a parameter of the "
+		  "specialization %qD is not supported (its default "
+		  "arguments are those of its template)", fn);
+      else
+	error_at (loc, "the default arguments of %qD have already been "
+		  "parsed", fn);
+      inform (DECL_SOURCE_LOCATION (fn), "%qD declared here", fn);
+      return false;
+    }
+  tree def = NULL_TREE;
+  if (t0)
+    {
+      cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+      if (!cache)
+	return false;
+      injected_buffers->last ().set_what = 2;
+      def = make_node (DEFERRED_PARSE);
+      DEFPARSE_TOKENS (def) = cache;
+      DEFPARSE_INSTANTIATIONS (def) = NULL;
+      /* default_argument_of: the tokens after the `='.  */
+      cp_parser_note_tokens (parm, cache->first + 1, cache->last);
+    }
+  else if (token_refl_ranges)
+    token_refl_ranges->remove (parm);
+  if (!defarg_set_sites)
+    defarg_set_sites = hash_map<tree, tree>::create_ggc (16);
+  defarg_set_sites->put (parm, size_int (loc));
+  if (how == 1)
+    {
+      if ((unsigned) i < vec_safe_length (open_defargs))
+	(*open_defargs)[i] = def;
+      return true;
+    }
+  /* A member function of a class being defined: its default arguments are
+     parsed with the other ones at the end of the outermost class.  */
+  cp_fn_set_defarg (fn, i, def);
+  if (def)
+    {
+      cp_parser *parser = the_parser;
+      bool queued = false;
+      for (cp_default_arg_entry &e : unparsed_funs_with_default_args)
+	if (e.decl == fn)
+	  queued = true;
+      if (!queued)
+	{
+	  cp_default_arg_entry entry = {DECL_CONTEXT (fn), fn};
+	  vec_safe_push (unparsed_funs_with_default_args, entry);
+	}
+    }
+  return true;
+}
+
+/* After the decorators of FN, a function declared outside a class at LOC:
+   give it the default arguments DEFS (from its declarator or
+   set_initializer, cp_decorated_strip_defargs) and parse them.  A default
+   argument for a parameter that has one from an earlier declaration is an
+   error.  */
+
+static void
+cp_decorated_add_defargs (cp_parser *parser, tree fn,
+			  vec<tree, va_gc> *defs, location_t loc)
+{
+  if (!defs || TREE_CODE (fn) != FUNCTION_DECL)
+    return;
+  tree fntype = TREE_TYPE (fn);
+  unsigned skip = TREE_CODE (fntype) == METHOD_TYPE;
+  tree head = NULL_TREE, *tail = &head;
+  bool any = false;
+  unsigned n = 0;
+  tree parm = FUNCTION_FIRST_USER_PARM (fn);
+  for (tree a = TYPE_ARG_TYPES (fntype); a; a = TREE_CHAIN (a), ++n)
+    {
+      if (a == void_list_node)
+	{
+	  *tail = a;
+	  break;
+	}
+      tree purpose = TREE_PURPOSE (a);
+      if (n >= skip && n - skip < defs->length ())
+	if (tree def = (*defs)[n - skip])
+	  {
+	    if (purpose)
+	      {
+		auto_diagnostic_group d;
+		error_at (loc, "default argument given for parameter %d of "
+			  "%q#D", n - skip + 1, fn);
+		if (parm)
+		  if (tree *s = (defarg_set_sites
+				 ? defarg_set_sites->get (parm) : NULL))
+		    inform (tree_to_uhwi (*s), "initializer set here");
+	      }
+	    else
+	      {
+		purpose = def;
+		any = true;
+	      }
+	  }
+      *tail = tree_cons (purpose, TREE_VALUE (a), NULL_TREE);
+      tail = &TREE_CHAIN (*tail);
+      if (n >= skip && parm)
+	parm = DECL_CHAIN (parm);
+    }
+  if (!any)
+    return;
+  tree t = cp_fntype_with_args (fntype, head);
+  TREE_TYPE (fn) = t;
+  if (DECL_LANG_SPECIFIC (fn) && DECL_TEMPLATE_INFO (fn))
+    {
+      tree tmpl = DECL_TI_TEMPLATE (fn);
+      if (TREE_CODE (tmpl) == TEMPLATE_DECL
+	  && DECL_TEMPLATE_RESULT (tmpl) == fn)
+	TREE_TYPE (tmpl) = t;
+    }
+  /* As the default arguments of a member function at the end of its
+     class (also checks that none is missing).  */
+  cp_parser_late_parsing_default_args (parser, fn);
+}
+
+/* An error was given about the default arguments of FN: the note
+   "initializer set here" for each that set_initializer set or removed.  */
+
+static void
+cp_note_defargs_set (tree fn)
+{
+  if (!defarg_set_sites || TREE_CODE (fn) != FUNCTION_DECL)
+    return;
+  for (tree p = FUNCTION_FIRST_USER_PARM (fn); p; p = DECL_CHAIN (p))
+    if (tree *s = defarg_set_sites->get (p))
+      inform (tree_to_uhwi (*s), "initializer set here");
 }
 
 /* Whether the member-declaration that is next is a friend declaration (a
@@ -46287,24 +46930,12 @@ cp_parser_member_declaration (cp_parser* parser)
 		      decl = start_initialized_static_member (declarator,
 							      &decl_specifiers,
 							      attributes);
-		      start_lambda_scope (decl);
-
-		      if (cxx_dialect >= cxx11)
-			{
-			  /* Don't require a constant rvalue in C++11, since we
-			     might want a reference constant.  We'll enforce
-			     constancy later.  */
-			  cp_lexer_consume_token (parser->lexer);
-			  /* Parse the initializer.  */
-			  initializer = cp_parser_initializer_clause (parser);
-			}
-		      else
-			/* Parse the initializer.  */
-			initializer = cp_parser_constant_initializer (parser);
-
-		      finish_lambda_scope ();
-		      finish_initialized_static_member (decl, initializer,
-							asm_specification);
+		      /* Don't require a constant rvalue in C++11, since we
+			 might want a reference constant.  We'll enforce
+			 constancy later.  Its decorators run before the
+			 initializer is parsed (set_initializer).  */
+		      cp_parser_static_member_initializer (parser, decl,
+							   asm_specification);
 		      decl_was_initialized_p = true;
 		    }
 		}
@@ -46320,11 +46951,8 @@ cp_parser_member_declaration (cp_parser* parser)
 		      decl = start_initialized_static_member (declarator,
 							      &decl_specifiers,
 							      attributes);
-		      start_lambda_scope (decl);
-		      initializer = cp_parser_initializer (parser);
-		      finish_lambda_scope ();
-		      finish_initialized_static_member (decl, initializer,
-							asm_specification);
+		      cp_parser_static_member_initializer (parser, decl,
+							   asm_specification);
 		      decl_was_initialized_p = true;
 		    }
 		}
@@ -51003,12 +51631,24 @@ cp_parser_function_definition_from_specifiers_and_declarator
 	    cp_token *body_first = parser->lexer->next_token;
 	    body_last = cp_parser_function_body_extent (parser);
 	    cp_parser_note_tokens (f, body_first, body_last);
+	    /* Its default arguments wait for the decorators.  */
+	    bool defs_p = stripped_defargs_p;
+	    vec<tree, va_gc> *defs = stripped_defargs;
+	    stripped_defargs = NULL;
+	    stripped_defargs_p = false;
 	    {
 	      temp_override<tree> o1 (open_fn_decl, f);
 	      temp_override<cp_token *> o2 (open_fn_first, body_first);
 	      temp_override<cp_token *> o3 (open_fn_last, body_last);
+	      temp_override<tree> o4 (open_defargs_fn,
+				      defs_p ? f : NULL_TREE);
+	      temp_override<vec<tree, va_gc> *> o5 (open_defargs, defs);
 	      cp_decorated_function_open (parser, p, f);
+	      defs = open_defargs;
 	    }
+	    if (defs_p)
+	      cp_decorated_add_defargs (parser, f, defs,
+					DECL_SOURCE_LOCATION (f));
 	    if (tree *e = set_body_pending ? set_body_pending->get (f) : NULL)
 	      {
 		new_body = TREE_VALUE (*e);
@@ -52396,7 +53036,10 @@ cp_parser_late_parsing_default_args (cp_parser *parser, tree fn)
   pop_defarg_context ();
 
   /* Make sure no default arg is missing.  */
+  int errs = errorcount;
   check_default_args (fn);
+  if (errorcount > errs)
+    cp_note_defargs_set (fn);
 
   /* Restore the state of local_variables_forbidden_p.  */
   parser->local_variables_forbidden_p = saved_local_variables_forbidden_p;
