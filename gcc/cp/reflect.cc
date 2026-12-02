@@ -3336,6 +3336,10 @@ eval_token_reflection (location_t loc, const constexpr_ctx *ctx, tree r,
       msg = "function has no body written in this translation unit";
       if (token_reflection_of (loc, r, 3))
 	return get_reflection_raw (loc, r, REFLECT_FUNCTION_BODY);
+      if (DECL_LANG_SPECIFIC (r) && DECL_PENDING_INLINE_P (r))
+	msg = concat ("the body of '", cxx_printable_name (r, 0),
+		      "' is not parsed at this point; member function "
+		      "bodies are parsed at the end of the class", NULL);
       break;
     case 5:
       ok = false;

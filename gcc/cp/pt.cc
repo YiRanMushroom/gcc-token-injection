@@ -18196,8 +18196,21 @@ tsubst (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	++cp_unevaluated_operand;
 	++c_inhibit_evaluation_warnings;
 
+	/* -fproc-macro: an unparenthesized macro call as the operand: the
+	   expansion is the operand, and whether it is an id-expression or
+	   a class member access is known when it has been parsed.  */
+	bool macro_p = (TREE_CODE (DECLTYPE_TYPE_EXPR (t)) == MACRO_EXPR_CALL
+			&& !processing_template_decl
+			&& !warning_suppressed_p (DECLTYPE_TYPE_EXPR (t),
+						  OPT_Wparentheses));
+	int saved_mode = cp_late_decltype_mode;
+	cp_late_decltype_mode = macro_p;
+
 	type = tsubst_expr (DECLTYPE_TYPE_EXPR (t), args,
 			    complain|tf_decltype, in_decl);
+
+	int macro_mode = cp_late_decltype_mode;
+	cp_late_decltype_mode = saved_mode;
 
 	--cp_unevaluated_operand;
 	--c_inhibit_evaluation_warnings;
@@ -18218,6 +18231,8 @@ tsubst (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 		 it produces an expression, it's not an id-expression or
 		 member access.  */
 	      id = false;
+	    if (macro_p && macro_mode >= 2)
+	      id = macro_mode == 2;
 	    type = finish_decltype_type (type, id, complain);
 	  }
 	return cp_build_qualified_type (type,

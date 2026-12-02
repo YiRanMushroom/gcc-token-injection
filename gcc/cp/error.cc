@@ -3278,7 +3278,25 @@ dump_expr (cxx_pretty_printer *pp, tree t, int flags)
       break;
 
     case MACRO_EXPR_CALL:
-      pp_string (pp, "<expression macro call>");
+      {
+	tree name, receiver, args;
+	bool arrow;
+	if (!cp_macro_call_parts (t, &name, &receiver, &args, &arrow))
+	  {
+	    pp_string (pp, "<statements that wait for the instantiation>");
+	    break;
+	  }
+	if (receiver)
+	  {
+	    print_token_seq (pp, receiver);
+	    pp_string (pp, arrow ? "->" : ".");
+	  }
+	pp_tree_identifier (pp, name);
+	pp_string (pp, "!(");
+	if (args)
+	  print_token_seq (pp, args);
+	pp_string (pp, ")");
+      }
       break;
 
     case REQUIRES_EXPR:
@@ -4554,6 +4572,8 @@ maybe_print_injection_context (diagnostics::text_sink &text_output)
   tree macro;
   struct site { location_t loc; tree macro; };
   auto_vec<site, 8> sites;
+  if (cp_macro_evaluating_name)
+    sites.safe_push ({ cp_macro_evaluating_site, cp_macro_evaluating_name });
   while (next_token_injection_site (&it, &loc, &macro))
     sites.safe_push ({ loc, macro });
   for (unsigned i = 0; i < sites.length (); ++i)

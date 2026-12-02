@@ -344,9 +344,15 @@ expansion_point_location (location_t location)
    earlier, at the "f" of "foo" at column 11.  The finish is at the "r"
    of "bar" at column 19.  */
 
+/* If set, called in place of the above (the C++ front end, with
+   -ftoken-injection: a range is not formed across a macro expansion).  */
+location_t (*make_location_hook) (location_t, location_t, location_t);
+
 location_t
 make_location (location_t caret, location_t start, location_t finish)
 {
+  if (make_location_hook)
+    return make_location_hook (caret, start, finish);
   return line_table->make_location (caret, start, finish);
 }
 

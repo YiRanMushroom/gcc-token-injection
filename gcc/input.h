@@ -86,6 +86,7 @@ extern location_t expansion_point_location (location_t);
 extern location_t input_location;
 
 extern location_t location_with_discriminator (location_t, int);
+extern location_t (*make_location_hook) (location_t, location_t, location_t);
 extern bool has_discriminator (location_t);
 extern int get_discriminator_from_loc (location_t);
 

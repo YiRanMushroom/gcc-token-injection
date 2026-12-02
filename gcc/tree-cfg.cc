@@ -1154,6 +1154,11 @@ assign_discriminator (location_t loc, unsigned int bb_id,
   bool existed;
   if ((unsigned) LOCATION_LINE (loc) >= -2U)
     return loc;
+  /* -ftoken-injection (C++): the front end marks the locations of the
+     tokens of a macro expansion with a discriminator (cp_expansion_location
+     in cp/parser.cc); that mark ends here.  */
+  if (has_discriminator (loc))
+    loc = location_with_discriminator (loc, 0);
   discrim_entry &e
     = map.get_or_insert ((unsigned) LOCATION_LINE (loc), &existed);
   gcc_checking_assert (!has_discriminator (loc));

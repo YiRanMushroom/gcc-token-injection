@@ -942,11 +942,38 @@ cb_read_pch (cpp_reader *pfile, const char *name,
    token of such a buffer is read and off after its CPP_EOF, which leaves
    the buffer for us to pop.  */
 
+/* Where such text is made, while it is lexed.  */
+location_t c_lex_text_location;
+
+/* libcpp's diagnostics while such text is lexed: nothing is preprocessed,
+   so warnings and pedwarns (like the one for __VA_ARGS__ outside of a
+   macro) are not given; errors of the lexer are, where the text is
+   made.  */
+static bool (*lex_only_saved_diagnostic) (cpp_reader *,
+					  enum cpp_diagnostic_level,
+					  enum cpp_warning_reason,
+					  rich_location *,
+					  const char *, va_list *);
+
+static bool
+lex_only_diagnostic (cpp_reader *pfile, enum cpp_diagnostic_level level,
+		     enum cpp_warning_reason reason, rich_location *richloc,
+		     const char *msg, va_list *ap)
+{
+  if (level != CPP_DL_ERROR && level != CPP_DL_ICE && level != CPP_DL_FATAL)
+    return false;
+  if (c_lex_text_location != UNKNOWN_LOCATION)
+    richloc->set_range (0, c_lex_text_location, SHOW_RANGE_WITH_CARET);
+  return lex_only_saved_diagnostic (pfile, level, reason, richloc, msg, ap);
+}
+
 void
 c_cpp_lex_only (cpp_reader *pfile, bool on)
 {
   if (on)
     {
+      lex_only_saved_diagnostic = pfile->cb.diagnostic;
+      pfile->cb.diagnostic = lex_only_diagnostic;
       pfile->state.prevent_expansion++;
       /* As if looking for the '(' of a function-like macro: a '#' at the
 	 start of a line is a token, and the end of the buffer does not
@@ -958,5 +985,6 @@ c_cpp_lex_only (cpp_reader *pfile, bool on)
       pfile->state.parsing_args = 0;
       pfile->state.prevent_expansion--;
       _cpp_pop_buffer (pfile);
+      pfile->cb.diagnostic = lex_only_saved_diagnostic;
     }
 }

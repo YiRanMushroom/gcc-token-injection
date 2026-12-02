@@ -583,6 +583,8 @@ c_common_has_feature (cpp_reader *pfile, bool strict_p)
    applicable.  Fill *CPP_FLAGS with the token's flags, if it is
    non-NULL.  */
 
+extern location_t c_lex_text_location;
+
 enum cpp_ttype
 c_lex_with_flags (tree *value, location_t *loc, unsigned char *cpp_flags,
 		  int lex_flags)
@@ -596,6 +598,10 @@ c_lex_with_flags (tree *value, location_t *loc, unsigned char *cpp_flags,
  retry:
   tok = get_token (parse_in, loc);
   type = tok->type;
+  /* -ftoken-injection: text made during compilation has no place of its
+     own; its tokens and what is said about them are where it is made.  */
+  if (c_lex_text_location != UNKNOWN_LOCATION)
+    *loc = c_lex_text_location;
 
  retry_after_at:
   switch (type)
@@ -663,7 +669,10 @@ c_lex_with_flags (tree *value, location_t *loc, unsigned char *cpp_flags,
     case CPP_ATSIGN:
       /* X2: with -fmetaclass, @ introduces a decorator in C++.  */
       if (flag_metaclass && !c_dialect_objc ())
-	break;
+	{
+	  *value = NULL_TREE;
+	  break;
+	}
       /* An @ may give the next token special significance in Objective-C.  */
       if (c_dialect_objc ())
 	{
