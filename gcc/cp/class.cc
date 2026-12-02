@@ -8879,6 +8879,13 @@ push_nested_class (tree type)
       || !CLASS_TYPE_P (type))
     return;
 
+  /* Deferred class completion: entering the scope of a pending class from
+     outside (an out-of-class member definition, a declarator C::x) needs
+     it complete.  */
+  if (CLASSTYPE_PENDING_COMPLETION (TYPE_MAIN_VARIANT (type))
+      && !TYPE_BEING_DEFINED (TYPE_MAIN_VARIANT (type)))
+    cp_complete_pending_class (TYPE_MAIN_VARIANT (type));
+
   push_nested_class (DECL_CONTEXT (TYPE_MAIN_DECL (type)));
 
   pushclass (type);

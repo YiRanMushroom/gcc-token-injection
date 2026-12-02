@@ -322,6 +322,21 @@ struct GTY(()) injection_parser_frame {
   struct injection_parser_frame *prev;
 };
 
+/* Deferred class completion: what a pending class
+   (CLASSTYPE_PENDING_COMPLETION) still has to do when it is completed.  */
+struct GTY(()) pending_class_info {
+  tree type;
+  /* The GNU attributes after the closing brace, for finish_struct.  */
+  tree attributes;
+  /* #pragma pack in effect at the closing brace.  */
+  unsigned max_field_align;
+  /* The late-parsed parts of its members (and of those of its nested
+     classes that were complete when it was closed).  */
+  cp_unparsed_functions_entry queues;
+  /* Its entries of the on_finalize queue (decorator_fin_queue).  */
+  vec<tree, va_gc> *fins;
+};
+
 struct GTY(()) cp_parser {
   /* The lexer from which we are obtaining tokens.  */
   cp_lexer *lexer;

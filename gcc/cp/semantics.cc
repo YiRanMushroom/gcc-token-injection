@@ -4334,6 +4334,10 @@ finish_member_declaration (tree decl)
   /* We should see only one DECL at a time.  */
   gcc_assert (DECL_CHAIN (decl) == NULL_TREE);
 
+  /* Deferred class completion: what may be added to a complete class.  */
+  if (!cp_complete_class_addition_ok (decl))
+    return;
+
   /* Don't add decls after definition.  */
   gcc_assert (TYPE_BEING_DEFINED (current_class_type)
 	      /* We can add lambda types when late parsing default

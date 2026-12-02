@@ -2748,7 +2748,8 @@ struct GTY(()) lang_type {
   /* There are some bits left to fill out a 32-bit word.  Keep track
      of this by updating the size of this bitfield whenever you add or
      remove a flag.  */
-  unsigned dummy : 2;
+  unsigned pending_completion : 1;
+  unsigned defer_completion : 1;
 
   tree primary_base;
   vec<tree_pair_s, va_gc> *vcall_indices;
@@ -2867,6 +2868,19 @@ struct GTY(()) lang_type {
 /* Nonzero means that this type is being defined.  I.e., the left brace
    starting the definition of this type has been seen.  */
 #define TYPE_BEING_DEFINED(NODE) (LANG_TYPE_CLASS_CHECK (NODE)->being_defined)
+
+/* Deferred class completion (-ftoken-injection): nonzero for a class whose
+   closing brace has been parsed but which has not been completed yet
+   (its members are declared; layout, the late-parsed parts of its members
+   and the on_class_completing hooks wait for the first point that needs it
+   complete, cp_complete_pending_class).  TYPE_BEING_DEFINED is false.  */
+#define CLASSTYPE_PENDING_COMPLETION(NODE) \
+  (LANG_TYPE_CLASS_CHECK (NODE)->pending_completion)
+
+/* Nonzero while a class whose completion will be deferred at its closing
+   brace is being defined (a nested class of it may then defer too).  */
+#define CLASSTYPE_DEFER_COMPLETION(NODE) \
+  (LANG_TYPE_CLASS_CHECK (NODE)->defer_completion)
 
 /* Nonzero means that this type is either complete or being defined, so we
    can do lookup in it.  */
@@ -9777,6 +9791,9 @@ extern void cp_metaclass_inject_members (tree, tree);
 extern void cp_inject_at_instantiation (tree, bool, tree);
 extern int cp_inst_block_kind;
 extern void cp_maybe_parse_injected_body (tree);
+extern void cp_complete_pending_class (tree);
+extern bool cp_complete_class_addition_ok (tree);
+extern location_t cp_completion_site;
 extern int cp_statement_context;
 extern tree cp_inst_block_closure;
 extern tree cp_inst_block_args;

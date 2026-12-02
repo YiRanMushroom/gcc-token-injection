@@ -105,6 +105,8 @@ static void print_instantiation_partial_context (diagnostics::text_sink &,
 						 location_t);
 static void maybe_print_constraint_context (diagnostics::text_sink &);
 static void maybe_print_injection_context (diagnostics::text_sink &);
+static void maybe_print_completion_context (diagnostics::text_sink &,
+					    const diagnostics::diagnostic_info *);
 static void cp_diagnostic_text_starter (diagnostics::text_sink &,
 					const diagnostics::diagnostic_info *);
 static void cp_print_error_function (diagnostics::text_sink &,
@@ -4145,6 +4147,7 @@ cp_diagnostic_text_starter (diagnostics::text_sink &text_output,
   maybe_print_constexpr_context (text_output);
   maybe_print_constraint_context (text_output);
   maybe_print_injection_context (text_output);
+  maybe_print_completion_context (text_output, diagnostic);
   pp_set_prefix (text_output.get_printer (),
 		 text_output.build_prefix (*diagnostic));
 }
@@ -4668,6 +4671,22 @@ maybe_print_injection_context (diagnostics::text_sink &text_output)
 	  pp_newline (pp);
 	}
     }
+}
+
+/* Deferred class completion: a diagnostic issued while a class is
+   completed at its first use (its member function bodies, its layout)
+   says where that use is.  Not repeated for notes.  */
+
+static void
+maybe_print_completion_context (diagnostics::text_sink &text_output,
+				const diagnostics::diagnostic_info *diagnostic)
+{
+  if (cp_completion_site == UNKNOWN_LOCATION
+      || diagnostic->m_kind == diagnostics::kind::note)
+    return;
+  auto_context_line sentinel (text_output, cp_completion_site);
+  pp_verbatim (text_output.get_printer (), G_("required to be complete here"));
+  pp_newline (text_output.get_printer ());
 }
 
 static void
