@@ -1119,6 +1119,13 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       return __d != 0;
     }
 
+    /// Whether __r represents an inline variable (also a constexpr static
+    /// data member), an inline function (also one defined in its class,
+    /// constexpr, consteval or deleted) or an inline namespace; a variable
+    /// or function template by its pattern.  False for anything else.
+    consteval bool
+    is_inline(info __r)
+    { return __builtin_token_query(15, __r) != 0; }
 
     consteval token_kind
     token_kind_of(token __t)

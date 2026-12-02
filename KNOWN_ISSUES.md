@@ -2284,3 +2284,7 @@ members, specializations, default arguments").
    defined while it is being defined (its own decorators, its work queue).
    `has_definition` is in the token-injection part of `<meta>`
    (`-ftoken-injection`, implied by `-fmetaclass`).
+379. **is_inline** is in the token-injection part of `<meta>`
+   (`-ftoken-injection`); it reads GCC's `DECL_DECLARED_INLINE_P` (plus
+   `DECL_DELETED_FN`), so it follows GCC's implicit marking of inline
+   functions.

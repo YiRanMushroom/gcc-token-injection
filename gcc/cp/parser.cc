@@ -19611,11 +19611,12 @@ native_failure_p (vec<cp_token, va_gc> *v)
 	  structured interface
        9: whether the first token is an entity token
        10: whether the first token is a value token
+       15: std::meta::is_inline
      const char *__builtin_token_stringize (info)
        The tokens as text.  */
 
-/* std::meta::has_definition (IMPLEMENTATION_NOTES "has_definition for
-   every entity").  */
+/* std::meta::has_definition and std::meta::is_inline (IMPLEMENTATION_NOTES
+   "has_definition for every entity", "is_inline").  */
 
 /* Whether the class or enumeration T is defined (a class being defined is
    not, as for is_complete_type); a specialization not instantiated yet is
@@ -19736,6 +19737,24 @@ cp_has_definition (tree r)
 	return cp_type_defined_p (r);
     }
   return -1;
+}
+
+/* std::meta::is_inline (R): an inline variable, function or namespace (a
+   variable or function template: its pattern).  */
+
+int
+cp_is_inline (tree r)
+{
+  r = maybe_get_first_fn (r);
+  if (TREE_CODE (r) == TEMPLATE_DECL)
+    r = DECL_TEMPLATE_RESULT (r);
+  if (TREE_CODE (r) == FUNCTION_DECL)
+    return DECL_DECLARED_INLINE_P (r) || DECL_DELETED_FN (r);
+  if (VAR_P (r))
+    return DECL_INLINE_VAR_P (r);
+  if (TREE_CODE (r) == NAMESPACE_DECL)
+    return DECL_NAMESPACE_INLINE_P (r);
+  return 0;
 }
 
 tree
@@ -19872,10 +19891,11 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       return r;
     };
 
-  if (code == CP_BUILT_IN_TOKEN_QUERY && op == 6)
+  if (code == CP_BUILT_IN_TOKEN_QUERY && (op == 6 || op == 15))
     {
       /* std::meta::has_definition (cp_has_definition: 1, 0, or -1 when
-	 the reflection is not of an entity that has definitions).  */
+	 the reflection is not of an entity that has definitions),
+	 std::meta::is_inline (cp_is_inline).  */
       tree a = info_arg (1);
       RETURN_IF_FAILED;
       /* The answer changes as declarations are seen: do not cache the
@@ -19883,7 +19903,10 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       cxx_constexpr_state_dependent (ctx);
       int r = -1;
       if (REFLECT_EXPR_KIND (a) == REFLECT_UNDEF)
-	r = cp_has_definition (REFLECT_EXPR_HANDLE (a));
+	r = (op == 6 ? cp_has_definition (REFLECT_EXPR_HANDLE (a))
+	     : cp_is_inline (REFLECT_EXPR_HANDLE (a)));
+      else if (op == 15)
+	r = 0;
       return build_int_cst (long_integer_type_node, r);
     }
 

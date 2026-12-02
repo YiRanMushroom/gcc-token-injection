@@ -7443,6 +7443,42 @@ given at the decorated class (an uncaught exception at the decorator), and
 
 KNOWN_ISSUES 378.
 
+## is_inline
+
+Branch `set-init-2` (user decision 2026-12-02). `consteval bool
+std::meta::is_inline(info)` (`<meta>`, with `-ftoken-injection`):
+`__builtin_token_query (15, r)` (`cp_is_inline`, parser.cc). Test:
+`g++.dg/decorators/is-inline.C`.
+
+| Reflection of | `is_inline` | Bit used |
+|---|---|---|
+| function | inline function | `DECL_DECLARED_INLINE_P \|\| DECL_DELETED_FN` |
+| variable, static data member | inline variable | `DECL_INLINE_VAR_P` (declared `inline`, or a `constexpr` static data member in C++17 and later) |
+| function template, variable template | by the pattern (`DECL_TEMPLATE_RESULT`) | as above |
+| namespace | inline namespace | `DECL_NAMESPACE_INLINE_P` |
+| anything else (types, values, parameters, ...) | false | |
+
+`DECL_DECLARED_INLINE_P` after GCC's own marking is set for: the `inline`
+specifier, `constexpr` and `consteval` functions, functions (also friends
+and lambda call operators) defined in their class, members defaulted in
+their class, implicitly declared special members (`implicitly_declare_fn`),
+a declared member function that `set_body` defines in its class;
+specializations copy it from their template. Where it differs from the
+standard ("inline function", [dcl.inline], [dcl.fct.def.delete]): none
+found. A deleted function is implicitly inline; GCC sets the bit for
+`= delete` in `cp_finish_decl`, after `grokfndecl` has set
+`DECL_DELETED_FN`, so `|| DECL_DELETED_FN` only covers that interval
+(and keeps the answer right if the marking changes). Inside decorators the answer is already known
+(decorators run after the declarator: before a function's body, before a
+variable's initializer).
+
+| Point (brief silent) | Choice |
+|---|---|
+| Reflections that are not variables, functions or namespaces | false, as the neighbouring predicates (`is_deleted`, `is_defaulted`) |
+| Placement | `<meta>` over `__builtin_token_query` (like `has_definition`), not a gperf metafunction |
+
+KNOWN_ISSUES 379.
+
 ## std::meta::remove and std::meta::is_open
 
 Branch `meta-remove` on `cf2879792a2`. Tests:
