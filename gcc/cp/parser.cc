@@ -6481,6 +6481,11 @@ cp_macro_name_bang (cp_token *t, bool unqualified_p = false,
       return cp_token_after (t);
     };
   cp_token *b;
+  /* Whether the name has to be looked up (see above).  The lookup is
+     what makes this probe expensive, and it runs for every unqualified
+     name followed by '<', so it is done last, once the '!' and the
+     bracket that make a call have been seen.  */
+  bool lookup_p = false;
   if (t->type == CPP_TEMPLATE_ID)
     b = next (t);
   else if (t->type != CPP_NAME)
@@ -6490,14 +6495,7 @@ cp_macro_name_bang (cp_token *t, bool unqualified_p = false,
       b = next (t);
       if (b->type == CPP_LESS)
 	{
-	  if (unqualified_p)
-	    {
-	      tree d = lookup_name (t->u.value);
-	      if (d && (VAR_P (d) || TREE_CODE (d) == PARM_DECL
-			|| TREE_CODE (d) == FIELD_DECL
-			|| TREE_CODE (d) == CONST_DECL))
-		return NULL;
-	    }
+	  lookup_p = unqualified_p;
 	  int angle = 0, depth = 0;
 	  for (;; b = next (b))
 	    {
@@ -6543,14 +6541,23 @@ cp_macro_name_bang (cp_token *t, bool unqualified_p = false,
     }
   if (b->type != CPP_NOT)
     return NULL;
-  if (bracketless_p)
-    return b;
-  cpp_ttype open = next (b)->type;
-  if (open == CPP_OPEN_PAREN
-      || open == CPP_OPEN_SQUARE
-      || open == CPP_OPEN_BRACE)
-    return b;
-  return NULL;
+  if (!bracketless_p)
+    {
+      cpp_ttype open = next (b)->type;
+      if (open != CPP_OPEN_PAREN
+	  && open != CPP_OPEN_SQUARE
+	  && open != CPP_OPEN_BRACE)
+	return NULL;
+    }
+  if (lookup_p)
+    {
+      tree d = lookup_name (t->u.value);
+      if (d && (VAR_P (d) || TREE_CODE (d) == PARM_DECL
+		|| TREE_CODE (d) == FIELD_DECL
+		|| TREE_CODE (d) == CONST_DECL))
+	return NULL;
+    }
+  return b;
 }
 
 int
@@ -8933,6 +8940,15 @@ cp_parser_splice_macro (cp_parser *parser, int kind)
       && c0->type != CPP_NESTED_NAME_SPECIFIER
       && c0->type != CPP_TEMPLATE_ID)
     return false;
+  /* The common case, cheaply: a name that is not followed by '!', by a
+     template argument list or by '::' is neither a token sequence
+     variable nor a macro call.  */
+  if (c0->type == CPP_NAME)
+    {
+      cpp_ttype t1 = cp_lexer_peek_nth_token (parser->lexer, 2)->type;
+      if (t1 != CPP_NOT && t1 != CPP_LESS && t1 != CPP_SCOPE)
+	return false;
+    }
   location_t site;
   tree name;
   tree seq;
