@@ -25,7 +25,7 @@ consteval seq set(seq receiver, seq args) { return ^^{ \(receiver).v = \(args) *
 // an ordinary member function does not.
 struct Ann {
   static consteval seq debug_impl(seq, seq) { return ^^{ 2 }; }
-  [[=std::meta::macro_expr(^^debug_impl)]] decltype(auto) debug();
+  [[=std::meta::macro_expr(^^debug_impl)]] friend decltype(auto) debug(Ann&) = default;
   int size() const { return 7; }
 };
 
@@ -36,22 +36,22 @@ struct Plain {
   int count;
 };
 
-// Raw-token member macros get the object's tokens as the receiver.
+namespace Raw_macros { consteval seq m(seq receiver, seq args) { return ^^{ (\(receiver).v + \(args)) }; } } namespace Raw_macros { consteval seq n(seq receiver, seq) { return ^^{ \(receiver.size()) }; } } namespace Raw_macros { consteval seq scaled(seq receiver, seq args, int k = 3) {     return ^^{ (\(receiver).v * \(args) * \(k)) };   } } namespace Raw_macros { consteval seq set(seq receiver, seq args) { return ^^{ \(receiver).v = \(args); }; } } // Raw-token member macros get the object's tokens as the receiver.
 struct Raw {
   int v;
-  static consteval seq m(seq receiver, seq args) { return ^^{ (\(receiver).v + \(args)) }; }
-  static consteval seq n(seq receiver, seq) { return ^^{ \(receiver.size()) }; }
-  static consteval seq scaled(seq receiver, seq args, int k = 3) {
-    return ^^{ (\(receiver).v * \(args) * \(k)) };
-  }
-  static consteval seq set(seq receiver, seq args) { return ^^{ \(receiver).v = \(args); }; }
+  friend consteval seq Raw_macros::m(seq receiver, seq args);
+  friend consteval seq Raw_macros::n(seq receiver, seq);
+  friend consteval seq Raw_macros::scaled(seq receiver, seq args, int k);
+
+
+  friend consteval seq Raw_macros::set(seq receiver, seq args);
 };
 struct Derived : Raw { };
 
 // Overload resolution sees the annotated members only.
 struct Mixed {
   static consteval seq one_impl(seq, seq) { return ^^{ 1 }; }
-  [[=std::meta::macro_expr(^^one_impl)]] decltype(auto) pick(int);
+  [[=std::meta::macro_expr(^^one_impl)]] friend decltype(auto) pick(Mixed&, int) = default;
   int pick(double) const { return 2; }
 };
 
@@ -110,7 +110,7 @@ int main() {
   Raw r{3};
   if (r.m!(4) != 7) __builtin_abort();
   if (r.scaled!(2) != 18) __builtin_abort();
-  static_assert(Raw::n!() == 0);
+  static_assert(Raw_macros::n!() == 0);
   if (r.n!() != 1) __builtin_abort();
   r.set!(5);
   if (r.v != 5) __builtin_abort();

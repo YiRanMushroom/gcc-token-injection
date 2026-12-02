@@ -17,10 +17,10 @@ consteval auto r3(seq, seq args) -> seq { return ^^{ (static_cast<void>(\(args))
 consteval auto r4(seq, seq) -> seq { return ^^{ 4 }; }
 
 // By argument type and count.
-[[=std::meta::macro_expr(^^r1)]] decltype(auto) show(int);
-[[=std::meta::macro_expr(^^r2)]] decltype(auto) show(double);
-[[=std::meta::macro_expr(^^r3)]] decltype(auto) show(std::string_view);
-[[=std::meta::macro_expr(^^r4)]] decltype(auto) show(int, int);
+[[=std::meta::macro_expr(^^r1)]] decltype(auto) show(int) = default;
+[[=std::meta::macro_expr(^^r2)]] decltype(auto) show(double) = default;
+[[=std::meta::macro_expr(^^r3)]] decltype(auto) show(std::string_view) = default;
+[[=std::meta::macro_expr(^^r4)]] decltype(auto) show(int, int) = default;
 static_assert(show!(0) == 1);
 static_assert(show!(0.5) == 2);
 static_assert(show!("s") == 3);
@@ -30,9 +30,9 @@ constexpr int amb = show!(0L);                  // ambiguous
 constexpr int none = show!(nullptr, nullptr);   // no viable declaration
 
 // Templates: deduction and partial ordering.
-template <class T> [[=std::meta::macro_expr(^^r1)]] decltype(auto) kind(T const&);
-template <class T> [[=std::meta::macro_expr(^^r2)]] decltype(auto) kind(T* const&);
-[[=std::meta::macro_expr(^^r3)]] decltype(auto) kind(long const&);
+template <class T> [[=std::meta::macro_expr(^^r1)]] decltype(auto) kind(T const&) = default;
+template <class T> [[=std::meta::macro_expr(^^r2)]] decltype(auto) kind(T* const&) = default;
+[[=std::meta::macro_expr(^^r3)]] decltype(auto) kind(long const&) = default;
 constexpr int obj = 0;
 static_assert(kind!(obj) == 1);
 static_assert(kind!(&obj) == 2);
@@ -47,7 +47,7 @@ consteval auto fwd_impl(seq, seq args) -> seq {
 }
 template <class T>
 [[=std::meta::macro_expr(^^fwd_impl<T>)]]
-decltype(auto) fwd(T&& t);
+decltype(auto) fwd(T&& t) = default;
 int g;
 static_assert(std::same_as<decltype(fwd!(g)), int&>);
 static_assert(std::same_as<decltype(fwd!(0)), int&&>);
@@ -57,8 +57,8 @@ static_assert(std::same_as<decltype(fwd!(0)), int&&>);
 // impl cannot learn the type that selected it.
 
 // Constraints and SFINAE.
-template <std::integral T>       [[=std::meta::macro_expr(^^r1)]] decltype(auto) cls(T);
-template <std::floating_point T> [[=std::meta::macro_expr(^^r2)]] decltype(auto) cls(T);
+template <std::integral T>       [[=std::meta::macro_expr(^^r1)]] decltype(auto) cls(T) = default;
+template <std::floating_point T> [[=std::meta::macro_expr(^^r2)]] decltype(auto) cls(T) = default;
 static_assert(cls!(1u) == 1);
 static_assert(cls!(1.0f) == 2);
 constexpr int no_cls = cls!("text");
@@ -67,9 +67,9 @@ consteval auto m1(seq receiver, seq) -> seq { return ^^{ (static_cast<void>(\(re
 consteval auto m2(seq receiver, seq) -> seq { return ^^{ (static_cast<void>(\(receiver)), 2) }; }
 consteval auto m3(seq receiver, seq) -> seq { return ^^{ (static_cast<void>(\(receiver)), 3) }; }
 struct S {
-  [[=std::meta::macro_expr(^^m1)]] decltype(auto) which() &;
-  [[=std::meta::macro_expr(^^m2)]] decltype(auto) which() const&;
-  [[=std::meta::macro_expr(^^m3)]] decltype(auto) which() &&;
+  [[=std::meta::macro_expr(^^m1)]] friend decltype(auto) which(S&) = default;
+  [[=std::meta::macro_expr(^^m2)]] friend decltype(auto) which(const S&) = default;
+  [[=std::meta::macro_expr(^^m3)]] friend decltype(auto) which(S&&) = default;
 };
 constexpr int quals() {
   S s;
@@ -83,7 +83,7 @@ namespace geo {
   struct Vec { int x, y; };
   constexpr int dot_fn(Vec a, Vec b) { return a.x * b.x + a.y * b.y; }
   consteval auto dot_impl(seq, seq args) -> seq { return ^^{ ::geo::dot_fn(\(args)) }; }
-  [[=std::meta::macro_expr(^^dot_impl)]] decltype(auto) dot(Vec, Vec);
+  [[=std::meta::macro_expr(^^dot_impl)]] decltype(auto) dot(Vec, Vec) = default;
 }
 constexpr geo::Vec a{1, 2}, b{3, 4};
 static_assert(dot!(a, b) == 11);
@@ -96,13 +96,13 @@ static_assert(geo::dot!(a, b) == 11);
 
 // Annotated and ordinary functions in one overload set: the selected
 // declaration decides (neg-use.C).
-[[=std::meta::macro_expr(^^r1)]] decltype(auto) mixed(int);
+[[=std::meta::macro_expr(^^r1)]] decltype(auto) mixed(int) = default;
 constexpr int mixed(double) { return -1; }
 static_assert(mixed!(1) == 1);
 static_assert(mixed(1.0) == -1);
 
 // A deleted declaration that is selected.
-[[=std::meta::macro_expr(^^r1)]] decltype(auto) only_int(int);
+[[=std::meta::macro_expr(^^r1)]] decltype(auto) only_int(int) = default;
 decltype(auto) only_int(double) = delete;
 static_assert(only_int!(1) == 1);
 constexpr int del = only_int!(1.0);

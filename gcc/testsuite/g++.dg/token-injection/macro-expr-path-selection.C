@@ -22,7 +22,7 @@ using seq = std::meta::token_sequence;
 
 consteval auto raw_count(seq, seq args) -> seq { return ^^{ \(args.size()) }; }
 consteval auto id_impl(seq, seq args) -> seq { return args; }
-[[=std::meta::macro_expr(^^id_impl)]] decltype(auto) expr_id(int);
+[[=std::meta::macro_expr(^^id_impl)]] decltype(auto) expr_id(int) = default;
 
 // A raw-token macro takes anything; an expression macro needs expressions.
 static_assert(raw_count!(int + const 3) == 4);
@@ -32,7 +32,7 @@ constexpr int e1 = expr_id!(int + const 3);
 // an annotated declaration is found, so every `both!` is an expression
 // macro call.
 consteval auto both(seq, seq) -> seq { return ^^{ 100 }; }
-[[=std::meta::macro_expr(^^id_impl)]] decltype(auto) both(int);
+[[=std::meta::macro_expr(^^id_impl)]] decltype(auto) both(int) = default;
 static_assert(both!(5) == 5);
 constexpr int e2 = both!(int);                  // no fallback to the raw-token function
 constexpr int e3 = both!("text");               // no viable declaration, no fallback
@@ -44,7 +44,7 @@ static_assert(both(^^{ }, ^^{ }) == ^^{ 100 });
 consteval auto late(seq, seq args) -> seq { return ^^{ \(args.size()) }; }
 static_assert(late!(1 + 2) == 3);               // raw: three tokens
 consteval auto late_impl(seq, seq args) -> seq { return ^^{ (\(args)) * 3 }; }
-[[=std::meta::macro_expr(^^late_impl)]] decltype(auto) late(int);
+[[=std::meta::macro_expr(^^late_impl)]] decltype(auto) late(int) = default;
 static_assert(late!(1 + 2) == 9);               // an annotated `late` is now found
 
 // A raw-token macro in an inner scope hides an annotated declaration.
@@ -59,8 +59,8 @@ consteval auto val(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).v + 100
 consteval auto member_val_impl(seq receiver, seq) -> seq { return ^^{ (\(receiver)).v }; }
 struct S {
   int v;
-  [[=std::meta::macro_expr(^^member_val_impl)]] decltype(auto) val() const;
-  [[=std::meta::macro_expr(^^member_val_impl)]] decltype(auto) only_member() const;
+  [[=std::meta::macro_expr(^^member_val_impl)]] friend decltype(auto) val(const S&) = default;
+  [[=std::meta::macro_expr(^^member_val_impl)]] friend decltype(auto) only_member(const S&) = default;
 };
 struct S2 { int v; };
 constexpr S s{1};
@@ -81,13 +81,13 @@ constexpr int e5 = only_member!();
 consteval auto free_val_impl(seq receiver, seq args) -> seq {
   return ^^{ ((\(receiver)).v + (\(args))) };
 }
-[[=std::meta::macro_expr(^^free_val_impl)]] decltype(auto) plus(const S&, int);
+[[=std::meta::macro_expr(^^free_val_impl)]] decltype(auto) plus(const S&, int) = default;
 static_assert(s.plus!(41) == 42);
 constexpr const S* ps = &s;
 consteval auto free_ptr_impl(seq receiver, seq args) -> seq {
   return ^^{ ((\(receiver))->v + (\(args))) };
 }
-[[=std::meta::macro_expr(^^free_ptr_impl)]] decltype(auto) pplus(const S&, int);
+[[=std::meta::macro_expr(^^free_ptr_impl)]] decltype(auto) pplus(const S&, int) = default;
 static_assert(ps->pplus!(41) == 42);            // selected with `*ps` as first argument; receiver is `ps`
 constexpr int e6 = s.plus!("x");
 

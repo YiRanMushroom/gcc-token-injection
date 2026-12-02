@@ -6,7 +6,7 @@
 using seq = std::meta::token_sequence;
 struct W { int v; };
 consteval seq inc_impl(seq r, seq) { return ^^{ \(r).v + 1 }; }
-[[=std::meta::macro_expr(^^inc_impl)]] decltype(auto) operator++(W, int);
+[[=std::meta::macro_expr(^^inc_impl)]] decltype(auto) operator++(W, int) = default;
 template <class T> int g1(T a) { return a++ * undeclared_name; }	// { dg-error "not declared" }
 // At the instantiation, the errors of the parse are reported once.
 template <class T> int g3(T a) { return a++ * nullptr; }	// { dg-error "invalid operands" }

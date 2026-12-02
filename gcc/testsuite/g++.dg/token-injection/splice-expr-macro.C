@@ -14,12 +14,12 @@ consteval seq free_impl(seq, seq a) { return ^^{ \(a) + \(a) }; }
 
 struct S {
   int v;
-  [[=std::meta::macro_expr(^^sum_impl)]] decltype(auto) add(int) const;
-  [[=std::meta::macro_expr(^^dbl_impl)]] decltype(auto) add(double) const;
-  [[=std::meta::macro_expr(^^pre_impl)]] decltype(auto) plus() const;
-  [[=std::meta::macro_expr(^^ty_impl)]] decltype(auto) ty() const;
+  [[=std::meta::macro_expr(^^sum_impl)]] friend decltype(auto) add(const S&, int) = default;
+  [[=std::meta::macro_expr(^^dbl_impl)]] friend decltype(auto) add(const S&, double) = default;
+  [[=std::meta::macro_expr(^^pre_impl)]] friend decltype(auto) plus(const S&) = default;
+  [[=std::meta::macro_expr(^^ty_impl)]] friend decltype(auto) ty(const S&) = default;
 };
-[[=std::meta::macro_expr(^^free_impl)]] decltype(auto) twice(int);
+[[=std::meta::macro_expr(^^free_impl)]] decltype(auto) twice(int) = default;
 
 constexpr S s{3};
 static_assert(s.add!(1) == 4);

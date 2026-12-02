@@ -86,7 +86,7 @@ consteval auto collect_impl(seq receiver, seq args) -> seq {
   return ^^{ std::ranges::to<\(^^C)>(\(receiver.empty() ? args : receiver)) };
 }
 template <template <class...> class C, class R>
-[[=std::meta::macro_expr(^^collect_impl<C>)]] decltype(auto) collect(R&&);
+[[=std::meta::macro_expr(^^collect_impl<C>)]] decltype(auto) collect(R&&) = default;
 
 std::string twice(const std::string& s) { return s + s; }
 

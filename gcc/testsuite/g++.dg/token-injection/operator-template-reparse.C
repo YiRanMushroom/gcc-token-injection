@@ -12,15 +12,15 @@ using seq = std::meta::token_sequence;
 
 struct W { int v; };
 consteval seq inc_impl(seq r, seq) { return ^^{ \(r).v + 1 }; }
-[[=std::meta::macro_expr(^^inc_impl)]] decltype(auto) operator++(W, int);
+[[=std::meta::macro_expr(^^inc_impl)]] decltype(auto) operator++(W, int) = default;
 consteval seq sub_impl(seq r, seq a) { return ^^{ \(r).v - \(a).v }; }
-[[=std::meta::macro_expr(^^sub_impl)]] decltype(auto) operator-(W, W);
+[[=std::meta::macro_expr(^^sub_impl)]] decltype(auto) operator-(W, W) = default;
 consteval seq neg_impl(seq r, seq) { return ^^{ 0 - \(r).v }; }
-[[=std::meta::macro_expr(^^neg_impl)]] decltype(auto) operator-(W);
+[[=std::meta::macro_expr(^^neg_impl)]] decltype(auto) operator-(W) = default;
 consteval seq idx_impl(seq r, seq a) { return ^^{ \(r).v * 10 + \(a) }; }
-struct X { int v; [[=std::meta::macro_expr(^^idx_impl)]] decltype(auto) operator[](int) const; };
+struct X { int v; [[=std::meta::macro_expr(^^idx_impl)]] friend decltype(auto) operator[](const X&, int) = default; };
 consteval seq asg_impl(seq r, seq a) { return ^^{ \(r).v = \(a) }; }
-struct Y { int v; [[=std::meta::macro_expr(^^asg_impl)]] decltype(auto) operator+=(int); };
+struct Y { int v; [[=std::meta::macro_expr(^^asg_impl)]] friend decltype(auto) operator+=(Y&, int) = default; };
 
 constexpr W w5{5}, w3{3};
 // Outside of a template: w5.v + 1 * 2.

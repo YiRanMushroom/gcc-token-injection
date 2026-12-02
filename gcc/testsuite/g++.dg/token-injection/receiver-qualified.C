@@ -25,8 +25,8 @@ namespace my {
     if (receiver.empty()) return ^^{ (1000 + \(std::meta::split_commas(args).size())) };
     return ^^{ ((\(receiver)).v + (\(args))) };
   }
-  [[=std::meta::macro_expr(^^plus_impl)]] decltype(auto) plus(const P&, int);
-  [[=std::meta::macro_expr(^^plus_impl)]] decltype(auto) plus(const P&, const char*);
+  [[=std::meta::macro_expr(^^plus_impl)]] decltype(auto) plus(const P&, int) = default;
+  [[=std::meta::macro_expr(^^plus_impl)]] decltype(auto) plus(const P&, const char*) = default;
   namespace inner {
     consteval auto thrice(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).v * 3) }; }
   }
@@ -60,13 +60,13 @@ static_assert(::id!(5) == 5 and my::plus!(p, "x") == 1002);
 // The qualifier names a class: member semantics.
 consteval auto base_impl(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).b + 1) }; }
 consteval auto derived_impl(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).b + 2) }; }
-struct Base {
+namespace Base_macros { consteval auto raw(seq, seq) -> seq { return ^^{ 9 }; } } struct Base {
   int b;
-  [[=std::meta::macro_expr(^^base_impl)]] decltype(auto) val() const;
-  static consteval auto raw(seq, seq) -> seq { return ^^{ 9 }; }
+  [[=std::meta::macro_expr(^^base_impl)]] friend decltype(auto) val(const Base&) = default;
+  friend consteval auto Base_macros::raw(seq, seq) -> seq;
 };
 struct Derived : Base {
-  [[=std::meta::macro_expr(^^derived_impl)]] decltype(auto) val() const;
+  [[=std::meta::macro_expr(^^derived_impl)]] friend decltype(auto) val(const Derived&) = default;
 };
 constexpr Derived d{{10}};
 static_assert(d.val!() == 12 and d.Base::val!() == 11 and d.Derived::val!() == 12);

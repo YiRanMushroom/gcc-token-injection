@@ -44,9 +44,7 @@ constexpr lib::T t{1};
 constexpr int out2 = t.v.triple!();
 constexpr int out3 = t.triple!();
 
-// A member of the receiver's class with the same name comes first (user
-// decision 2026-12-01, receiver-member-first.C); only an annotated member
-// function is a macro there.
+// Members of the class of the receiver are not macros and are ignored.
 struct HasMember {
   int v;
   constexpr int twice() const { return -1; }    // ordinary member function
@@ -58,19 +56,23 @@ static_assert(hm.v.twice!() == 10);             // the macro: int has no members
 constexpr int m1 = hm.twice!();                 // the member function is not a macro: ignored, and `hm * 2` is the error
 static_assert(hm.get_v!() == 5);                // the data member is ignored too
 
-// A static consteval member function with the macro signature is a macro
-// under its own name, where ordinary lookup finds it, and a member macro
-// after a dot, with the object as the receiver (user decision 2026-12-02).
+// Macros are declared at namespace scope; a class associates one with
+// itself by a friend declaration, and the receiver form looks at the friend
+// macros of the class of the object first (user decision 2026-12-02).
+namespace Own_macros {
+  consteval auto half(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).v / 2) }; }
+}
 struct Own {
   int v;
-  static consteval auto half(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).v / 2) }; }
+  friend consteval auto Own_macros::half(seq receiver, seq) -> seq;
   constexpr int use() const { return (*this).half!(); }
-  // No implicit `*this`: `half!()` is a plain M4 invocation with an empty
-  // receiver, whose expansion `(().v / 2)` does not parse.
+  // No implicit this, and the friend declaration does not make the name
+  // visible to the plain form.
   constexpr int bad() const { return half!(); }
 };
 static_assert(Own{8}.half!() == 4 and Own{8}.use() == 4);
-constexpr int out5 = Own::half!(ignored);       // qualified M4 invocation: empty receiver again
+constexpr int out5 = Own::half!(ignored);       // a class has no macros of its own
+static_assert(Own_macros::half!(ignored) == 0);
 
 // A qualified name after the dot is looked up as such (receiver-qualified.C).
 constexpr int q1 = n.lib::triple!();
@@ -81,21 +83,23 @@ constexpr int q3 = n.template twice!();         // M8: the keyword is skipped; t
 constexpr int mm = n.get_v!();                  // int has no member v
 // TODO(diag): a note "in expansion of macro get_v" at the invocation.
 
-// Block-scope declarations hide, as for any function.
-constexpr int hidden() {
+// A block-scope variable does not hide a macro: the plain form and the
+// receiver form look for macros only (user decision 2026-12-02).
+constexpr int not_hidden() {
   int twice = 0;
-  return n.twice!() + twice;                    // `twice` names a variable here
+  return n.twice!() + twice;
 }
+static_assert(not_hidden() == 8);
 
 // { dg-error "unable to find numeric literal operator 'operator..twice'" "" { target *-*-* } 27 }
 // { dg-error "macro 'triple' has not been declared" "" { target *-*-* } 37 }
 // { dg-error "macro 'triple' has not been declared" "" { target *-*-* } 44 }
 // { dg-error "no matching function for call to 'triple.const lib::T..'" "" { target *-*-* } 45 }
-// { dg-message "in expansion of macro 'twice'" "" { target *-*-* } 58 }
+// { dg-message "in expansion of macro 'twice'" "" { target *-*-* } 56 }
 // { dg-error "no match for 'operator.' in 'hm . 2' .operand types are 'const HasMemb" "" { target *-*-* } 14 }
-// { dg-message "in expansion of macro 'half'" "" { target *-*-* } 70 }
-// { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 66 }
-// { dg-message "in expansion of macro 'half'" "" { target *-*-* } 73 }
-// { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 81 }
+// { dg-error "macro 'half' has not been declared" "" { target *-*-* } 71 }
+// { dg-error "macro 'half' has not been declared" "" { target *-*-* } 74 }
+// { dg-message "in expansion of macro 'half'" "" { target *-*-* } 75 }
+// { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 63 }
+// { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 83 }
 // { dg-error "request for member 'v' in 'n', which is of non-class type 'const int'" "" { target *-*-* } 15 }
-// { dg-error "'twice' is not a macro" "" { target *-*-* } 87 }

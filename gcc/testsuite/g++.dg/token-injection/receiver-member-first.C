@@ -23,7 +23,7 @@ consteval auto member_impl(seq receiver, seq args) -> seq {
 }
 struct WithMember {
   int v;
-  [[=std::meta::macro_expr(^^member_impl)]] decltype(auto) debug() const;
+  [[=std::meta::macro_expr(^^member_impl)]] friend decltype(auto) debug(const WithMember&) = default;
 };
 struct Derived : WithMember { };
 struct Without { int v; };
@@ -47,24 +47,24 @@ static_assert(i.debug!() == 100 and pw.debug!() == 100);
 // the raw-token macro (which takes any tokens) is not tried.
 constexpr int e1 = w.debug!(1, 2);
 constexpr int e2 = w.debug!(int + );
-// Members that are not macros are ignored; a raw-token member macro is (a).
+namespace Plain_macros { consteval auto raw(seq receiver, seq) -> seq { return ^^{ 7 }; } } // Members that are not macros are ignored; a raw-token friend macro is (a).
 struct Plain {
   int debug;
   int size() const;
-  static consteval auto raw(seq receiver, seq) -> seq { return ^^{ 7 }; }
+  friend consteval auto Plain_macros::raw(seq receiver, seq) -> seq;
 };
 consteval auto size(seq, seq) -> seq { return ^^{ 3 }; }
 constexpr Plain p{};
 static_assert(p.debug!() == 100);               // a data member: ignored, (b)
 static_assert(p.size!() == 3);                  // an unannotated member function: ignored, (b)
-static_assert(p.raw!() == 7);                   // a raw-token member macro: (a)
-static_assert(Plain::raw!() == 7);              // and a macro under its qualified name (M4)
+static_assert(p.raw!() == 7);                   // a raw-token friend macro: (a)
+static_assert(Plain_macros::raw!() == 7);       // and a macro under its qualified name (M4)
 static_assert(n.size!() == 3);
 
 // (c) unchanged: no member, no raw-token macro.
 consteval auto free_impl(seq receiver, seq args) -> seq { return ^^{ ((\(receiver)).v * 10) }; }
-[[=std::meta::macro_expr(^^free_impl)]] decltype(auto) times_ten(const Without&);
-[[=std::meta::macro_expr(^^free_impl)]] decltype(auto) times_ten(const WithMember&);
+[[=std::meta::macro_expr(^^free_impl)]] decltype(auto) times_ten(const Without&) = default;
+[[=std::meta::macro_expr(^^free_impl)]] decltype(auto) times_ten(const WithMember&) = default;
 static_assert(n.times_ten!() == 10 and w.times_ten!() == 10);
 
 // Statement position: a statement macro only where the raw-token macro is
@@ -73,7 +73,7 @@ consteval auto set(seq receiver, seq args) -> seq { return ^^{ \(receiver).v = \
 consteval auto set_impl(seq receiver, seq args) -> seq { return ^^{ ((\(receiver)).v = 2 * (\(args))) }; }
 struct Setter {
   int v;
-  [[=std::meta::macro_expr(^^set_impl)]] decltype(auto) set(int);
+  [[=std::meta::macro_expr(^^set_impl)]] friend decltype(auto) set(Setter&, int) = default;
 };
 constexpr int statements() {
   Without a{0};
@@ -91,7 +91,7 @@ template <class T>
 constexpr int in_template(const T& t) { return t.times_ten!(); }
 struct OwnTimes {
   int v;
-  [[=std::meta::macro_expr(^^member_impl)]] decltype(auto) times_ten() const;
+  [[=std::meta::macro_expr(^^member_impl)]] friend decltype(auto) times_ten(const OwnTimes&) = default;
 };
 static_assert(in_template(n) == 10);            // (c)
 static_assert(in_template(OwnTimes{4}) == 5);   // (a)
@@ -103,6 +103,6 @@ template <class T>
 constexpr int known_in_template(const T&) { return w.debug!(); }
 static_assert(known_in_template(0) == 2);       // not dependent: (a)
 
-// { dg-error "no matching function for call to 'WithMember::debug.int, int. const'" "" { target *-*-* } 48 }
+// { dg-error "no matching function for call to 'debug.const WithMember., int, int.'" "" { target *-*-* } 48 }
 // { dg-error "expected primary-expression before 'int'" "" { target *-*-* } 49 }
 // { dg-error "expected '.' to end the arguments of expression macro 'debug'" "" { target *-*-* } 49 }

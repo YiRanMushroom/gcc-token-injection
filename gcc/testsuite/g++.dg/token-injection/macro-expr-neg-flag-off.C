@@ -16,12 +16,12 @@ consteval auto twice_impl(seq, seq args) -> seq { return ^^{ (\(args)) * 2 }; }
 consteval auto or_impl(seq, seq args) -> seq { return ^^{ true }; }
 
 [[=std::meta::macro_expr(^^twice_impl)]]
-decltype(auto) twice(int x);
+decltype(auto) twice(int x) = default;
 
 struct Bool {
   bool b;
-  [[=std::meta::macro_expr(^^twice_impl)]] decltype(auto) self() const;
-  [[=std::meta::macro_expr(^^or_impl)]]    decltype(auto) operator or(bool) const;
+  [[=std::meta::macro_expr(^^twice_impl)]] friend decltype(auto) self(const Bool&) = default;
+  [[=std::meta::macro_expr(^^or_impl)]]    friend decltype(auto) operator or(const Bool&, bool) = default;
 };
 constexpr Bool x{true};
 
@@ -30,14 +30,18 @@ static_assert(annotations_of(^^twice).size() == 1);
 
 constexpr int a = twice!(1);
 constexpr int b = x.self!();
-// Ordinary calls of the declarations are ordinary errors: a deduced return
+// Without -fproc-macro the declarations cannot be defaulted, and ordinary
+// calls of them are ordinary errors: a deduced return
 // type and no definition.
 constexpr int c = twice(1);
 constexpr bool d = x or false;
 
+// { dg-error "'decltype.auto. twice.int.' cannot be defaulted" "" { target *-*-* } 19 }
+// { dg-error "'decltype.auto. self.const Bool..' cannot be defaulted" "" { target *-*-* } 23 }
+// { dg-error "'decltype.auto. operator...const Bool., bool.' cannot be defaulted" "" { target *-*-* } 24 }
 // { dg-error "use of 'decltype.auto. twice.int.' before deduction of 'auto'" "" { target *-*-* } 31 }
 // { dg-error "invalid conversion from 'decltype.auto. ....int.' to 'int' .-fpermissi" "" { target *-*-* } 31 }
 // { dg-error "conversion from pointer type 'decltype.auto. ....int.' to arithmetic t" "" { target *-*-* } 31 }
-// { dg-error "cannot convert 'Bool::self' from type 'decltype.auto. .Bool::... const" "" { target *-*-* } 32 }
-// { dg-error "use of 'decltype.auto. twice.int.' before deduction of 'auto'" "" { target *-*-* } 35 }
-// { dg-error "use of 'decltype.auto. Bool::operator...bool. const' before deduction" "" { target *-*-* } 36 }
+// { dg-error "'const struct Bool' has no member named 'self'" "" { target *-*-* } 32 }
+// { dg-error "use of 'decltype.auto. twice.int.' before deduction of 'auto'" "" { target *-*-* } 36 }
+// { dg-error "use of 'decltype.auto. operator...const Bool., bool.' before deduction" "" { target *-*-* } 37 }

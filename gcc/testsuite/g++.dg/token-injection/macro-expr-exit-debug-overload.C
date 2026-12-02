@@ -49,9 +49,9 @@ consteval auto ratio_impl(seq receiver, seq args) -> seq {
 // `debug!(log, x)` and the member-style `log.debug!(x)` select among these:
 // Logger has no member `debug`, so `log.debug!(x)` is resolved as
 // `debug(log, x)`.
-[[=std::meta::macro_expr(^^text_impl)]]   decltype(auto) debug(Logger&, std::string_view);
-[[=std::meta::macro_expr(^^number_impl)]] decltype(auto) debug(Logger&, long);
-[[=std::meta::macro_expr(^^ratio_impl)]]  decltype(auto) debug(Logger&, double);
+[[=std::meta::macro_expr(^^text_impl)]]   decltype(auto) debug(Logger&, std::string_view) = default;
+[[=std::meta::macro_expr(^^number_impl)]] decltype(auto) debug(Logger&, long) = default;
+[[=std::meta::macro_expr(^^ratio_impl)]]  decltype(auto) debug(Logger&, double) = default;
 
 // A class that declares its own: selected by member lookup.
 struct Audit {
@@ -62,8 +62,8 @@ struct Audit {
   static consteval auto audit_number_impl(seq receiver, seq args) -> seq {
     return ^^{ ::log_number((\(receiver)).sink, 1000 + (\(args))) };
   }
-  [[=std::meta::macro_expr(^^audit_impl)]] decltype(auto) debug(std::string_view);
-  [[=std::meta::macro_expr(^^audit_number_impl)]] decltype(auto) debug(long);
+  [[=std::meta::macro_expr(^^audit_impl)]] friend decltype(auto) debug(Audit&, std::string_view) = default;
+  [[=std::meta::macro_expr(^^audit_number_impl)]] friend decltype(auto) debug(Audit&, long) = default;
 };
 
 // In a template the object and the argument are type-dependent: selection

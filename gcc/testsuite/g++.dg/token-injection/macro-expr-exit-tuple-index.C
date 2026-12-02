@@ -24,9 +24,9 @@ template <class... Ts>
 struct Tuple {
   std::tuple<Ts...> elems;
   [[=std::meta::macro_expr(^^index_impl)]]
-  decltype(auto) operator[](std::size_t) const;
+  friend decltype(auto) operator[](const Tuple&, std::size_t) = default;
   [[=std::meta::macro_expr(^^index_impl)]]
-  decltype(auto) operator[](std::size_t);
+  friend decltype(auto) operator[](Tuple&, std::size_t) = default;
 };
 
 constexpr Tuple<int, char, long> t{{1, 'c', 3L}};

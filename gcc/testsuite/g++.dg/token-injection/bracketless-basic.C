@@ -24,8 +24,8 @@ consteval seq ptr(seq r, seq) { return ^^{ (\(r)).pp }; }
 consteval seq arr(seq r, seq a) { return a.empty() ? ^^{ (\(r)).arr } : ^^{ ((\(r)).arr[\(a)] * 100) }; }
 consteval seq one(seq, seq a) { return a.empty() ? ^^{ 1 } : ^^{ (\(a)) }; }
 consteval seq expr_impl(seq r, seq) { return ^^{ ((\(r)).v * 2) }; }
-struct E { int v; [[=std::meta::macro_expr(^^expr_impl)]] decltype(auto) twice() const; };
-[[=std::meta::macro_expr(^^expr_impl)]] decltype(auto) free_twice(const S&);
+struct E { int v; [[=std::meta::macro_expr(^^expr_impl)]] friend decltype(auto) twice(const E&) = default; };
+[[=std::meta::macro_expr(^^expr_impl)]] decltype(auto) free_twice(const S&) = default;
 
 constexpr P p0{9};
 constexpr S x{5, {7}, &p0, {1, 2, 3}};

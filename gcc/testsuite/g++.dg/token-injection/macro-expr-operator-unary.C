@@ -22,15 +22,15 @@ consteval auto not_impl(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).x 
 consteval auto deref_impl(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).x) }; }
 consteval auto count_impl(seq receiver, seq args) -> seq { return ^^{ \(receiver.size() + 10 * args.size()) }; }
 
-[[=std::meta::macro_expr(^^neg_impl)]] decltype(auto) operator-(V);
-[[=std::meta::macro_expr(^^not_impl)]] decltype(auto) operator!(V);
+[[=std::meta::macro_expr(^^neg_impl)]] decltype(auto) operator-(V) = default;
+[[=std::meta::macro_expr(^^not_impl)]] decltype(auto) operator!(V) = default;
 
 struct W {
   int x;
-  [[=std::meta::macro_expr(^^deref_impl)]] decltype(auto) operator*() const;
-  [[=std::meta::macro_expr(^^count_impl)]] decltype(auto) operator~() const;
-  [[=std::meta::macro_expr(^^count_impl)]] decltype(auto) operator++(int);
-  [[=std::meta::macro_expr(^^count_impl)]] decltype(auto) operator++();
+  [[=std::meta::macro_expr(^^deref_impl)]] friend decltype(auto) operator*(const W&) = default;
+  [[=std::meta::macro_expr(^^count_impl)]] friend decltype(auto) operator~(const W&) = default;
+  [[=std::meta::macro_expr(^^count_impl)]] friend decltype(auto) operator++(W&, int) = default;
+  [[=std::meta::macro_expr(^^count_impl)]] friend decltype(auto) operator++(W&) = default;
 };
 
 constexpr V v{3};

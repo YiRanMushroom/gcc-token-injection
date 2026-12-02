@@ -16,7 +16,7 @@ struct Eager { bool b; };
 consteval auto or_impl(seq receiver, seq args) -> seq {
   return ^^{ ((\(receiver)).b ? ::Lazy{true} : ::Lazy{(\(args)).b}) };
 }
-[[=std::meta::macro_expr(^^or_impl)]] decltype(auto) operator or(Lazy, Lazy);
+[[=std::meta::macro_expr(^^or_impl)]] decltype(auto) operator or(Lazy, Lazy) = default;
 constexpr Eager operator or(Eager a, Eager b) { return {a.b or b.b}; }
 
 int calls = 0;
@@ -53,10 +53,10 @@ consteval auto get_impl(seq receiver, seq args) -> seq {
 }
 struct Ops {
   bool b;
-  [[=std::meta::macro_expr(^^count_impl)]] decltype(auto) operator-() const;
-  [[=std::meta::macro_expr(^^count_impl)]] decltype(auto) operator++(int) const;
-  [[=std::meta::macro_expr(^^get_impl)]]   decltype(auto) operator[](int) const;
-  [[=std::meta::macro_expr(^^count_impl)]] decltype(auto) operator+=(int) const;
+  [[=std::meta::macro_expr(^^count_impl)]] friend decltype(auto) operator-(const Ops&) = default;
+  [[=std::meta::macro_expr(^^count_impl)]] friend decltype(auto) operator++(const Ops&, int) = default;
+  [[=std::meta::macro_expr(^^get_impl)]]   friend decltype(auto) operator[](const Ops&, int) = default;
+  [[=std::meta::macro_expr(^^count_impl)]] friend decltype(auto) operator+=(const Ops&, int) = default;
 };
 template <class T, int N>
 struct User {

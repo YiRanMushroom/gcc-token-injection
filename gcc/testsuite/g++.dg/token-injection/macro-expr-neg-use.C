@@ -13,14 +13,14 @@
 using seq = std::meta::token_sequence;
 
 consteval auto id_impl(seq, seq args) -> seq { return args; }
-[[=std::meta::macro_expr(^^id_impl)]] decltype(auto) macro_fn(int);
+[[=std::meta::macro_expr(^^id_impl)]] decltype(auto) macro_fn(int) = default;
 constexpr int plain_fn(int x) { return x; }
 static_assert(macro_fn!(1) == 1);
 
 // --- `!` and annotation must agree. ---
 constexpr int a = macro_fn(1);                  // annotated, no `!`
 constexpr int b = plain_fn!(1);                 // no annotated declaration found: a raw-token invocation of a non-macro
-[[=std::meta::macro_expr(^^id_impl)]] decltype(auto) mixed(int);
+[[=std::meta::macro_expr(^^id_impl)]] decltype(auto) mixed(int) = default;
 constexpr int mixed(double) { return -1; }
 static_assert(mixed!(1) == 1 and mixed(1.0) == -1);
 constexpr int c = mixed!(1.0);                  // selects mixed(double)
@@ -32,13 +32,13 @@ constexpr auto sz = sizeof(macro_fn(1));
 consteval auto self_impl(seq receiver, seq) -> seq { return receiver; }
 struct S {
   int v;
-  [[=std::meta::macro_expr(^^self_impl)]] decltype(auto) self() const;
+  [[=std::meta::macro_expr(^^self_impl)]] friend decltype(auto) self(const S&) = default;
   constexpr int value() const { return v; }
 };
 constexpr S s{3};
 static_assert(s.self!().v == 3);
 constexpr int e = s.value!();
-constexpr S f = s.self();
+constexpr S f = self(s);
 
 // --- Spliced (2026-12-02): the expansion need not be one expression; it
 // parses or fails in place, together with the tokens after the call. ---
@@ -50,14 +50,14 @@ consteval auto empty_impl(seq, seq) -> seq { return ^^{ }; }
 consteval auto open_impl(seq, seq a) -> seq { return ^^{ (\(a) }; }
 consteval auto tail_impl(seq, seq a) -> seq { return ^^{ \(a) + }; }
 consteval auto type_impl(seq, seq) -> seq { return ^^{ int }; }
-[[=std::meta::macro_expr(^^stmt_impl)]]  decltype(auto) m_stmt(bool);
-[[=std::meta::macro_expr(^^decl_impl)]]  decltype(auto) m_decl(int);
-[[=std::meta::macro_expr(^^semi_impl)]]  decltype(auto) m_semi(int);
-[[=std::meta::macro_expr(^^two_impl)]]   decltype(auto) m_two(int);
-[[=std::meta::macro_expr(^^empty_impl)]] decltype(auto) m_empty(int);
-[[=std::meta::macro_expr(^^open_impl)]]  decltype(auto) m_open(int);
-[[=std::meta::macro_expr(^^tail_impl)]]  decltype(auto) m_tail(int);
-[[=std::meta::macro_expr(^^type_impl)]]  decltype(auto) m_type(int);
+[[=std::meta::macro_expr(^^stmt_impl)]]  decltype(auto) m_stmt(bool) = default;
+[[=std::meta::macro_expr(^^decl_impl)]]  decltype(auto) m_decl(int) = default;
+[[=std::meta::macro_expr(^^semi_impl)]]  decltype(auto) m_semi(int) = default;
+[[=std::meta::macro_expr(^^two_impl)]]   decltype(auto) m_two(int) = default;
+[[=std::meta::macro_expr(^^empty_impl)]] decltype(auto) m_empty(int) = default;
+[[=std::meta::macro_expr(^^open_impl)]]  decltype(auto) m_open(int) = default;
+[[=std::meta::macro_expr(^^tail_impl)]]  decltype(auto) m_tail(int) = default;
+[[=std::meta::macro_expr(^^type_impl)]]  decltype(auto) m_type(int) = default;
 void g() {
   m_stmt!(true);
   m_decl!(1);
@@ -83,12 +83,12 @@ int v4 = macro_fn!(1, 2);
 // Assumed: accepted for selection, as in a call; the impl gets the tokens.
 struct Agg { int a, b; };
 consteval auto agg_impl(seq, seq args) -> seq { return ^^{ ::Agg \(args) .b }; }
-[[=std::meta::macro_expr(^^agg_impl)]] decltype(auto) second_of(Agg);
+[[=std::meta::macro_expr(^^agg_impl)]] decltype(auto) second_of(Agg) = default;
 static_assert(second_of!({1, 2}) == 2);
 
 // --- The impl fails. ---
 consteval auto throwing_impl(seq, seq) -> seq { throw "not supported"; }
-[[=std::meta::macro_expr(^^throwing_impl)]] decltype(auto) thrower(int);
+[[=std::meta::macro_expr(^^throwing_impl)]] decltype(auto) thrower(int) = default;
 int t = thrower!(1);
 
 // TODO(diag): "macro_fn is declared macro_expr; write macro_fn!(...)"; for
@@ -101,7 +101,7 @@ int t = thrower!(1);
 // { dg-error "'decltype.auto. macro_fn.int.' is an expression macro: write 'macro_fn" "" { target *-*-* } 28 }
 // { dg-error "'decltype.auto. macro_fn.int.' is an expression macro: write 'macro_fn" "" { target *-*-* } 30 }
 // { dg-error "macro 'value' has not been declared" "" { target *-*-* } 40 }
-// { dg-error "'decltype.auto. S::self.. const' is an expression macro: write 'self!." "" { target *-*-* } 41 }
+// { dg-error "'decltype.auto. self.const S..' is an expression macro: write 'self!.." "" { target *-*-* } 41 }
 // { dg-message "in expansion of macro 'm_two'" "" { target *-*-* } 65 }
 // { dg-error "expected ',' or ';' before numeric constant" "" { target *-*-* } 48 }
 // { dg-error "expected primary-expression before ';' token" "" { target *-*-* } 66 }

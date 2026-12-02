@@ -78,13 +78,13 @@ namespace picked {
 // is invoked here, so the test does not depend on the choice.
 namespace adl_free { consteval auto id(seq, seq x) -> seq { return x; } static_assert(id!(5) == 5); }
 
-// A static member function of a class used as a macro inside that same class:
-// its body is not complete until the closing brace, so the call is not yet a
-// constant expression there.
+// Macros are declared at namespace scope (2026-12-02): a static member
+// function written like a macro is not one, inside the class or outside.
+//
 struct T {
   static consteval auto five(seq, seq) -> seq { return ^^{ 5 }; }
   static constexpr int early = five!();
-  int late() { return five!(); }          // fine: function bodies are complete-class context
+  int late() { return five!(); }
 };
 
 // Expected diagnostics, as the compiler reports them (line numbers are absolute).
@@ -94,4 +94,6 @@ struct T {
 // { dg-message "there are 2 candidates" "" { target *-*-* } 64 }
 // { dg-message "candidate 1: 'consteval seq one.seq, seq.'" "" { target *-*-* } 15 }
 // { dg-message "candidate 2: 'consteval seq more::one.seq, seq.'" "" { target *-*-* } 60 }
-// { dg-error "'static consteval seq T::five.seq, seq.' called in a constant expressi" "" { target *-*-* } 86 }
+// { dg-error "'static consteval seq T::five.seq, seq.' is a member function: macros are declared at namespace scope" "" { target *-*-* } 86 }
+// { dg-error "'static consteval seq T::five.seq, seq.' is a member function: macros are declared at namespace scope" "" { target *-*-* } 87 }
+// { dg-message "a class associates a macro with itself by a friend declaration" "" { target *-*-* } 85 }

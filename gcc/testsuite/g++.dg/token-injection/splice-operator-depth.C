@@ -7,7 +7,7 @@ using seq = std::meta::token_sequence;
 
 struct R { int v; };
 consteval seq rec_impl(seq r, seq a) { return ^^{ \(r) * \(a) }; }
-[[=std::meta::macro_expr(^^rec_impl)]] decltype(auto) operator*(R, R);
+[[=std::meta::macro_expr(^^rec_impl)]] decltype(auto) operator*(R, R) = default;
 R rr = R{1} * R{2};
 // { dg-error "macro expansions nested more than 256 deep" "" { target *-*-* } 9 }
 // { dg-prune-output "in expansion of" }

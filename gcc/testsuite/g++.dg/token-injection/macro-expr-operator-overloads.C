@@ -27,9 +27,9 @@ namespace lib {
   }
 
   // Three annotated operators and an ordinary one, by operand type.
-  [[=std::meta::macro_expr(^^add_impl)]]   decltype(auto) operator+(Meters, Meters);
-  [[=std::meta::macro_expr(^^div_impl)]]   decltype(auto) operator/(Meters, Seconds);
-  [[=std::meta::macro_expr(^^scale_impl)]] decltype(auto) operator*(Meters, double);
+  [[=std::meta::macro_expr(^^add_impl)]]   decltype(auto) operator+(Meters, Meters) = default;
+  [[=std::meta::macro_expr(^^div_impl)]]   decltype(auto) operator/(Meters, Seconds) = default;
+  [[=std::meta::macro_expr(^^scale_impl)]] decltype(auto) operator*(Meters, double) = default;
   constexpr Seconds operator+(Seconds a, Seconds b) { return {a.v + b.v}; }
 }
 
@@ -57,7 +57,7 @@ consteval auto eq_impl(seq receiver, seq args) -> seq {
 template <class T>
 concept quantity = requires (T t) { { t.v } -> std::convertible_to<double>; };
 template <quantity T>
-[[=std::meta::macro_expr(^^eq_impl)]] decltype(auto) operator==(T, T);
+[[=std::meta::macro_expr(^^eq_impl)]] decltype(auto) operator==(T, T) = default;
 static_assert(m == m and s == s);
 // DECISION NEEDED: rewritten candidates (`a != b` from an annotated operator==, reversed operands, `<=>`).
 // Assumed: a rewritten candidate that selects an annotated declaration is an

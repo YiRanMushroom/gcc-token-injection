@@ -22,8 +22,8 @@ consteval auto and_impl(seq receiver, seq args) -> seq {
   return ^^{ (static_cast<bool>(\(receiver)) ? ::Bool{static_cast<bool>(\(args))} : ::Bool{false}) };
 }
 
-[[=std::meta::macro_expr(^^or_impl)]]  decltype(auto) operator or(Bool, Bool);
-[[=std::meta::macro_expr(^^and_impl)]] decltype(auto) operator and(Bool, Bool);
+[[=std::meta::macro_expr(^^or_impl)]]  decltype(auto) operator or(Bool, Bool) = default;
+[[=std::meta::macro_expr(^^and_impl)]] decltype(auto) operator and(Bool, Bool) = default;
 
 int calls = 0;
 Bool touch(bool v) { ++calls; return Bool{v}; }

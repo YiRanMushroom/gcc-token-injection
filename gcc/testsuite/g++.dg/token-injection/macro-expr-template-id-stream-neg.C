@@ -32,7 +32,7 @@ consteval auto collect_impl(seq receiver, seq) -> seq {
   return ^^{ std::ranges::to<\(^^C)>(\(receiver)) };
 }
 template <template <class...> class C, class R>
-[[=std::meta::macro_expr(^^collect_impl<C>)]] decltype(auto) collect(R&&);
+[[=std::meta::macro_expr(^^collect_impl<C>)]] decltype(auto) collect(R&&) = default;
 
 void use(std::vector<int> xs) {
 auto e1 = lambda!{ 42 };                                // no `=>`

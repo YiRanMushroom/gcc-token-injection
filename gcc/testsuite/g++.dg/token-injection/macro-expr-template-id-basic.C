@@ -19,7 +19,7 @@ consteval auto cast_impl(seq, seq args) -> seq {
   return ^^{ static_cast<\(^^T)>(\(args)) };
 }
 template <class T>
-[[=std::meta::macro_expr(^^cast_impl<T>)]] decltype(auto) cast_to(auto&&);
+[[=std::meta::macro_expr(^^cast_impl<T>)]] decltype(auto) cast_to(auto&&) = default;
 
 static_assert(cast_to<long>!(1) == 1L);
 static_assert(std::same_as<decltype(cast_to<long>!(1)), long>);
@@ -36,7 +36,7 @@ static_assert(std::same_as<decltype(cast_to<decltype((1 > 0) + 1L)>!(0)), long>)
 template <class T>
 consteval auto size_impl(seq, seq) -> seq { return ^^{ sizeof(\(^^T)) }; }
 template <class T>
-[[=std::meta::macro_expr(^^size_impl<T>)]] decltype(auto) size_of_arg(T);
+[[=std::meta::macro_expr(^^size_impl<T>)]] decltype(auto) size_of_arg(T) = default;
 static_assert(size_of_arg!('c') == 1);
 static_assert(size_of_arg!(1LL) == sizeof(long long));
 // Explicit and deduced together.
@@ -45,14 +45,14 @@ consteval auto conv_impl(seq, seq args) -> seq {
   return ^^{ (sizeof(\(^^From)) * 100 + sizeof(\(^^To)) + 0 * (\(args))) };
 }
 template <class To, class From>
-[[=std::meta::macro_expr(^^conv_impl<To, From>)]] decltype(auto) conv(From);
+[[=std::meta::macro_expr(^^conv_impl<To, From>)]] decltype(auto) conv(From) = default;
 static_assert(conv<char>!(1) == sizeof(int) * 100 + 1);
 
 // A non-type and a template template parameter.
 template <int N>
 consteval auto add_impl(seq, seq args) -> seq { return ^^{ ((\(args)) + \(N)) }; }
 template <int N>
-[[=std::meta::macro_expr(^^add_impl<N>)]] decltype(auto) add(int);
+[[=std::meta::macro_expr(^^add_impl<N>)]] decltype(auto) add(int) = default;
 static_assert(add<40>!(2) == 42);
 static_assert(add<(4 > 3)>!(2) == 3);
 
@@ -62,14 +62,14 @@ constexpr C<T> make(T t) { return C<T>{t}; }
 template <template <class...> class C>
 consteval auto wrap_impl(seq, seq args) -> seq { return ^^{ ::make<\(^^C)>(\(args)) }; }
 template <template <class...> class C, class T>
-[[=std::meta::macro_expr(^^wrap_impl<C>)]] decltype(auto) wrap(T);
+[[=std::meta::macro_expr(^^wrap_impl<C>)]] decltype(auto) wrap(T) = default;
 static_assert(wrap<Box>!(5).v == 5);
 static_assert(std::same_as<decltype(wrap<Box>!(5)), Box<int>>);
 
 // Qualified names; members; the receiver form.
 namespace lib {
   template <class T>
-  [[=std::meta::macro_expr(^^cast_impl<T>)]] decltype(auto) cast(int);
+  [[=std::meta::macro_expr(^^cast_impl<T>)]] decltype(auto) cast(int) = default;
 }
 static_assert(std::same_as<decltype(lib::cast<short>!(1)), short>);
 static_assert(std::same_as<decltype(::cast_to<short>!(1)), short>);
@@ -84,7 +84,7 @@ consteval auto member_impl(seq receiver, seq args) -> seq {
 struct S {
   int v;
   template <class T>
-  [[=std::meta::macro_expr(^^member_impl<T>)]] decltype(auto) plus(int) const;
+  [[=std::meta::macro_expr(^^member_impl<T>)]] friend decltype(auto) plus(const S&, int) = default;
 };
 constexpr S s{40};
 static_assert(s.plus<long>!(2) == 42L);
@@ -96,7 +96,7 @@ consteval auto free_impl(seq receiver, seq args) -> seq {
   return ^^{ static_cast<\(^^T)>((\(receiver)).v - (\(args))) };
 }
 template <class T>
-[[=std::meta::macro_expr(^^free_impl<T>)]] decltype(auto) minus(const S&, int);
+[[=std::meta::macro_expr(^^free_impl<T>)]] decltype(auto) minus(const S&, int) = default;
 static_assert(s.minus<long>!(2) == 38L);
 static_assert(std::same_as<decltype(s.minus<short>!(2)), short>);
 constexpr long e0 = minus<long>!(s, 2);                 // plain form: this impl needs the receiver

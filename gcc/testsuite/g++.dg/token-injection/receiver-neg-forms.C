@@ -10,10 +10,10 @@ using seq = std::meta::token_sequence;
 consteval auto get_v(seq receiver, seq) -> seq { return ^^{ (\(receiver)).v }; }
 namespace lib { consteval auto hidden(seq receiver, seq) -> seq { return receiver; } }
 
-struct S {
+namespace S_macros { consteval auto own(seq receiver, seq) -> seq { return receiver; } } struct S {
   int v;
   int member_fn() const;
-  static consteval auto own(seq receiver, seq) -> seq { return receiver; }
+  friend consteval auto S_macros::own(seq receiver, seq) -> seq;
 };
 constexpr S s{1};
 int plain(int);

@@ -124,14 +124,14 @@ static_assert(lam('c') == 1);
 
 // DECISION NEEDED: a macro whose callee is dependent — `T::m!(x)` in a template
 // A raw-token macro is found by ordinary name lookup at the definition;
-// `T::one` cannot be looked up there.  Assumed: an error at the definition
+namespace Lib_macros { consteval auto one(seq, seq) -> seq { return ^^{ 1 }; } } // `T::one` cannot be looked up there.  Assumed: an error at the definition
 // (it cannot be a `macro_expr` call either: those are selected from
 // declarations that lookup found, and none was found).
 struct Lib {
-    static consteval auto one(seq, seq) -> seq { return ^^{ 1 }; }
+    friend consteval auto Lib_macros::one(seq, seq) -> seq;
 };
 template <class T>
 constexpr int dependent_callee() { return T::one!(); }        // { dg-error "" }
 template <class T>
-constexpr int nondependent_callee() { return Lib::one!(); }
+constexpr int nondependent_callee() { return Lib_macros::one!(); }
 static_assert(nondependent_callee<void>() == 1);

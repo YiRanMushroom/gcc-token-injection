@@ -21,12 +21,12 @@ consteval auto one_impl(seq receiver, seq) -> seq {
 struct LenLogger {
   int total = 0;
   constexpr int add(int n) { return total += n; }
-  [[=std::meta::macro_expr(^^len_impl)]] decltype(auto) debug(std::string_view msg);
+  [[=std::meta::macro_expr(^^len_impl)]] friend decltype(auto) debug(LenLogger&, std::string_view msg) = default;
 };
 struct CountLogger {
   int total = 0;
   constexpr int add(int n) { return total += n; }
-  [[=std::meta::macro_expr(^^one_impl)]] decltype(auto) debug(std::string_view msg);
+  [[=std::meta::macro_expr(^^one_impl)]] friend decltype(auto) debug(CountLogger&, std::string_view msg) = default;
 };
 
 // The object is type-dependent.
@@ -46,8 +46,8 @@ static_assert(lam(CountLogger{}) == 1);
 // An argument is type-dependent: free declarations, overloads, ADL.
 consteval auto i_impl(seq, seq args) -> seq { return ^^{ (static_cast<void>(\(args)), 'i') }; }
 consteval auto d_impl(seq, seq args) -> seq { return ^^{ (static_cast<void>(\(args)), 'd') }; }
-[[=std::meta::macro_expr(^^i_impl)]] decltype(auto) tag(int);
-[[=std::meta::macro_expr(^^d_impl)]] decltype(auto) tag(double);
+[[=std::meta::macro_expr(^^i_impl)]] decltype(auto) tag(int) = default;
+[[=std::meta::macro_expr(^^d_impl)]] decltype(auto) tag(double) = default;
 template <class T>
 constexpr char tag_of(T v) { return tag!(v); }
 static_assert(tag_of(1) == 'i');
@@ -56,7 +56,7 @@ static_assert(tag_of(1.0) == 'd');
 // The impl still receives the tokens as written in the template (`v`, `t`),
 // not anything substituted; its result is parsed in the instantiation.
 consteval auto ntok_impl(seq, seq args) -> seq { return ^^{ \(args.size()) }; }
-template <class T> [[=std::meta::macro_expr(^^ntok_impl)]] decltype(auto) ntok(T&&);
+template <class T> [[=std::meta::macro_expr(^^ntok_impl)]] decltype(auto) ntok(T&&) = default;
 template <class T>
 constexpr int tokens(T v) { return ntok!(v); }
 static_assert(tokens(0) == 1 and tokens(LenLogger{}) == 1);
@@ -68,7 +68,7 @@ static_assert(tokens(0) == 1 and tokens(LenLogger{}) == 1);
 // dependent call before it (rest-of-block deferral, 2026-12-02).
 constexpr int helper(long) { return 1; }
 consteval auto call_impl(seq, seq args) -> seq { return ^^{ helper(\(args)) }; }
-template <class T> [[=std::meta::macro_expr(^^call_impl)]] decltype(auto) call(T);
+template <class T> [[=std::meta::macro_expr(^^call_impl)]] decltype(auto) call(T) = default;
 template <class T>
 constexpr int uses_helper(T v) { return call!(v) + call!(0); }
 template <class T>
@@ -99,7 +99,7 @@ consteval auto debug2(seq receiver, seq) -> seq { return ^^{ ((\(receiver)).tota
 struct HasDebug2 {
   int total = 0;
   constexpr int add(int n) { return total += n; }
-  [[=std::meta::macro_expr(^^one_impl)]] decltype(auto) debug2();
+  [[=std::meta::macro_expr(^^one_impl)]] friend decltype(auto) debug2(HasDebug2&) = default;
 };
 template <class T>
 constexpr int which(T t) { return t.debug2!(); }
@@ -137,7 +137,7 @@ static_assert(a3<void>() == 'i');
 
 // Statement position; the result used.
 consteval auto get_impl(seq receiver, seq) -> seq { return ^^{ (\(receiver)).v }; }
-struct H { int v; [[=std::meta::macro_expr(^^get_impl)]] decltype(auto) get() const; };
+struct H { int v; [[=std::meta::macro_expr(^^get_impl)]] friend decltype(auto) get(const H&) = default; };
 template <class T> constexpr int a5(T t) { t.get!(); return t.get!() + 1; }
 static_assert(a5(H{4}) == 5);
 
@@ -145,7 +145,7 @@ static_assert(a5(H{4}) == 5);
 // when they are parsed at instantiation.
 template <class... Ts> constexpr int cnt_helper(Ts...) { return sizeof...(Ts); }
 consteval auto cnt_impl(seq, seq args) -> seq { return ^^{ ::cnt_helper(\(args)) }; }
-template <class... Ts> [[=std::meta::macro_expr(^^cnt_impl)]] decltype(auto) cnt(Ts...);
+template <class... Ts> [[=std::meta::macro_expr(^^cnt_impl)]] decltype(auto) cnt(Ts...) = default;
 static_assert(cnt!(1, 2, 3) == 3);
 template <class... Ts> constexpr int a4(Ts... ts) { return cnt!(ts...); }
 constexpr int packed = a4(1, 2, 3);
