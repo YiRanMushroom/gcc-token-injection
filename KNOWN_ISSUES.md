@@ -1803,9 +1803,11 @@ interface only; the structured interface carries bound elements both ways.
 287. **deannotate is not supported on class templates** (they are not
      annotatable on this base either, 284); a specialization can be
      deannotated.
-288. **at_runtime statements see the names of the namespace of the code
-     that queued them, at the end of the translation unit**: not the local
-     names of a block-scope consteval block, unless interpolated.
+288. **at_runtime statements see the names of a namespace (enclosing the
+     consteval block, the decorated declaration or the macro expansion) at
+     the end of the translation unit**: not the local names of a
+     block-scope consteval block or of the function a macro is expanded
+     in, nor the members of an enclosing class, unless interpolated.
 289. **at_runtime in a module interface or header unit** is untested; the
      variables are made where the translation unit is parsed.
 290. **at_runtime (seq, false) compares with every sequence queued in the

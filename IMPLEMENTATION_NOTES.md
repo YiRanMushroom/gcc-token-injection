@@ -5385,7 +5385,7 @@ KNOWN_ISSUES 282-286.
 Branch `annotate-extras` on `a35b6f74241`, user decisions of 2026-12-02.
 Tests: `decorators/deannotate-basic.C`, `deannotate-neg.C`,
 `at-runtime-basic.C`, `at-runtime-dup.C`, `at-runtime-tu.C` (+
-`at-runtime-tu2.cc`), `at-runtime-neg.C`.
+`at-runtime-tu2.cc`), `at-runtime-neg.C`, `at-runtime-ns.C`.
 
 ### 1. `std::meta::deannotate (info entity, info value)`
 
@@ -5477,11 +5477,18 @@ initializers).
   implementation they run after the other dynamic initializers of the
   translation unit, in the order of the calls (not guaranteed).
 - **Names** in the statements are looked up at the end of the translation
-  unit in the namespace of the function whose evaluation queued them
-  (`decl_namespace_context` of the consteval block's lambda or of the
-  decorator): a consteval block in `namespace ns` finds `ns::x` as `x`; a
-  decorator defined in `lib` finds the names of `lib`. Entities of the
-  calling context are best interpolated (`\(r)`).
+  unit in (user decision, consistent with define_outside's default): from
+  a consteval block, the namespace enclosing the block; from a decorator,
+  the namespace enclosing the **decorated declaration** (for a member, the
+  namespace enclosing the outermost class), not the namespace of the
+  decorator function, which typically lives in a library namespace
+  (`cxx_at_runtime_namespace`, set by `cp_metaclass_run_void` to
+  `decl_namespace_context` of the entity); from a macro expansion, the
+  namespace where the expansion happens (`current_namespace` during the
+  evaluation). Entities of the calling context are best interpolated
+  (`\(r)`). Test: `at-runtime-ns.C` (decorator in `lib`; a class, a member
+  function and a class template in `app`; `reg()` unqualified finds
+  `app::reg`).
 - **Diagnostics**: the buffer of the wrapped tokens is marked
   (`injected_buffer::at_runtime`, reported by `next_token_injection_site`),
   so an error in the statements is reported at the token and followed by

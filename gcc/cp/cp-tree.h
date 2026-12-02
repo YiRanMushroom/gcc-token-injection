@@ -9741,6 +9741,7 @@ extern void print_token_seq (cxx_pretty_printer *, tree);
 /* M3: queued injection.  In constexpr.cc and parser.cc.  */
 extern tree cxx_take_pending_injections (void);
 extern int cxx_decorator_evaluation;
+extern GTY(()) tree cxx_at_runtime_namespace;
 extern void cp_decorated_class_instantiated (tree, tree, tree);
 extern bool cp_annotate_entity (location_t, tree, tree, bool = false);
 extern bool cp_deannotate_entity (location_t, tree, tree);

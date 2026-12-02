@@ -3050,6 +3050,11 @@ static GTY(()) tree pending_injections;
    queue injections.  */
 int cxx_decorator_evaluation;
 
+/* While a void decorator is evaluated: the namespace enclosing the
+   decorated declaration (for a member, the outermost class), where the
+   statements queued by at_runtime are parsed.  */
+tree cxx_at_runtime_namespace;
+
 /* Return the token sequences queued by the consteval block evaluated
    last and forget them.  */
 
@@ -3256,9 +3261,20 @@ cxx_eval_at_runtime (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
       return t;
     }
   ctx->global->state_dependent = true;
-  /* The statements are parsed in the namespace of the consteval block or
-     decorator whose tokens they are.  */
-  tree ns = decl_namespace_context (ctx->global->consteval_block);
+  /* The statements are parsed in the namespace enclosing the consteval
+     block, or the declaration being decorated, or (macro) where the
+     evaluation happens.  */
+  tree cb = ctx->global->consteval_block;
+  tree lam;
+  tree ns;
+  if (LAMBDA_FUNCTION_P (cb)
+      && (lam = CLASSTYPE_LAMBDA_EXPR (CP_DECL_CONTEXT (cb)))
+      && LAMBDA_EXPR_CONSTEVAL_BLOCK_P (lam))
+    ns = decl_namespace_context (cb);
+  else if (cxx_decorator_evaluation && cxx_at_runtime_namespace)
+    ns = cxx_at_runtime_namespace;
+  else
+    ns = current_namespace;
   tree e = build_min_nt_loc (loc, COMPOUND_EXPR, ns, seq);
   ctx->global->injection_queue
     = tree_cons (integer_zerop (args[1]) ? boolean_false_node

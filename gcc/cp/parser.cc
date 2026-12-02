@@ -40253,6 +40253,8 @@ cp_metaclass_run_void (tree voids, tree entity, tree args, location_t loc)
 	if (error_operand_p (call))
 	  continue;
 	temp_override<int> ov (cxx_decorator_evaluation, 1);
+	temp_override<tree> ovn (cxx_at_runtime_namespace,
+				 decl_namespace_context (entity));
 	cxx_constant_value (call);
       }
       if (tree queue = cxx_take_pending_injections ())
