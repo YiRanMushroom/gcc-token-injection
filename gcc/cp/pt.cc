@@ -34907,7 +34907,14 @@ finish_expansion_stmt (tree expansion_stmt, tree args,
     add_stmt (pop_stmt_list (stmt_list));
   if (args == NULL_TREE)
     {
+      /* The original for-range-declaration decls stay in the
+	 BIND_EXPR_VARS of the enclosing scope, but are dead after the
+	 lowering above.  The body was parsed referring to them, so they
+	 can be TREE_ADDRESSABLE (e.g. from the implicit object argument
+	 of a member function call); clear that, otherwise the gimplifier
+	 emits an end-of-scope clobber with error_mark_node type.  */
       TREE_TYPE (range_decl) = error_mark_node;
+      TREE_ADDRESSABLE (range_decl) = 0;
       if (DECL_HAS_VALUE_EXPR_P (range_decl))
 	{
 	  SET_DECL_VALUE_EXPR (range_decl, NULL_TREE);
@@ -34920,6 +34927,7 @@ finish_expansion_stmt (tree expansion_stmt, tree args,
 	    {
 	      tree d = TREE_VEC_ELT (v, i);
 	      TREE_TYPE (d) = error_mark_node;
+	      TREE_ADDRESSABLE (d) = 0;
 	      if (DECL_HAS_VALUE_EXPR_P (d))
 		{
 		  SET_DECL_VALUE_EXPR (d, NULL_TREE);
