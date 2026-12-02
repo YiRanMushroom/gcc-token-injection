@@ -4189,7 +4189,7 @@ remove_const (tree type)
    error.  */
 
 bool
-cp_annotate_entity (location_t loc, tree handle, tree value)
+cp_annotate_entity (location_t loc, tree handle, tree value, bool allow_dup)
 {
   iloc_sentinel ils (loc);
   tree node = maybe_get_first_fn (handle);
@@ -4233,12 +4233,16 @@ cp_annotate_entity (location_t loc, tree handle, tree value)
   if (!added)
     return true;
   tree old = type_p ? TYPE_ATTRIBUTES (node) : DECL_ATTRIBUTES (node);
-  tree nval = TREE_VALUE (TREE_VALUE (added));
+  tree nval = tree_strip_any_location_wrapper (TREE_VALUE (TREE_VALUE (added)));
   bool dup = false;
-  for (tree a = old; (a = lookup_annotation (a)); a = TREE_CHAIN (a))
+  /* annotate (e, v, true): always added.  */
+  for (tree a = allow_dup ? NULL_TREE : old;
+       (a = lookup_annotation (a)); a = TREE_CHAIN (a))
     {
-      tree v = TREE_VALUE (TREE_VALUE (a));
-      if (same_type_p (TREE_TYPE (v), TREE_TYPE (nval))
+      /* A written scalar annotation has a location wrapper.  */
+      tree v = tree_strip_any_location_wrapper (TREE_VALUE (TREE_VALUE (a)));
+      if (same_type_ignoring_top_level_qualifiers_p (TREE_TYPE (v),
+							 TREE_TYPE (nval))
 	  && cp_tree_equal (v, nval))
 	{
 	  dup = true;
@@ -4252,6 +4256,102 @@ cp_annotate_entity (location_t loc, tree handle, tree value)
 	 annotation added last goes in front.  */
       result = copy_node (added);
       TREE_CHAIN (result) = old;
+    }
+  if (type_p)
+    {
+      for (tree v = node; v; v = TYPE_NEXT_VARIANT (v))
+	if (v == node || TYPE_ATTRIBUTES (v) == old)
+	  TYPE_ATTRIBUTES (v) = result;
+    }
+  else
+    DECL_ATTRIBUTES (node) = result;
+  return true;
+}
+
+/* std::meta::deannotate (entity, value).  Remove every annotation of the
+   entity HANDLE equal to VALUE (same type and value, as for the duplicate
+   check of cp_annotate_entity), written in the source or added by
+   annotate; nothing if there is none.  Returns false after an error.  */
+
+bool
+cp_deannotate_entity (location_t loc, tree handle, tree value)
+{
+  iloc_sentinel ils (loc);
+  tree node = maybe_get_first_fn (handle);
+  bool type_p = TYPE_P (node);
+  if (type_p)
+    {
+      node = TYPE_MAIN_VARIANT (strip_typedefs (node));
+      if (TREE_CODE (node) != RECORD_TYPE
+	  && TREE_CODE (node) != UNION_TYPE
+	  && TREE_CODE (node) != ENUMERAL_TYPE)
+	node = NULL_TREE;
+    }
+  else if (!(VAR_P (node)
+	     || TREE_CODE (node) == FUNCTION_DECL
+	     || TREE_CODE (node) == NAMESPACE_DECL
+	     || TREE_CODE (node) == FIELD_DECL
+	     || TREE_CODE (node) == CONST_DECL))
+    node = NULL_TREE;
+  if (!node)
+    {
+      error_at (loc, "first argument of %<deannotate%> does not represent "
+		"a class, enumeration, variable, function, namespace, "
+		"enumerator or non-static data member");
+      return false;
+    }
+  if (TREE_CODE (node) == NAMESPACE_DECL)
+    node = ORIGINAL_NAMESPACE (node);
+  /* The annotations of a specialization come with its instantiation (and
+     its decorators run then): complete it first, as annotations_of
+     does.  */
+  if (type_p)
+    complete_type (node);
+
+  /* VALUE converted as the operand of [[=v]], as in cp_annotate_entity.  */
+  tree attr = build_tree_list (internal_identifier, annotation_identifier);
+  tree attrs = tree_cons (attr, build_tree_list (NULL_TREE, value),
+			  NULL_TREE);
+  tree dummy = build_decl (loc, VAR_DECL, get_identifier ("__annotate"),
+			   integer_type_node);
+  int errs = errorcount;
+  cplus_decl_attributes (&dummy, attrs, 0);
+  if (errorcount != errs)
+    return false;
+  tree added = lookup_annotation (DECL_ATTRIBUTES (dummy));
+  if (!added)
+    return true;
+  tree nval = tree_strip_any_location_wrapper (TREE_VALUE (TREE_VALUE (added)));
+  auto equal_p = [nval] (tree a)
+    {
+      if (lookup_annotation (a) != a)
+	return false;
+      tree v = tree_strip_any_location_wrapper (TREE_VALUE (TREE_VALUE (a)));
+      return (same_type_ignoring_top_level_qualifiers_p (TREE_TYPE (v),
+							 TREE_TYPE (nval))
+	      && cp_tree_equal (v, nval));
+    };
+
+  tree old = type_p ? TYPE_ATTRIBUTES (node) : DECL_ATTRIBUTES (node);
+  /* The last matching attribute: the chain after it is kept (it may be
+     shared with other declarations and variants), the part before it is
+     copied without the matching ones.  */
+  tree last = NULL_TREE;
+  for (tree a = old; (a = lookup_annotation (a)); a = TREE_CHAIN (a))
+    if (equal_p (a))
+      last = a;
+  if (!last)
+    return true;
+  tree result = TREE_CHAIN (last);
+  auto_vec<tree, 8> keep;
+  for (tree a = old; a != last; a = TREE_CHAIN (a))
+    if (!equal_p (a))
+      keep.safe_push (a);
+  for (unsigned i = keep.length (); i-- > 0;)
+    {
+      tree c = copy_node (keep[i]);
+      TREE_CHAIN (c) = result;
+      result = c;
     }
   if (type_p)
     {
@@ -7336,6 +7436,11 @@ namespace_members_of (location_t loc, tree ns)
       if (TREE_CODE (b) == NAMESPACE_DECL
 	  && DECL_NAME (b)
 	  && id_equal (DECL_NAME (b), "__details_metafunction_generated"))
+	return;
+      /* The variables made for std::meta::at_runtime.  */
+      if (VAR_P (b)
+	  && DECL_NAME (b)
+	  && startswith (IDENTIFIER_POINTER (DECL_NAME (b)), "__at_runtime."))
 	return;
 
       if (VAR_P (b) && DECL_ANON_UNION_VAR_P (b))

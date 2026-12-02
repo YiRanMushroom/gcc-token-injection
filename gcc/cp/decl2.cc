@@ -5905,6 +5905,10 @@ c_parse_final_cleanups (void)
       instantiate_pending_templates (retries);
       ggc_collect ();
 
+      /* What std::meta::at_runtime queued during the instantiations.  */
+      if (cp_emit_at_runtime ())
+	reconsider = true;
+
       if (header_module_p ())
 	/* A header modules initializations are handled in its
 	   importer.  */

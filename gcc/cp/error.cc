@@ -4632,13 +4632,16 @@ maybe_print_injection_context (diagnostics::text_sink &text_output)
   int it = -2;
   location_t loc, decl_site;
   tree macro;
-  struct site { location_t loc; tree macro; location_t decl_site; };
+  bool at_runtime = false;
+  struct site { location_t loc; tree macro; location_t decl_site;
+		bool at_runtime; };
   auto_vec<site, 8> sites;
   if (cp_macro_evaluating_name)
     sites.safe_push ({ cp_macro_evaluating_site, cp_macro_evaluating_name,
-		       UNKNOWN_LOCATION });
-  while (next_token_injection_site (&it, &loc, &macro, &decl_site))
-    sites.safe_push ({ loc, macro, decl_site });
+		       UNKNOWN_LOCATION, false });
+  while (next_token_injection_site (&it, &loc, &macro, &decl_site,
+				    &at_runtime))
+    sites.safe_push ({ loc, macro, decl_site, at_runtime });
   for (unsigned i = 0; i < sites.length (); ++i)
     {
       pretty_printer *const pp = text_output.get_printer ();
@@ -4652,6 +4655,8 @@ maybe_print_injection_context (diagnostics::text_sink &text_output)
 	}
       else if (sites[i].macro)
 	pp_verbatim (pp, G_("in expansion of macro %qE"), sites[i].macro);
+      else if (sites[i].at_runtime)
+	pp_verbatim (pp, G_("in code queued by at_runtime here"));
       else
 	pp_verbatim (pp, G_("in token sequence injected here"));
       pp_newline (pp);

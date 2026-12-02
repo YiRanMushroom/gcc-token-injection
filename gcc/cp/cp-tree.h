@@ -7372,6 +7372,9 @@ enum cp_built_in_function {
   CP_BUILT_IN_QUEUE_INJECTION,
   CP_BUILT_IN_QUEUE_INJECTION_NS,
   CP_BUILT_IN_ANNOTATE,
+  CP_BUILT_IN_ANNOTATE_DUP,
+  CP_BUILT_IN_DEANNOTATE,
+  CP_BUILT_IN_AT_RUNTIME,
   CP_BUILT_IN_IMMEDIATE_INJECTION,
   CP_BUILT_IN_MACRO_CONTEXT,
   CP_BUILT_IN_MACRO_RECEIVER_ARROW,
@@ -9739,11 +9742,14 @@ extern void print_token_seq (cxx_pretty_printer *, tree);
 extern tree cxx_take_pending_injections (void);
 extern int cxx_decorator_evaluation;
 extern void cp_decorated_class_instantiated (tree, tree, tree);
-extern bool cp_annotate_entity (location_t, tree, tree);
+extern bool cp_annotate_entity (location_t, tree, tree, bool = false);
+extern bool cp_deannotate_entity (location_t, tree, tree);
+extern void cp_queue_at_runtime (tree, bool);
+extern bool cp_emit_at_runtime (void);
 extern void cp_decorated_complete_args (tree);
 extern void cp_decorated_complete_type (tree);
 extern bool next_token_injection_site (int *, location_t *, tree *,
-				       location_t *);
+				       location_t *, bool * = NULL);
 extern bool cp_immediate_injection (tree, tree, location_t);
 /* M6: injection during template instantiation.  */
 extern void cp_begin_class_instantiation_injection (tree, tree);

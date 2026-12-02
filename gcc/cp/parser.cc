@@ -5321,7 +5321,7 @@ cp_current_injection_buffer (void)
 
 bool
 next_token_injection_site (int *it, location_t *loc, tree *macro,
-			   location_t *decl_site)
+			   location_t *decl_site, bool *at_runtime_p)
 {
   int i = *it;
   if (i == -2)
@@ -5330,6 +5330,8 @@ next_token_injection_site (int *it, location_t *loc, tree *macro,
     return false;
   *loc = (*injected_buffers)[i].site;
   *macro = (*injected_buffers)[i].macro;
+  if (at_runtime_p)
+    *at_runtime_p = (*injected_buffers)[i].at_runtime;
   *it = (*injected_buffers)[i].parent;
   /* A macro declared by the result of decorators: where they were.  */
   if (decl_site)
@@ -5862,7 +5864,7 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
   injected_buffer b
     = { buf, site, cp_current_injection_buffer (), macro, pristine,
 	macro && cp_macro_last_fn && DECL_NAME (cp_macro_last_fn) == macro
-	? cp_macro_last_fn : NULL_TREE, false };
+	? cp_macro_last_fn : NULL_TREE, false, false };
   cp_macro_last_fn = NULL_TREE;
   vec_safe_push (injected_buffers, b);
   return cp_token_cache_new (buf->address () + splice_p,
@@ -10118,7 +10120,13 @@ cp_parser_translation_unit (cp_parser* parser)
 	}
 
       if (token->type == CPP_EOF)
-	break;
+	{
+	  /* What std::meta::at_runtime queued, at the end of the
+	     translation unit.  */
+	  if (cp_emit_at_runtime ())
+	    continue;
+	  break;
+	}
 
       if (modules_p ())
 	{
@@ -16220,6 +16228,79 @@ lex_text_into_tokens (location_t loc, const std::string &text,
   c_cpp_lex_only (parse_in, false);
   c_lex_text_location = UNKNOWN_LOCATION;
   free (buf);
+}
+
+/* std::meta::at_runtime.  The calls whose evaluation succeeded and whose
+   statements are not parsed yet (COMPOUND_EXPR (ns, seq) at the location
+   of the call), in order; every sequence queued in this translation unit,
+   for at_runtime (seq, false).  */
+static GTY(()) vec<tree, va_gc> *at_runtime_pending;
+static GTY(()) vec<tree, va_gc> *at_runtime_queued;
+static unsigned at_runtime_count;
+
+/* Queue the at_runtime entry E (see above), unless ALLOW_DUP is false and
+   an equal token sequence was queued before.  */
+
+void
+cp_queue_at_runtime (tree e, bool allow_dup)
+{
+  location_t loc = EXPR_LOCATION (e);
+  tree seq = TREE_OPERAND (e, 1);
+  if (!allow_dup && at_runtime_queued)
+    for (tree s : *at_runtime_queued)
+      if (token_seqs_equal_p (s, seq))
+	return;
+  /* The store of a sequence can be appended to later.  */
+  seq = REFLECT_EXPR_HANDLE
+    (build_token_seq_reflection (loc,
+				 vec_safe_copy (TOKEN_SEQ_TOKENS (seq))));
+  vec_safe_push (at_runtime_queued, seq);
+  vec_safe_push (at_runtime_pending,
+		 build_min_nt_loc (loc, COMPOUND_EXPR, TREE_OPERAND (e, 0),
+				   seq));
+}
+
+/* Parse the statements queued by at_runtime, each in the dynamic
+   initializer of a variable of its own at the end of the translation unit,
+   in the namespace of the code that queued it:
+
+     [[maybe_unused]] static const bool __at_runtime.N
+       = ([] { STMTS } (), true);
+
+   The name cannot be written (not found by lookup) and members_of skips
+   it.  Returns true if there was anything.  */
+
+bool
+cp_emit_at_runtime (void)
+{
+  if (vec_safe_is_empty (at_runtime_pending))
+    return false;
+  while (!vec_safe_is_empty (at_runtime_pending))
+    {
+      vec<tree, va_gc> *v = at_runtime_pending;
+      at_runtime_pending = NULL;
+      for (tree e : *v)
+	{
+	  location_t loc = EXPR_LOCATION (e);
+	  vec<cp_token, va_gc> *toks = NULL;
+	  lex_text_into_tokens (loc, "[[maybe_unused]] static const bool "
+				"__at_runtime_var = ([] {", toks);
+	  char name[32];
+	  sprintf (name, "__at_runtime.%u", at_runtime_count++);
+	  for (cp_token &t : *toks)
+	    if (t.type == CPP_NAME
+		&& id_equal (t.u.value, "__at_runtime_var"))
+	      t.u.value = get_identifier (name);
+	  vec_safe_splice (toks, TOKEN_SEQ_TOKENS (TREE_OPERAND (e, 1)));
+	  lex_text_into_tokens (loc, "} (), true);", toks);
+	  tree seq = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc,
+								     toks));
+	  cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+	  injected_buffers->last ().at_runtime = true;
+	  cp_inject_into_namespace (TREE_OPERAND (e, 0), cache);
+	}
+    }
+  return true;
 }
 
 /* A hash of the TOKEN_SEQ SEQ that is equal for sequences that
