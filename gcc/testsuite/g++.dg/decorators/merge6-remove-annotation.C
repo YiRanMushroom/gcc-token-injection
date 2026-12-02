@@ -1,9 +1,7 @@
-// std::meta::deannotate in a decorator removes the annotation from the
-// real entity at once (annotate-extras with decorator-grammar): written
-// annotations, annotations added by an earlier decorator of the chain; a
-// later decorator may add it again; on a class with add_members.
-// (Formerly: annotations removed before a redefine do not come back, moot
-// without redefine.)
+// std::meta::remove of an annotation in a decorator removes it from the
+// real entity at once: written annotations, annotations added by an earlier
+// decorator of the chain; a later decorator may add it again; on a class
+// with add_members.  (Ported from std::meta::deannotate, which was dropped.)
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -12,6 +10,13 @@
 using namespace std::meta;
 
 struct tag { int v; };
+
+// What deannotate (e, v) did.
+consteval void drop_value(info e, info v) {
+  for (info a : annotations_of(e))
+    if (type_of(a) == type_of(v) && constant_of(a) == v)
+      remove(a);
+}
 
 consteval int count(info r, int v) {
   int n = 0;
@@ -23,7 +28,7 @@ consteval int count(info r, int v) {
 
 // A written annotation, deannotated by the decorator.
 consteval decorator_result drop1(info p) {
-  deannotate(p, reflect_constant(tag{1}));
+  drop_value(p, reflect_constant(tag{1}));
   return keep();
 }
 [[=tag{1}, =tag{9}]] @drop1 int f();
@@ -36,7 +41,7 @@ consteval decorator_result add2(info p) {
 }
 consteval decorator_result drop2(info p) {
   if (count(p, 2) != 1) throw "annotation not visible";
-  deannotate(p, reflect_constant(tag{2}));
+  drop_value(p, reflect_constant(tag{2}));
   return keep();
 }
 @drop2 @add2 int g();
@@ -45,7 +50,7 @@ static_assert(count(^^g, 2) == 0);
 // A written annotation removed by the first decorator and added again by
 // the second.
 consteval decorator_result drop3(info p) {
-  deannotate(p, reflect_constant(tag{3}));
+  drop_value(p, reflect_constant(tag{3}));
   return keep();
 }
 consteval decorator_result add3(info p) {
@@ -58,7 +63,7 @@ static_assert(count(^^h, 3) == 1);
 
 // On a class, with add_members.
 consteval decorator_result drop5(info p) {
-  deannotate(p, reflect_constant(tag{5}));
+  drop_value(p, reflect_constant(tag{5}));
   return add_members(^^{ int m; });
 }
 @drop5 struct [[=tag{5}, =tag{6}]] S { };

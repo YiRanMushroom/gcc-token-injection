@@ -4272,7 +4272,7 @@ cp_annotate_entity (location_t loc, tree handle, tree value, bool allow_dup)
 
 /* Remove from the attribute chain of NODE (the main variant of a class or
    enumeration type, or a declaration) every annotation A for which
-   MATCH_P (A) is true; the common part of std::meta::deannotate and
+   MATCH_P (A) is true; the common part of cp_deannotate_entity and
    std::meta::remove of an annotation.  The chain may be shared (variants
    of a class, declarations): the chain after the last matching annotation
    is kept, the part before it is copied without the matching ones; every
@@ -4324,10 +4324,12 @@ remove_annotations_if (tree node, F match_p)
   return n;
 }
 
-/* std::meta::deannotate (entity, value).  Remove every annotation of the
-   entity HANDLE equal to VALUE (same type and value, as for the duplicate
-   check of cp_annotate_entity), written in the source or added by
-   annotate; nothing if there is none.  Returns false after an error.  */
+/* Remove every annotation of the entity HANDLE equal to VALUE (same type
+   and value, as for the duplicate check of cp_annotate_entity), written in
+   the source or added by annotate; nothing if there is none.  Returns
+   false after an error.  (Formerly std::meta::deannotate, which was dropped
+   from <meta>: remove of each matching annotation from annotations_of does
+   the same.  Kept for internal use.)  */
 
 bool
 cp_deannotate_entity (location_t loc, tree handle, tree value)
@@ -4583,7 +4585,7 @@ record_removal (tree key, tree cls, location_t loc,
    2 if it is that one (the same TREE_VALUE, or the same value expression:
    unshare_expr copies the TREE_LISTs of a reflection that is a call
    argument, and stops at a TARGET_EXPR), 1 if the values are equal (same
-   type and value, as for deannotate), else 0.  */
+   type and value, as for cp_deannotate_entity), else 0.  */
 
 static int
 annotation_match (tree k, tree a)
@@ -4658,8 +4660,8 @@ remove_annotation (location_t loc, tree a)
       }
   if (ambiguous)
     {
-      error_at (loc, "cannot tell which entity this annotation belongs to; "
-		"use %<std::meta::deannotate%>");
+      error_at (loc, "cannot tell which entity this annotation belongs to "
+		"(equal annotations on several entities)");
       return false;
     }
   if (!target)
