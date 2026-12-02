@@ -6450,6 +6450,7 @@ cp_inject_at_instantiation (tree queue, bool member_p, tree args)
 static cp_token_position cp_parser_start_tentative_firewall (cp_parser *);
 static tree build_std_meta_call (location_t, const char *,
 				 vec<tree, va_gc> **);
+static tree build_token_seq_object (location_t, tree);
 static void cp_parser_end_tentative_firewall (cp_parser *, cp_token_position,
 					      tree);
 
@@ -7217,13 +7218,12 @@ cp_macro_evaluate (tree decl, tree name, location_t site, location_t name_loc,
     cp_evaluated ev;
     macro_contexts.safe_push ({ cp_macro_call_scope (), arrow });
     releasing_vec args;
+    /* The arguments are prvalues std::meta::token_sequence, made directly
+       rather than as calls of std::meta::__tokens_literal (which would
+       be an overload resolution and a constexpr call each).  */
     for (vec<cp_token, va_gc> *v : { receiver, toks })
-      {
-	tree r = build_token_seq_reflection (site, v);
-	releasing_vec a (make_tree_vector_single (r));
-	vec_safe_push (args, build_std_meta_call (site, "__tokens_literal",
-						  &a));
-      }
+      vec_safe_push (args, build_token_seq_object
+			     (site, build_token_seq_reflection (site, v)));
     tree call = error_mark_node;
     if (!error_operand_p ((*args)[0]))
       call = finish_call_expr (decl, &args, /*disallow_virtual=*/false,
@@ -16176,15 +16176,15 @@ append_integer (std::string &str, tree v)
   str += buf;
 }
 
-/* Constant-evaluate the TOKEN_SEQ_EXPR T: evaluate the interpolators and
-   build a new token sequence in which each placeholder is replaced by
-   the tokens it produces.  The value is a reflection of kind
-   REFLECT_TOKENS.  */
+/* Build a new token sequence from the TOKEN_SEQ_EXPR T in which each
+   placeholder is replaced by the tokens of SEQ_OF (E), the TOKEN_SEQ for
+   the operand E of its interpolator (in TREE_VALUE).  Returns the
+   reflection of kind REFLECT_TOKENS, or NULL_TREE as soon as SEQ_OF
+   does.  */
 
-tree
-cxx_eval_token_seq_expr (const constexpr_ctx *ctx, tree t,
-			 bool *non_constant_p, bool *overflow_p,
-			 tree *jump_target)
+template<typename F>
+static tree
+token_seq_expr_substitute (tree t, F seq_of)
 {
   vec<cp_token, va_gc> *src = TOKEN_SEQ_TOKENS (TOKEN_SEQ_EXPR_SEQ (t));
   vec<cp_token, va_gc> *dst = NULL;
@@ -16199,20 +16199,10 @@ cxx_eval_token_seq_expr (const constexpr_ctx *ctx, tree t,
 	  continue;
 	}
 
-      tree v = cxx_eval_constant_expression (ctx, TREE_VALUE (interp),
-					     vc_prvalue, non_constant_p,
-					     overflow_p, jump_target);
+      tree seq = seq_of (TREE_VALUE (interp));
       interp = TREE_CHAIN (interp);
-      if (*jump_target)
-	return NULL_TREE;
-      if (*non_constant_p)
-	return t;
-      tree seq = token_seq_of_value (v);
       if (!seq)
-	{
-	  *non_constant_p = true;
-	  return t;
-	}
+	return NULL_TREE;
       if (&tok == &(*src)[0])
 	{
 	  /* s = ^^{ \(s) ... }: append to the store of the sequence, when
@@ -16241,6 +16231,35 @@ cxx_eval_token_seq_expr (const constexpr_ctx *ctx, tree t,
     return build_token_seq_of_store (EXPR_LOCATION (t), st);
 #undef DST
   return build_token_seq_reflection (EXPR_LOCATION (t), dst);
+}
+
+/* Constant-evaluate the TOKEN_SEQ_EXPR T: evaluate the interpolators and
+   build a new token sequence in which each placeholder is replaced by
+   the tokens it produces.  The value is a reflection of kind
+   REFLECT_TOKENS.  */
+
+tree
+cxx_eval_token_seq_expr (const constexpr_ctx *ctx, tree t,
+			 bool *non_constant_p, bool *overflow_p,
+			 tree *jump_target)
+{
+  tree r = token_seq_expr_substitute (t, [&] (tree e) -> tree
+    {
+      tree v = cxx_eval_constant_expression (ctx, e, vc_prvalue,
+					     non_constant_p, overflow_p,
+					     jump_target);
+      if (*jump_target || *non_constant_p)
+	return NULL_TREE;
+      tree seq = token_seq_of_value (v);
+      if (!seq)
+	*non_constant_p = true;
+      return seq;
+    });
+  if (r)
+    return r;
+  if (*jump_target)
+    return NULL_TREE;
+  return t;
 }
 
 /* Lex TEXT and append the tokens, at LOC, to DST.  The text is lexed
@@ -19225,6 +19244,360 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
     lex_text_into_tokens (loc, str, dst);
 #undef RETURN_IF_FAILED
   return build_token_seq_reflection (loc, dst);
+}
+
+/* Macro call performance (IMPLEMENTATION_NOTES.md).  std::meta::
+   token_sequence and the classes and enumerations that the interpolation
+   \(e) dispatches on, looked up once <meta> has defined them, and the
+   names of the two helpers of token sequence literals.  */
+
+static GTY(()) tree meta_token_sequence_type;
+static GTY(()) tree meta_token_sequence_field;
+static GTY(()) tree meta_token_type;
+static GTY(()) tree meta_token_field;
+static GTY(()) tree meta_operators_type;
+static GTY(()) tree meta_punctuator_type;
+static GTY(()) tree meta_tokens_literal_id;
+static GTY(()) tree meta_interp_id;
+
+/* The complete type std::meta::NAME, cached in CACHE, or NULL_TREE.  */
+
+static tree
+meta_type (tree &cache, const char *name)
+{
+  if (!cache && std_meta_node)
+    {
+      tree d = lookup_qualified_name (std_meta_node, name, LOOK_want::TYPE,
+				      /*complain=*/false);
+      if (d && TREE_CODE (d) == TYPE_DECL
+	  && COMPLETE_TYPE_P (TREE_TYPE (d)))
+	cache = TYPE_MAIN_VARIANT (TREE_TYPE (d));
+    }
+  return cache;
+}
+
+/* The only data member of the class TYPE, std::meta::token_sequence or
+   std::meta::token, cached in CACHE.  */
+
+static tree
+meta_class_field (tree type, tree &cache)
+{
+  if (!cache)
+    for (tree f = TYPE_FIELDS (type); f; f = DECL_CHAIN (f))
+      if (TREE_CODE (f) == FIELD_DECL)
+	{
+	  cache = f;
+	  break;
+	}
+  return cache;
+}
+
+/* The value of the std::meta::token_sequence whose member is the info
+   R, as the constructor token_sequence (__token_tag, info) makes it.  */
+
+static tree
+make_token_seq_value (tree r)
+{
+  tree type = meta_token_sequence_type;
+  tree ctor = build_constructor_single
+    (type, meta_class_field (type, meta_token_sequence_field), r);
+  TREE_CONSTANT (ctor) = true;
+  return ctor;
+}
+
+/* A call std::meta::__tokens_literal (r) that build_std_meta_call made.  */
+
+static GTY(()) tree meta_tokens_literal_call;
+
+/* The call std::meta::__tokens_literal (R) at LOC, for the receiver and
+   arguments of a macro call, as build_std_meta_call makes it, but after
+   the first one without the lookup and overload resolution: a copy of
+   the call with R as argument, in a new TARGET_EXPR.  */
+
+static tree
+build_token_seq_object (location_t loc, tree r)
+{
+  if (meta_tokens_literal_call)
+    {
+      tree call = copy_node (meta_tokens_literal_call);
+      CALL_EXPR_FN (call) = copy_node (CALL_EXPR_FN (call));
+      CALL_EXPR_ARG (call, 0) = r;
+      SET_EXPR_LOCATION (call, input_location);
+      return build_cplus_new (TREE_TYPE (call), call, tf_warning_or_error);
+    }
+  releasing_vec a (make_tree_vector_single (r));
+  tree e2 = build_std_meta_call (loc, "__tokens_literal", &a);
+  if (TREE_CODE (e2) == TARGET_EXPR
+      && TREE_CODE (TARGET_EXPR_INITIAL (e2)) == CALL_EXPR
+      && call_expr_nargs (TARGET_EXPR_INITIAL (e2)) == 1
+      && CALL_EXPR_ARG (TARGET_EXPR_INITIAL (e2), 0) == r)
+    meta_tokens_literal_call = TARGET_EXPR_INITIAL (e2);
+  return e2;
+}
+
+/* The tokens of \(r) for the reflection VAL at LOC, as
+   __builtin_token_seq (1, r) makes them; NULL_TREE and *MSG on failure.  */
+
+static tree
+token_seq_of_reflection (location_t loc, tree val, const char **msg)
+{
+  if (!REFLECT_EXPR_P (val))
+    {
+      *msg = "argument is not a reflection";
+      return NULL_TREE;
+    }
+  if (REFLECT_DECL_SPEC_P (val))
+    {
+      decl_cloner c (loc, REFLECT_EXPR_HANDLE (val));
+      if ((*msg = c.head ()))
+	return NULL_TREE;
+      return build_token_seq_reflection (loc, c.dst);
+    }
+  cp_token tok = make_blank_token (loc);
+  tok.type = CPP_PREPARSED_EXPR;
+  tok.u.value = val;
+  vec<cp_token, va_gc> *dst = NULL;
+  vec_safe_push (dst, tok);
+  return build_token_seq_reflection (loc, dst);
+}
+
+/* Evaluate the call T of FUN directly if FUN is std::meta::
+   __tokens_literal, or the specialization of std::meta::__interp for a
+   std::meta::token_sequence, std::meta::info, std::meta::token,
+   std::meta::operators or std::meta::punctuator operand: what <meta>
+   defines them to do, without evaluating their bodies.  The operand is
+   evaluated where binding the parameter would evaluate it, then read
+   with the frame of the call pushed, so that diagnostics have the same
+   context.  Sets *RESULT and returns true if it did; returns false, with
+   nothing evaluated, to have the call evaluated as usual.  */
+
+bool
+cxx_eval_token_meta_call (const constexpr_ctx *ctx, tree t, tree fun,
+			  bool *non_constant_p, bool *overflow_p,
+			  tree *jump_target, tree *result)
+{
+  if (!meta_tokens_literal_id)
+    {
+      meta_tokens_literal_id = get_identifier ("__tokens_literal");
+      meta_interp_id = get_identifier ("__interp");
+    }
+  tree name = DECL_NAME (fun);
+  if (name != meta_tokens_literal_id && name != meta_interp_id)
+    return false;
+  if (CP_DECL_CONTEXT (fun) != std_meta_node
+      || call_expr_nargs (t) != 1
+      || !DECL_INITIAL (fun)
+      /* The frames of the call and of the constructor of its result.  */
+      || !cx_call_depth_ok (2))
+    return false;
+  tree ts = meta_type (meta_token_sequence_type, "token_sequence");
+  if (!ts || TYPE_MAIN_VARIANT (TREE_TYPE (t)) != ts)
+    return false;
+
+  if (name == meta_tokens_literal_id)
+    {
+      /* return token_sequence (__token_tag (), __r);  */
+      if (DECL_TEMPLATE_INFO (fun))
+	return false;
+      tree r = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, 0),
+					     vc_prvalue, non_constant_p,
+					     overflow_p, jump_target);
+      if (*jump_target)
+	*result = NULL_TREE;
+      else if (*non_constant_p)
+	*result = t;
+      else
+	*result = make_token_seq_value (r);
+      return true;
+    }
+
+  tree tinfo = DECL_TEMPLATE_INFO (fun);
+  if (!tinfo)
+    return false;
+  tree targs = INNERMOST_TEMPLATE_ARGS (TI_ARGS (tinfo));
+  if (TREE_VEC_LENGTH (targs) != 1 || !TYPE_P (TREE_VEC_ELT (targs, 0)))
+    return false;
+  tree otype = non_reference (TREE_VEC_ELT (targs, 0));
+  if (TYPE_VOLATILE (otype))
+    return false;
+  tree u = TYPE_MAIN_VARIANT (otype);
+  enum { K_SEQ, K_TOKEN, K_INFO, K_OPERATOR, K_PUNCTUATOR } k;
+  if (u == ts)
+    k = K_SEQ;
+  else if (u == TYPE_MAIN_VARIANT (meta_info_type_node))
+    k = K_INFO;
+  else if (u == meta_type (meta_token_type, "token"))
+    k = K_TOKEN;
+  else if (u == meta_type (meta_operators_type, "operators"))
+    k = K_OPERATOR;
+  else if (u == meta_type (meta_punctuator_type, "punctuator"))
+    k = K_PUNCTUATOR;
+  else
+    return false;
+
+  /* The tokens __builtin_token_seq makes are at cx_user_call_location of
+     its call in <meta>: the call of __interp, if that is written
+     elsewhere.  */
+  location_t loc = UNKNOWN_LOCATION;
+  if (k >= K_INFO)
+    {
+      if (!EXPR_HAS_LOCATION (t))
+	return false;
+      loc = EXPR_LOCATION (t);
+      const char *f = LOCATION_FILE (loc);
+      const char *m = LOCATION_FILE (DECL_SOURCE_LOCATION (fun));
+      if (!f || !m || !strcmp (f, m))
+	return false;
+    }
+
+  /* Bind the parameter _Tp&& __v.  */
+  tree addr = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, 0),
+					    vc_prvalue, non_constant_p,
+					    overflow_p, jump_target);
+  if (*jump_target)
+    {
+      *result = NULL_TREE;
+      return true;
+    }
+  if (*non_constant_p)
+    {
+      *result = t;
+      return true;
+    }
+  /* A constant argument (a reference to an object of static storage
+     duration) makes the call one whose result the constant evaluator
+     caches, and later calls return the tokens the first one made, at its
+     location; leave those to it (evaluating the argument again, which
+     without side effects only finds the same address).  */
+  if (k >= K_INFO && TREE_CONSTANT (addr)
+      && !TREE_SIDE_EFFECTS (CALL_EXPR_ARG (t, 0)))
+    return false;
+
+  cx_push_call_context (t);
+  tree v = cxx_eval_constant_expression (ctx, build1 (INDIRECT_REF, otype,
+						      addr),
+					 vc_prvalue, non_constant_p,
+					 overflow_p, jump_target);
+  const char *msg = NULL;
+  tree seq = NULL_TREE;
+  *result = t;
+  if (*jump_target)
+    *result = NULL_TREE;
+  else if (*non_constant_p)
+    ;
+  else if (k == K_SEQ)
+    {
+      /* return __v;  As the result of any call that is not a constructor,
+	 completely initialized.  */
+      tree r = unshare_constructor (v);
+      auto clear = [] (auto &self, tree c) -> void
+	{
+	  if (TREE_CODE (c) == CONSTRUCTOR && CONSTRUCTOR_NO_CLEARING (c))
+	    {
+	      CONSTRUCTOR_NO_CLEARING (c) = false;
+	      for (constructor_elt &e : CONSTRUCTOR_ELTS (c))
+		self (self, e.value);
+	    }
+	};
+      clear (clear, r);
+      /* Of the return type, as stored into the result.  */
+      if (TREE_CODE (r) == CONSTRUCTOR)
+	TREE_TYPE (r) = TREE_TYPE (t);
+      *result = r;
+    }
+  else if (k == K_TOKEN)
+    {
+      /* return token_sequence (__token_tag (), __v._M_info ());  */
+      tree f = meta_class_field (u, meta_token_field);
+      if (TREE_CODE (v) == CONSTRUCTOR)
+	for (constructor_elt &e : CONSTRUCTOR_ELTS (v))
+	  if (e.index == f)
+	    seq = e.value;
+      if (!seq)
+	*non_constant_p = true;
+    }
+  else if (k == K_INFO)
+    /* info __r = __v;
+       return token_sequence (__token_tag (), __builtin_token_seq (1, __r));  */
+    seq = token_seq_of_reflection (loc, v, &msg);
+  else if (TREE_CODE (v) != INTEGER_CST)
+    msg = "argument is not an integer constant";
+  else
+    {
+      /* return token_sequence (__token_tag (),
+				__builtin_token_seq (4 or 5, int (__v)));  */
+      HOST_WIDE_INT iv = (int) TREE_INT_CST_LOW (v);
+      vec<cp_token, va_gc> *dst = NULL;
+      if (k == K_OPERATOR)
+	{
+	  if (const char *sym = meta_operator_symbol (loc, iv))
+	    lex_text_into_tokens (loc, sym, dst);
+	  else
+	    msg = "not a valid operator";
+	}
+      else if (iv < 0 || iv >= (HOST_WIDE_INT) ARRAY_SIZE (punctuator_tokens))
+	msg = "not a valid punctuator";
+      else
+	{
+	  cp_token tok = make_blank_token (loc);
+	  tok.type = punctuator_tokens[iv];
+	  vec_safe_push (dst, tok);
+	}
+      if (!msg)
+	seq = build_token_seq_reflection (loc, dst);
+    }
+  if (msg)
+    {
+      if (!cxx_constexpr_quiet_p (ctx))
+	error_at (loc, "%qs: %s", "__builtin_token_seq", msg);
+      *non_constant_p = true;
+    }
+  else if (seq)
+    *result = make_token_seq_value (seq);
+  cx_pop_call_context ();
+  return true;
+}
+
+/* With -fchecking, for the first calls that cxx_eval_token_meta_call
+   evaluates: whether the value R1 it made is the value R2 that
+   evaluating the bodies in <meta> makes.  Tokens made by
+   __builtin_token_seq (1, r) for a declaration description have equal
+   values, not the same trees.  */
+
+bool
+cxx_token_meta_call_same_p (tree r1, tree r2)
+{
+  if (!r1 || !r2 || TREE_CODE (r1) != CONSTRUCTOR
+      || TREE_CODE (r2) != CONSTRUCTOR
+      || TREE_TYPE (r1) != TREE_TYPE (r2)
+      || TREE_CONSTANT (r1) != TREE_CONSTANT (r2)
+      || TREE_SIDE_EFFECTS (r1) != TREE_SIDE_EFFECTS (r2)
+      || CONSTRUCTOR_NO_CLEARING (r1) != CONSTRUCTOR_NO_CLEARING (r2)
+      || TREE_STATIC (r1) != TREE_STATIC (r2)
+      || TREE_READONLY (r1) != TREE_READONLY (r2)
+      || CONSTRUCTOR_NELTS (r1) != 1
+      || CONSTRUCTOR_NELTS (r2) != 1
+      || CONSTRUCTOR_ELT (r1, 0)->index != CONSTRUCTOR_ELT (r2, 0)->index)
+    return false;
+  tree s1 = token_seq_of_value (r1), s2 = token_seq_of_value (r2);
+  if (!s1 || !s2)
+    return false;
+  vec<cp_token, va_gc> *v1 = TOKEN_SEQ_TOKENS (s1);
+  vec<cp_token, va_gc> *v2 = TOKEN_SEQ_TOKENS (s2);
+  if (vec_safe_length (v1) != vec_safe_length (v2))
+    return false;
+  for (unsigned i = 0; i < vec_safe_length (v1); ++i)
+    {
+      const cp_token &a = (*v1)[i], &b = (*v2)[i];
+      if (a.type != b.type || a.keyword != b.keyword || a.flags != b.flags
+	  || a.location != b.location
+	  || a.tree_check_p != b.tree_check_p
+	  || (a.u.value != b.u.value
+	      && (a.tree_check_p
+		  || !token_values_equal_p (a.u.value, b.u.value))))
+	return false;
+    }
+  return true;
 }
 
 /* Parse a reflect-expression.

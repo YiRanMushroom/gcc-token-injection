@@ -4012,6 +4012,27 @@ pop_cx_call_context (void)
   call_stack.pop ();
 }
 
+/* For cxx_eval_token_meta_call: whether EXTRA more calls fit within
+   -fconstexpr-depth, and the frame of a call it evaluates.  */
+
+bool
+cx_call_depth_ok (int extra)
+{
+  return (int) call_stack.length () + extra <= max_constexpr_depth;
+}
+
+void
+cx_push_call_context (tree call)
+{
+  push_cx_call_context (call);
+}
+
+void
+cx_pop_call_context (void)
+{
+  pop_cx_call_context ();
+}
+
 /* LOC is where <meta> calls a builtin.  Return the location of the innermost
    call being constant-evaluated that is written in another file, if any;
    otherwise LOC.  This is where the user called <meta>.  (Not
@@ -5339,6 +5360,39 @@ cxx_eval_call_expression (const constexpr_ctx *ctx, tree t,
      evaluation.  */
   if (DECL_IMMEDIATE_FUNCTION_P (fun))
     new_ctx.manifestly_const_eval = mce_true;
+
+  /* Macro call performance: the std::meta helpers that every token
+     sequence literal calls are evaluated directly (parser.cc).  */
+  if (flag_token_injection
+      && TREE_CODE (t) == CALL_EXPR
+      && lval == vc_prvalue
+      && DECL_IMMEDIATE_FUNCTION_P (fun)
+      && !uid_sensitive_constexpr_evaluation_p ())
+    {
+      /* With -fchecking, the first few are compared with the evaluation
+	 of the bodies (when the argument can be evaluated twice).  */
+      static bool checking_meta_call;
+      static unsigned meta_call_checks;
+      tree r;
+      if (!checking_meta_call
+	  && cxx_eval_token_meta_call (ctx, t, fun, non_constant_p,
+				       overflow_p, jump_target, &r))
+	{
+	  if (flag_checking && meta_call_checks < 16
+	      && !*non_constant_p && !*jump_target
+	      && !TREE_SIDE_EFFECTS (CALL_EXPR_ARG (t, 0)))
+	    {
+	      bool nc = false, ov = false;
+	      tree jt = NULL_TREE;
+	      ++meta_call_checks;
+	      checking_meta_call = true;
+	      tree r2 = cxx_eval_call_expression (ctx, t, lval, &nc, &ov, &jt);
+	      checking_meta_call = false;
+	      gcc_assert (nc || jt || cxx_token_meta_call_same_p (r, r2));
+	    }
+	  return r;
+	}
+    }
 
   /* We used to shortcut trivial constructor/op= here, but nowadays
      we can only get a trivial function here with -fno-elide-constructors.  */

@@ -9728,6 +9728,12 @@ extern tree cxx_eval_token_builtin (const constexpr_ctx *, tree, int, bool *,
 extern bool token_seqs_equal_p (tree, tree);
 extern bool decl_specs_equal_p (tree, tree);
 extern tree token_seq_of_value (tree);
+extern bool cxx_eval_token_meta_call (const constexpr_ctx *, tree, tree,
+				      bool *, bool *, tree *, tree *);
+extern bool cxx_token_meta_call_same_p (tree, tree);
+extern bool cx_call_depth_ok (int);
+extern void cx_push_call_context (tree);
+extern void cx_pop_call_context (void);
 extern location_t token_seq_location (tree);
 extern void note_token_reflection_range (tree, unsigned, unsigned,
 					 bool = false);
