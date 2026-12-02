@@ -45,13 +45,13 @@ static_assert(throws(^^defined_later));
 int defined_later(int x) { return x; }
 static_assert(!throws(^^defined_later));
 
-// The body of an in-class member function is recorded when it is parsed,
-// which is at the end of the class.
+// The body of an in-class member function is recorded when it is cached,
+// before it is parsed at the end of the class (set_body, 2026-12-02).
 struct Late {
   void f() {}
   static constexpr bool inside = throws(^^f);
 };
-static_assert(Late::inside);
+static_assert(!Late::inside);
 static_assert(!throws(^^Late::f));
 
 // body_tokens_of and member_initializers_of take a body reflection only.
