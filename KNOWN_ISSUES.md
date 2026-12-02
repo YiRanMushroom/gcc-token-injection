@@ -1971,3 +1971,47 @@ redefine-now, on_finalize and on_definition.
      (token_sequence path of a class template) are not transferred to the
      specialization; annotations survive replacement only at namespace and
      class scope.
+
+## add_base (2026-12-02)
+
+323. **Members declared before an add_base keep their lookups.** A name
+     found in another scope (or in an existing base) before the addition
+     is not looked up again, also when the added base would hide it or
+     make it ambiguous; access checks done before are not redone. Bodies,
+     NSDMIs and default arguments are parsed at completion and see the
+     base.
+     `using type = long; struct S { type a; consteval { add_base(^^S, ^^HasType); } type b; };`:
+     `a` is `long`, `b` is `HasType::type`.
+324. **Lookups done before the addition still hold the old binfo of the
+     class** (`BASELINK_ACCESS_BINFO`, deferred access checks): they see
+     the old list of bases. Not seen to matter; the binfos of the
+     existing bases are kept.
+325. **A class template with a member consteval block is treated as
+     having a dependent base**, whether or not the block adds one: names
+     from the added base need `this->` or qualification in the template's
+     own members, and `this->x` for a member that exists in no
+     specialization is diagnosed at instantiation only.
+326. **The initializer of an added base is used only by user-provided
+     constructors.** A class with an implicit or defaulted default
+     constructor, or with constructors inherited from another base, is an
+     error at completion, also when that constructor is never used or
+     would be deleted (declare it `= delete`). A class derived from the
+     class does not use it either (for an added virtual base, the most
+     derived class default-initializes it unless it names it).
+327. **The initializer tokens are parsed once per constructor**, in the
+     constructor's scope: an error in them is reported for each
+     constructor, and a name that is a parameter of one constructor
+     means that parameter there and something else (or nothing) in the
+     others. Template parameter packs are not bound in class template
+     specializations (as in M6, 111).
+328. **A base description is a value with no queries** besides `==` and
+     `display_string_of`: `type_of`, `is_virtual`, `is_public` ... do not
+     look at it (`type_of` throws, `is_virtual` is false). It cannot be
+     mangled (`sorry`, as declaration descriptions); `define_base` has no
+     annotations option.
+329. **add_base on a decorated class's prototype** (from the decorator's
+     own evaluation of a class decorator) adds the base to the prototype,
+     which the redesigned pipeline may or may not carry over; untested.
+330. **add_base from an on_derived or on_class_completing metafunction
+     of a class template specialization** fails ("class is already
+     complete"): those run after the specialization is completed.
