@@ -2277,3 +2277,10 @@ members, specializations, default arguments").
    with `-fmetaclass` (needed by decorators before the template-head), an
    extension of P2996.
 377. **Decorators directly on parameters** are still not supported.
+378. **has_definition sees only what was parsed so far**: a decorator cannot
+   know that a definition outside the class follows (`static int y;` is
+   false at the class's decorators even if `int S::y = 2;` comes later);
+   the useful check is "not defined in the declaration". A class is not
+   defined while it is being defined (its own decorators, its work queue).
+   `has_definition` is in the token-injection part of `<meta>`
+   (`-ftoken-injection`, implied by `-fmetaclass`).

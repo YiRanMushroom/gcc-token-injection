@@ -1098,20 +1098,27 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     note_at(token __t, string_view __msg)
     { (void) __builtin_token_seq(11, __t._M_info(), 2, __msg); }
 
-    /// Whether a definition of the function, member function,
-    /// constructor or destructor (or of the function template) that __r
-    /// represents is visible where this is evaluated.  A defaulted or
-    /// deleted function has one; a member function defined in its class
-    /// has one from its declaration on, although its body is parsed at
-    /// the end of the class.
+    /// Whether the entity __r represents is defined where this is
+    /// evaluated: a function (a defaulted or deleted one has a
+    /// definition; a member function defined in its class has one from
+    /// its declaration on, although its body is parsed at the end of the
+    /// class), a variable or static data member (the declaration seen so
+    /// far is a definition), a class or enumeration (complete; not while
+    /// it is being defined), a template or specialization (the template
+    /// it is instantiated from is defined); aliases, namespaces,
+    /// concepts, non-static data members and enumerators always are.
+    /// Throws for other reflections (values, types that are not classes
+    /// or enumerations, parameters, bases, annotations).
     consteval bool
     has_definition(info __r)
     {
-      if (!is_function(__r) && !is_function_template(__r))
-	throw exception(u8"reflection does not represent a function",
-			^^token_sequence);
-      return __builtin_token_query(6, __r) != 0;
+      long __d = __builtin_token_query(6, __r);
+      if (__d < 0)
+	throw exception(u8"reflection does not represent an entity that "
+			u8"has a definition", ^^token_sequence);
+      return __d != 0;
     }
+
 
     consteval token_kind
     token_kind_of(token __t)

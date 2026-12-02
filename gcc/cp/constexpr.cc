@@ -3424,6 +3424,16 @@ cxx_eval_meta_remove (const constexpr_ctx *ctx, tree t, bool is_open_p,
   return void_node;
 }
 
+/* The evaluation CTX depends on state that changes as the translation unit
+   is parsed (std::meta::has_definition, ...): its callers are not
+   cached.  */
+
+void
+cxx_constexpr_state_dependent (const constexpr_ctx *ctx)
+{
+  ctx->global->state_dependent = true;
+}
+
 /* Evaluate the call T to __builtin_set_body (fn, seq) or
    __builtin_set_initializer (var, seq) (CODE): replace the body or the
    initializer of an entity that is still open, now (cp_set_body,

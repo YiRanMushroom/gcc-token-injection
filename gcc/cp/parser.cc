@@ -19606,13 +19606,137 @@ native_failure_p (vec<cp_token, va_gc> *v)
        3: its std::meta::punctuator, or -1
        4: whether the reflection is a declaration description
        5: whether the sequence is the failure marker of native_call
-       6: std::meta::has_definition
+       6: std::meta::has_definition (-1: not an entity with definitions)
        7: whether the reflection is of a native function with the
 	  structured interface
        9: whether the first token is an entity token
        10: whether the first token is a value token
      const char *__builtin_token_stringize (info)
        The tokens as text.  */
+
+/* std::meta::has_definition (IMPLEMENTATION_NOTES "has_definition for
+   every entity").  */
+
+/* Whether the class or enumeration T is defined (a class being defined is
+   not, as for is_complete_type); a specialization not instantiated yet is
+   if the template (partial specialization) it would be instantiated from
+   is.  */
+
+static bool
+cp_type_defined_p (tree t)
+{
+  t = TYPE_MAIN_VARIANT (t);
+  if (TREE_CODE (t) == ENUMERAL_TYPE && ENUM_IS_OPAQUE (t))
+    ;
+  else if (CLASS_TYPE_P (t) && TYPE_BEING_DEFINED (t))
+    return false;
+  else if (COMPLETE_TYPE_P (t))
+    return true;
+  if (CLASS_TYPE_P (t) && CLASSTYPE_IMPLICIT_INSTANTIATION (t)
+      && !uses_template_parms (t))
+    {
+      tree spec = most_specialized_partial_spec (t, tf_none);
+      tree pat;
+      if (spec && spec != error_mark_node)
+	pat = TREE_TYPE (TI_TEMPLATE (spec));
+      else
+	pat = TREE_TYPE (most_general_template (CLASSTYPE_TI_TEMPLATE (t)));
+      return pat != t && cp_type_defined_p (pat);
+    }
+  if (TREE_CODE (t) == ENUMERAL_TYPE && !ENUM_IS_OPAQUE (t))
+    return COMPLETE_TYPE_P (t);
+  if (TREE_CODE (t) == ENUMERAL_TYPE && TYPE_TEMPLATE_INFO (t)
+      && !uses_template_parms (t))
+    {
+      tree pat = TREE_TYPE (DECL_TEMPLATE_RESULT
+			      (most_general_template (TYPE_TI_TEMPLATE (t))));
+      return pat != t && cp_type_defined_p (pat);
+    }
+  return false;
+}
+
+/* Whether the variable V is defined (the declaration seen so far is a
+   definition); a specialization not instantiated yet is if its template
+   is.  */
+
+static bool
+cp_var_defined_p (tree v)
+{
+  if (DECL_LANG_SPECIFIC (v) && DECL_TEMPLATE_INFO (v)
+      && DECL_TEMPLATE_INSTANTIATION (v)
+      && !DECL_TEMPLATE_INSTANTIATED (v)
+      && TREE_CODE (DECL_TI_TEMPLATE (v)) == TEMPLATE_DECL)
+    {
+      tree pat = DECL_TEMPLATE_RESULT (most_general_template (v));
+      if (pat && pat != v)
+	return cp_var_defined_p (pat);
+    }
+  if (DECL_CLASS_SCOPE_P (v))
+    /* As instantiate_decl decides whether a static data member is
+       defined.  */
+    return DECL_INLINE_VAR_P (v) || !DECL_IN_AGGR_P (v);
+  return !DECL_EXTERNAL (v) || DECL_INITIAL (v) || DECL_INITIALIZED_P (v)
+	 || DECL_INLINE_VAR_P (v);
+}
+
+/* std::meta::has_definition (R): 1 if the entity R is defined where this
+   is evaluated, 0 if not, -1 if R is not of an entity that is defined
+   (<meta> throws).  */
+
+int
+cp_has_definition (tree r)
+{
+  r = maybe_get_first_fn (r);
+  switch (TREE_CODE (r))
+    {
+    case NAMESPACE_DECL:
+    case CONCEPT_DECL:
+    case FIELD_DECL:
+      return 1;
+    case CONST_DECL:
+      return DECL_CONTEXT (r)
+	     && TREE_CODE (DECL_CONTEXT (r)) == ENUMERAL_TYPE ? 1 : -1;
+    case TEMPLATE_DECL:
+      if (DECL_ALIAS_TEMPLATE_P (r) || concept_definition_p (r))
+	return 1;
+      if (DECL_CLASS_TEMPLATE_P (r))
+	return cp_type_defined_p (TREE_TYPE (r));
+      if (DECL_TEMPLATE_TEMPLATE_PARM_P (r))
+	return -1;
+      return cp_has_definition (DECL_TEMPLATE_RESULT (r));
+    case TYPE_DECL:
+      if (!DECL_IMPLICIT_TYPEDEF_P (r))
+	return 1;
+      return cp_has_definition (TREE_TYPE (r));
+    case FUNCTION_DECL:
+      {
+	/* A member function defined in its class has a definition from its
+	   declaration on, although the body is parsed later; a function
+	   whose decorators run before its body has one.  */
+	tree fn = r;
+	if (DECL_LANG_SPECIFIC (fn) && DECL_TEMPLATE_INFO (fn)
+	    && DECL_TEMPLOID_INSTANTIATION (fn)
+	    && !DECL_INITIAL (fn))
+	  fn = DECL_TEMPLATE_RESULT (most_general_template (fn));
+	return (DECL_INITIAL (fn)
+		|| DECL_DELETED_FN (fn)
+		|| DECL_DEFAULTED_FN (fn)
+		|| (DECL_LANG_SPECIFIC (fn) && DECL_PENDING_INLINE_P (fn)));
+      }
+    case VAR_DECL:
+      return cp_var_defined_p (r);
+    default:
+      break;
+    }
+  if (TYPE_P (r))
+    {
+      if (typedef_variant_p (r))
+	return 1;
+      if (CLASS_TYPE_P (r) || TREE_CODE (r) == ENUMERAL_TYPE)
+	return cp_type_defined_p (r);
+    }
+  return -1;
+}
 
 tree
 cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
@@ -19750,27 +19874,17 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 
   if (code == CP_BUILT_IN_TOKEN_QUERY && op == 6)
     {
-      /* std::meta::has_definition: whether a definition of the function
-	 is visible here.  A member function defined in its class has one
-	 from its declaration on, although the body is parsed later.  */
+      /* std::meta::has_definition (cp_has_definition: 1, 0, or -1 when
+	 the reflection is not of an entity that has definitions).  */
       tree a = info_arg (1);
       RETURN_IF_FAILED;
-      tree fn = maybe_get_first_fn (REFLECT_EXPR_HANDLE (a));
-      if (DECL_FUNCTION_TEMPLATE_P (fn))
-	fn = DECL_TEMPLATE_RESULT (fn);
-      bool def = false;
-      if (TREE_CODE (fn) == FUNCTION_DECL)
-	{
-	  if (DECL_TEMPLATE_INFO (fn)
-	      && DECL_TEMPLOID_INSTANTIATION (fn)
-	      && !DECL_INITIAL (fn))
-	    fn = DECL_TEMPLATE_RESULT (most_general_template (fn));
-	  def = (DECL_INITIAL (fn)
-		 || DECL_DELETED_FN (fn)
-		 || DECL_DEFAULTED_FN (fn)
-		 || (DECL_LANG_SPECIFIC (fn) && DECL_PENDING_INLINE_P (fn)));
-	}
-      return build_int_cst (long_integer_type_node, def);
+      /* The answer changes as declarations are seen: do not cache the
+	 caller.  */
+      cxx_constexpr_state_dependent (ctx);
+      int r = -1;
+      if (REFLECT_EXPR_KIND (a) == REFLECT_UNDEF)
+	r = cp_has_definition (REFLECT_EXPR_HANDLE (a));
+      return build_int_cst (long_integer_type_node, r);
     }
 
   if (code == CP_BUILT_IN_TOKEN_SEQ && op == 14)
