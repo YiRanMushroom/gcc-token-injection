@@ -1399,8 +1399,8 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
 
 216. **Only calls through ordinary overload resolution use transformed
     specializations**: `build_new_function_call` (non-member calls, ADL
-    included), address-of and explicit instantiation. Member function
-    templates are not supported at all; operator calls (`build_new_op`),
+    included), member calls (`build_new_method_call`, decorators-3),
+    address-of and explicit instantiation. Operator calls (`build_new_op`),
     function templates named in `decltype`-only or `requires` checks still
     go through the same call path but the transformation then happens in
     that unevaluated context, with hard errors.
@@ -1516,3 +1516,18 @@ the arguments of an expression macro call that waits (223).
     walks a `NEW_EXPR` and expects an initializer list there (mangling of
     `decltype(new [:c:][n])`, modules streaming of the new flag,
     `-fdump-tree-original` printing) was not checked.
+
+## Decorators round 3 (2026-12-02)
+
+240. **Transformed members are added to a complete class.** For a member
+    template specialization the result is parsed as members of its class
+    after the class is complete (like a lazily declared special member),
+    under a reserved name `__decorated_<mangled name of the specialization>`.
+    Only member functions and static data members may be declared there;
+    a virtual function would not get a vtable slot. Helpers the decorator
+    declares under other names become visible members of the class.
+241. **Decorators before the template-head are minimal**: the decorator
+    sees the prototype template (no template-parameter queries, nothing
+    about its specializations); the prototype template is never
+    instantiated; at class scope the prototype is a member template of the
+    reserved nested class.
