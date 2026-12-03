@@ -330,6 +330,83 @@ build_zero_init (tree type, tree nelts, bool static_storage_p)
   return build_zero_init_1 (type, nelts, static_storage_p, NULL_TREE);
 }
 
+/* [dcl.init.general]: default-initializing an object of type
+   std::meta::info zero-initializes it (the null reflection), where
+   default-initializing any other scalar performs no initialization.
+   Return the initializer that default-initialization gives an object of
+   TYPE when no constructor call does the work, or NULL_TREE if it
+   initializes nothing: the null reflection for std::meta::info, and for an
+   array of constant bound or a non-union class with a trivial default
+   constructor, a CONSTRUCTOR for the subobjects of type std::meta::info.
+   If other subobjects stay uninitialized, the CONSTRUCTOR has
+   CONSTRUCTOR_NO_CLEARING (also an array whose elements are partly
+   initialized).
+
+   This is the one rule for every place that default-initializes without
+   a non-trivial constructor: check_initializer (variables), build_new_1
+   and build_vec_init (new-expressions, array elements),
+   perform_member_init (members not named in a mem-initializer) and
+   build_over_call (a call of a trivial default constructor).  */
+
+tree
+build_default_init (tree type)
+{
+  if (!flag_reflection || type == error_mark_node || dependent_type_p (type))
+    return NULL_TREE;
+  if (REFLECTION_TYPE_P (type))
+    return get_null_reflection ();
+  if (TREE_CODE (type) == ARRAY_TYPE)
+    {
+      if (TYPE_DOMAIN (type) == NULL_TREE)
+	return NULL_TREE;
+      tree max_index = array_type_nelts_minus_one (type);
+      if (TREE_CODE (max_index) != INTEGER_CST
+	  || integer_minus_onep (max_index))
+	return NULL_TREE;
+      tree elt = build_default_init (TREE_TYPE (type));
+      if (!elt)
+	return NULL_TREE;
+      tree index = (integer_zerop (max_index) ? size_zero_node
+		    : build2 (RANGE_EXPR, sizetype, size_zero_node,
+			      max_index));
+      tree init = build_constructor_single (type, index, elt);
+      CONSTRUCTOR_NO_CLEARING (init)
+	= TREE_CODE (elt) == CONSTRUCTOR && CONSTRUCTOR_NO_CLEARING (elt);
+      return init;
+    }
+  if (CLASS_TYPE_P (type)
+      && TREE_CODE (type) == RECORD_TYPE
+      && COMPLETE_TYPE_P (type)
+      && !TYPE_HAS_COMPLEX_DFLT (type))
+    {
+      /* The trivial default constructor default-initializes every base
+	 and member.  When it is called (type_build_ctor_call),
+	 build_over_call uses this for the call.  */
+      vec<constructor_elt, va_gc> *v = NULL;
+      bool partial = false;
+      for (tree field = TYPE_FIELDS (type); field; field = DECL_CHAIN (field))
+	{
+	  if (TREE_CODE (field) != FIELD_DECL)
+	    continue;
+	  if (tree value = build_default_init (TREE_TYPE (field)))
+	    {
+	      CONSTRUCTOR_APPEND_ELT (v, field, value);
+	      if (TREE_CODE (value) == CONSTRUCTOR
+		  && CONSTRUCTOR_NO_CLEARING (value))
+		partial = true;
+	    }
+	  else if (!is_empty_field (field) && !DECL_UNNAMED_BIT_FIELD (field))
+	    partial = true;
+	}
+      if (!v)
+	return NULL_TREE;
+      tree init = build_constructor (type, v);
+      CONSTRUCTOR_NO_CLEARING (init) = partial;
+      return init;
+    }
+  return NULL_TREE;
+}
+
 /* Return a suitable initializer for value-initializing an object of type
    TYPE, as described in [dcl.init].  */
 
@@ -1218,6 +1295,8 @@ perform_member_init (tree member, tree init, hash_set<tree> &uninitialized)
     }
   else
     {
+      /* Default-initialization of the std::meta::info subobjects.  */
+      tree dinit = init ? NULL_TREE : build_default_init (type);
       if (init == NULL_TREE)
 	{
 	  tree core_type;
@@ -1230,7 +1309,8 @@ perform_member_init (tree member, tree init, hash_set<tree> &uninitialized)
 		inform (DECL_SOURCE_LOCATION (member),
 			"%q#D should be initialized", member);
 	    }
-	  else if (CP_TYPE_CONST_P (type))
+	  else if (CP_TYPE_CONST_P (type)
+		   && !REFLECTION_TYPE_P (strip_array_types (type)))
 	    {
 	      auto_diagnostic_group d;
 	      if (permerror (DECL_SOURCE_LOCATION (current_function_decl),
@@ -1249,12 +1329,15 @@ perform_member_init (tree member, tree init, hash_set<tree> &uninitialized)
 						      /*complain=*/true);
 
 	  /* We left the member uninitialized.  */
-	  member_initialized_p = false;
+	  if (!dinit)
+	    member_initialized_p = false;
 	}
 
       maybe_warn_list_ctor (member, init);
 
-      if (init)
+      if (dinit)
+	finish_expr_stmt (cp_build_init_expr (decl, dinit));
+      else if (init)
 	finish_expr_stmt (cp_build_modify_expr (input_location, decl,
 						INIT_EXPR, init,
 						tf_warning_or_error));
@@ -3287,6 +3370,14 @@ build_new_1 (vec<tree, va_gc> **placement, tree type, tree nelts,
     return error_mark_node;
 
   is_initialized = (type_build_ctor_call (elt_type) || *init != NULL);
+  /* Default-initialization of the std::meta::info subobjects
+     (build_default_init); build_vec_init does it for each element.  */
+  tree default_init = NULL_TREE;
+  if (!is_initialized)
+    {
+      default_init = build_default_init (elt_type);
+      is_initialized = default_init != NULL_TREE;
+    }
 
   if (*init == NULL && cxx_dialect < cxx11)
     {
@@ -3319,6 +3410,7 @@ build_new_1 (vec<tree, va_gc> **placement, tree type, tree nelts,
     }
 
   if (CP_TYPE_CONST_P (elt_type) && *init == NULL
+      && !REFLECTION_TYPE_P (elt_type)
       && default_init_uninitialized_part (elt_type))
     {
       if (complain & tf_error)
@@ -3883,6 +3975,8 @@ build_new_1 (vec<tree, va_gc> **placement, tree type, tree nelts,
 		return error_mark_node;
 	      init_expr = cp_build_init_expr (init_expr, val);
 	    }
+	  else if (default_init)
+	    init_expr = cp_build_init_expr (init_expr, default_init);
 	  else
 	    {
 	      tree ie;
@@ -5282,8 +5376,15 @@ build_vec_init (tree base, tree maxindex, tree init,
        friendly to maybe_constant_init.  Except in C++20 and up a constexpr
        constructor need not initialize all the members.  */
     explicit_value_init_p = true;
+  /* Default-initialization without a constructor still initializes the
+     std::meta::info subobjects.  */
+  tree default_init = NULL_TREE;
+  if (!from_array && !init && !explicit_value_init_p
+      && !type_build_ctor_call (type))
+    default_init = build_default_init (type);
   if (from_array
-      || ((type_build_ctor_call (type) || init || explicit_value_init_p)
+      || ((type_build_ctor_call (type) || init || explicit_value_init_p
+	   || default_init)
 	  && ! (tree_fits_shwi_p (maxindex)
 		&& (num_initialized_elts
 		    == tree_to_shwi (maxindex) + 1))))
@@ -5395,6 +5496,8 @@ build_vec_init (tree base, tree maxindex, tree init,
 	  if (elt_init != error_mark_node)
 	    elt_init = cp_build_init_expr (to, elt_init);
 	}
+      else if (default_init)
+	elt_init = cp_build_init_expr (to, default_init);
       else if (explicit_value_init_p)
 	{
 	  elt_init = build_value_init (type, complain);

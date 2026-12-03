@@ -10126,3 +10126,92 @@ compiler cannot be expected to produce the same bytes; KNOWN_ISSUES 461):
   existing ABI-tag mangling.
 
 KNOWN_ISSUES 460-466.
+
+## Standard conformance fixes 2026-12-03
+
+User decision of 2026-12-03 ("那个gcc能不能改成和标准一致"): three places
+where GCC (upstream behaviour, not this project's) differed from the
+standard, listed in the Clang port's `recon/clang/gcc-divergences.md`.
+Tests: `reflect/tparm_object1.C`, `reflect/default_init1.C`,
+`reflect/using_enum1.C`; `reflect/expr7.C`, `reflect_constant_string1.C`,
+`reflect_constant_array1.C` and `constant_of7.C` (`constant_of` of an
+array variable is `reflect_constant_array` of it) changed their
+expectations.
+
+### 1. A template parameter object is an object, not a variable
+
+`reflect_constant_string`, `reflect_constant_array` (and so what
+`define_static_string`, `define_static_array` and `define_static_object`
+point into) return a reflection of a template parameter object
+([meta.reflection.array]); `is_object` must be true and `is_variable`
+false. GCC made those reflections with `REFLECT_UNDEF`, which classifies a
+`VAR_DECL` as a variable, while `reflect_constant` of a class value and
+`template_arguments_of` already used `REFLECT_OBJECT` for the same kind of
+handle.
+
+The one place: `get_reflection_raw` (reflect.cc), which builds every
+reflection made in reflect.cc, turns `REFLECT_UNDEF` into
+`REFLECT_OBJECT` when the handle is a `DECL_NTTP_OBJECT_P` variable. The
+predicates and queries read the kind, so they follow without change:
+`has_parent` and `has_identifier` are now false, a splice yields the
+object (the `VIEW_CONVERT_EXPR` wrapper of object reflections), and the
+reflection mangles as an object (`Dm ob L_Z <name> E`) instead of a
+variable (`Dm vr <name>`), so a template argument
+`reflect_constant_string("hi")` changes the symbol name of the
+specialization. `display_string_of` (`"hi"`), `type_of`, `extract`,
+`size_of` and `constant_of` give what they gave before.
+`members_of` never listed these objects (they have no context). `^^c` for a
+class-type template parameter `c` stays ill-formed ([expr.reflect]).
+
+### 2. Default-initialization of `std::meta::info`
+
+[dcl.init.general]: default-initializing an object of type
+`std::meta::info` zero-initializes it (the null reflection); arrays are
+default-initialized element by element, classes by their default
+constructor, which default-initializes the members. GCC did this only for
+a variable of type `info` itself (`info l;`); `info a[3];`, `new info`,
+`new info[n]`, `new T` with `T = info`, and `info` members of classes
+were left uninitialized.
+
+The rule is one function, `build_default_init (type)` (init.cc): the
+initializer that default-initialization gives when no non-trivial
+constructor does the work, or `NULL_TREE`: the null reflection for `info`,
+and for an array of constant bound or a non-union class with a trivial
+default constructor a `CONSTRUCTOR` of its `info` subobjects
+(`CONSTRUCTOR_NO_CLEARING` when other subobjects stay uninitialized, so
+reading them is still not a constant expression). Its callers are the
+places that default-initialize without a non-trivial constructor:
+
+- `check_initializer` (decl.cc), variables: as `DECL_INITIAL`, as before
+  for the scalar case, so that the constant evaluator sees it for an
+  automatic variable; constant (usable in constant expressions when const)
+  only when nothing stays uninitialized;
+- `build_new_1` (single object) and `build_vec_init` (each element of an
+  array new or of an array member);
+- `perform_member_init`: a member without a mem-initializer or default
+  member initializer, in a user-provided or non-trivial implicit
+  constructor;
+- `build_over_call`: the call of a trivial default constructor, which GCC
+  elides (`S s;` with `S() = default;`, arrays of such classes, members of
+  such class type).
+
+`const info c;`, `const info a[2];` and `new const info` are accepted (a
+const object may be default-initialized when its type is `info` or an
+array of it, `check_for_uninitialized_const_var`, `build_new_1`,
+`perform_member_init`); a class with an `info` member and no default member
+initializer is still not const-default-constructible. Without
+`-freflection` `build_default_init` returns at once.
+
+### 3. `^^S::R` for an enumerator brought in by `using enum`
+
+[enum.udecl] makes a using-enum-declaration equivalent to a
+using-declaration for each enumerator, and [expr.reflect] makes a
+reflect-expression ill-formed when lookup finds a declaration that
+replaced a using-declarator. In a class GCC represents each such
+using-declarator by a clone of the enumerator (`CONST_DECL_USING_P`,
+class.cc `handle_using_decl`), which `^^S::R` reflected as an entity of
+its own (`^^S::R != ^^Color::R`). `get_reflection` now rejects
+`CONST_DECL_USING_P` with the existing "cannot be applied to a
+using-declaration" error, which also covers `struct U { using Color::B; };`
+and class templates; at namespace and block scope GCC already rejected it.
+GCC's own test `expr7.C` had a TODO for this; it now expects the errors.

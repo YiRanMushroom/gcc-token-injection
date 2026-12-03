@@ -11225,11 +11225,21 @@ build_over_call (struct z_candidate *cand, int flags, tsubst_flags_t complain)
 	return build_trivial_dtor_call (argarray[0]);
       else if (default_ctor_p (fn))
 	{
+	  /* The trivial default constructor default-initializes the bases
+	     and members; only the std::meta::info ones get a value.  */
+	  tree dinit = build_default_init (DECL_CONTEXT (fn));
 	  if (is_dummy_object (argarray[0]))
-	    return force_target_expr (DECL_CONTEXT (fn), void_node,
+	    return force_target_expr (DECL_CONTEXT (fn),
+				      dinit ? dinit : void_node,
 				      no_cleanup_complain);
-	  else
-	    return cp_build_fold_indirect_ref (argarray[0]);
+	  tree obj = cp_build_fold_indirect_ref (argarray[0]);
+	  if (dinit)
+	    {
+	      obj = cp_stabilize_reference (obj);
+	      obj = build2 (COMPOUND_EXPR, TREE_TYPE (obj),
+			    cp_build_init_expr (obj, dinit), obj);
+	    }
+	  return obj;
 	}
     }
 

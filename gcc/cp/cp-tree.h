@@ -8092,6 +8092,7 @@ extern tree build_aggr_init			(tree, tree, int,
 extern int is_class_type			(tree, int);
 extern bool is_copy_initialization		(tree);
 extern tree build_zero_init			(tree, tree, bool);
+extern tree build_default_init			(tree);
 extern tree build_value_init			(tree, tsubst_flags_t);
 extern tree build_value_init_noctor		(tree, tsubst_flags_t);
 extern tree maybe_instantiate_nsdmi_init	(tree, tsubst_flags_t);

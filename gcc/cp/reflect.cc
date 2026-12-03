@@ -98,6 +98,13 @@ resolve_type_of_reflected_decl (tree decl)
 static tree
 get_reflection_raw (location_t loc, tree t, reflect_kind kind = REFLECT_UNDEF)
 {
+  /* A template parameter object ([temp.param]) is an object, not a
+     variable, however its reflection is made (reflect_constant_string,
+     reflect_constant_array, reflect_constant of a class value,
+     template_arguments_of): is_object is true and is_variable false.
+     The handle is the VAR_DECL that holds it.  */
+  if (kind == REFLECT_UNDEF && VAR_P (t) && DECL_NTTP_OBJECT_P (t))
+    kind = REFLECT_OBJECT;
   t = build1_loc (loc, REFLECT_EXPR, meta_info_type_node, t);
   SET_REFLECT_EXPR_KIND (t, kind);
   TREE_CONSTANT (t) = true;
@@ -189,9 +196,12 @@ get_reflection (location_t loc, tree t, reflect_kind kind/*=REFLECT_UNDEF*/)
       return error_mark_node;
     }
   /* If lookup finds a declaration that replaced a using-declarator during
-     a single search, R is ill-formed.  */
+     a single search, R is ill-formed.  A using-enum-declaration is
+     equivalent to using-declarations ([enum.udecl]); in a class each one
+     is a clone of the enumerator (CONST_DECL_USING_P).  */
   else if (TREE_CODE (t) == USING_DECL
-	   || (TREE_CODE (t) == OVERLOAD && OVL_USING_P (t)))
+	   || (TREE_CODE (t) == OVERLOAD && OVL_USING_P (t))
+	   || CONST_DECL_USING_P (t))
     {
       error_at (loc, "%<^^%> cannot be applied to a using-declaration");
       return error_mark_node;

@@ -7689,6 +7689,9 @@ check_for_uninitialized_const_var (tree decl, bool constexpr_context_p,
      7.1.6 */
   if (VAR_P (decl)
       && !TYPE_REF_P (type)
+      /* [dcl.init.general]: default-initializing std::meta::info (or an
+	 array of it) zero-initializes it, so a const one is fine.  */
+      && !REFLECTION_TYPE_P (type)
       && (CP_TYPE_CONST_P (type)
 	  /* C++20 permits trivial default initialization in constexpr
 	     context (P1331R2).  */
@@ -9071,16 +9074,6 @@ check_initializer (tree decl, tree init, int flags, vec<tree, va_gc> **cleanups)
 	  init = NULL_TREE;
 	}
     }
-  else if (!init && REFLECTION_TYPE_P (type))
-    {
-      /* [dcl.init.general]: To default-initialize an object of type
-	 std::meta::info means that the object is zero-initialized.  */
-      DECL_INITIAL (decl)
-	= build_zero_init (type, NULL_TREE, /*static_storage_p=*/false);
-      DECL_INITIALIZED_BY_CONSTANT_EXPRESSION_P (decl) = true;
-      TREE_CONSTANT (decl) = true;
-      init = NULL_TREE;
-    }
   else
     {
       if (CLASS_TYPE_P (core_type = strip_array_types (type))
@@ -9091,6 +9084,22 @@ check_initializer (tree decl, tree init, int flags, vec<tree, va_gc> **cleanups)
 
       check_for_uninitialized_const_var (decl, /*constexpr_context_p=*/false,
 					 tf_warning_or_error);
+
+      /* Default-initialization without a constructor call: only the
+	 std::meta::info subobjects are initialized (build_default_init).
+	 Kept as DECL_INITIAL so that the constant evaluator sees it for an
+	 automatic variable too.  */
+      if (tree dinit = build_default_init (type))
+	{
+	  DECL_INITIAL (decl) = dinit;
+	  if (TREE_CODE (dinit) != CONSTRUCTOR
+	      || !CONSTRUCTOR_NO_CLEARING (dinit))
+	    {
+	      TREE_CONSTANT (dinit) = true;
+	      DECL_INITIALIZED_BY_CONSTANT_EXPRESSION_P (decl) = true;
+	      TREE_CONSTANT (decl) = true;
+	    }
+	}
     }
 
   if (init && init != error_mark_node)
