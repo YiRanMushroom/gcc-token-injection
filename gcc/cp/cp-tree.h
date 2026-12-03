@@ -8311,6 +8311,7 @@ extern void maybe_check_all_macros (cpp_reader *);
 extern void *finish_module_processing (cpp_reader *);
 extern char const *module_name (unsigned, bool header_ok);
 extern bitmap get_import_bitmap ();
+extern unsigned module_count ();
 extern bitmap visible_instantiation_path (bitmap *);
 extern bitmap visible_from_instantiation_origination (unsigned *);
 extern void module_begin_main_file (cpp_reader *, line_maps *,
@@ -9880,6 +9881,34 @@ extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);
 extern void macro_expr_set_defaulted (tree);
 extern tree cp_region_args;
 extern tree cp_region_fn;
+/* Macros in templates (round 3): lookup as of the start of a deferred
+   region (name-lookup.cc).  */
+extern unsigned cp_lookup_mark_uid;
+extern unsigned cp_lookup_mark_modules;
+extern struct tinst_level *cp_lookup_mark_level;
+extern bool cp_lookup_mark_active_p ();
+extern void cp_lookup_mark_now (unsigned *, unsigned *);
+extern void cp_note_revealed_decl (tree);
+/* Sets the lookup mark for its lifetime (none if UID is 0).  */
+struct cp_lookup_mark_scope
+{
+  unsigned saved_uid, saved_modules;
+  struct tinst_level *saved_level;
+  cp_lookup_mark_scope (unsigned uid, unsigned modules)
+    : saved_uid (cp_lookup_mark_uid), saved_modules (cp_lookup_mark_modules),
+      saved_level (cp_lookup_mark_level)
+  {
+    cp_lookup_mark_uid = uid;
+    cp_lookup_mark_modules = modules;
+    cp_lookup_mark_level = current_instantiation ();
+  }
+  ~cp_lookup_mark_scope ()
+  {
+    cp_lookup_mark_uid = saved_uid;
+    cp_lookup_mark_modules = saved_modules;
+    cp_lookup_mark_level = saved_level;
+  }
+};
 extern int cp_region_begin (tree, tree);
 extern void cp_region_end (int);
 extern void cp_region_tsubst (tree, tree);

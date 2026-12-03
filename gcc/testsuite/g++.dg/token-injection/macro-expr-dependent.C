@@ -61,10 +61,10 @@ template <class T>
 constexpr int tokens(T v) { return ntok!(v); }
 static_assert(tokens(0) == 1 and tokens(LenLogger{}) == 1);
 
-// Name lookup for the expansion of a call happens where the compiler
-// instantiates (NOT two-phase: the tokens are parsed during the
-// instantiation, see KNOWN_ISSUES.md).  Every call in a block of a
-// template waits with the rest of its block (round 3).
+// The expansion of a call is parsed at the instantiation (every call in a
+// block of a template waits with the rest of its block), but names are
+// looked up as of the definition; argument-dependent lookup is done at the
+// instantiation (round 3).
 constexpr int helper(long) { return 1; }
 consteval auto call_impl(seq, seq args) -> seq { return ^^{ helper(\(args)) }; }
 template <class T> [[=std::meta::macro_expr(^^call_impl)]] decltype(auto) call(T) = default;
@@ -73,8 +73,8 @@ constexpr int uses_helper(T v) { return call!(v) + call!(0); }
 template <class T>
 constexpr int uses_helper2(T v) { int r = call!(0); return r + call!(v); }
 constexpr int helper(int) { return 2; }         // declared after the template
-static_assert(uses_helper(0L) == 3);            // the whole statement is deferred: helper(long) + helper(int)
-static_assert(uses_helper2(0L) == 3);           // `call!(0)` starts the deferred region: helper(int) + helper(long)
+static_assert(uses_helper(0L) == 2);            // looked up as of the definition: helper(long) twice
+static_assert(uses_helper2(0L) == 2);           // likewise
 
 // Round 3: not dependent, but in a template: waits for the instantiation;
 // a template that is not instantiated gets no diagnostic.

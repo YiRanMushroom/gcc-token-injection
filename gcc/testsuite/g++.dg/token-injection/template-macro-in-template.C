@@ -115,7 +115,7 @@ consteval auto call_helper(seq, seq) -> seq {
 template <class T>
 constexpr int uses_helper() { return call_helper!(); }
 constexpr int helper(int) { return 2; }           // declared after the template
-static_assert(uses_helper<void>() == 2);         // round 3, part 1: looked up at the instantiation
+static_assert(uses_helper<void>() == 1);         // round 3: as of the definition
 
 // Generic lambdas and member templates are templates too.
 constexpr auto lam = [](auto v) { return size_of_type!(decltype(v)); };

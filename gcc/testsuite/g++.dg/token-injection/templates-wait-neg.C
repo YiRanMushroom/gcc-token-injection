@@ -17,3 +17,5 @@ int x = once<int>();					// { dg-message "required from here" }
 // Out of a block: the call waits as one expression.
 template <class T> struct D { int d = bad2!(); };	// { dg-message "in expansion of macro 'bad2'" }
 D<int> dd;						// { dg-message "required from here" }
+// { dg-message "in token sequence injected here" "" { target *-*-* } 14 }
+// { dg-prune-output "In injected member" }

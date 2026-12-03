@@ -7316,6 +7316,19 @@ cp_macro_name_kind (tree decl)
    consteval R name (std::meta::token_sequence, std::meta::token_sequence),
    with defaulted parameters after these.  */
 
+/* True if TYPE is std::meta::token_sequence.  By name: in an importer of
+   a module the class may be reachable without being visible.  */
+
+static bool
+cp_token_sequence_type_p (tree type)
+{
+  type = TYPE_MAIN_VARIANT (non_reference (type));
+  return (CLASS_TYPE_P (type)
+	  && TYPE_IDENTIFIER (type)
+	  && id_equal (TYPE_IDENTIFIER (type), "token_sequence")
+	  && CP_TYPE_CONTEXT (type) == std_meta_node);
+}
+
 static bool
 cp_raw_macro_fn_p (tree fn)
 {
@@ -7323,12 +7336,10 @@ cp_raw_macro_fn_p (tree fn)
       || DECL_OBJECT_MEMBER_FUNCTION_P (fn)
       || !DECL_IMMEDIATE_FUNCTION_P (fn))
     return false;
-  tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
-				   LOOK_want::TYPE, /*complain=*/false);
-  if (!ts || TREE_CODE (ts) != TYPE_DECL)
-    return false;
-  ts = TYPE_MAIN_VARIANT (TREE_TYPE (ts));
   tree parm = TYPE_ARG_TYPES (TREE_TYPE (fn));
+  if (!parm || !cp_token_sequence_type_p (TREE_VALUE (parm)))
+    return false;
+  tree ts = TYPE_MAIN_VARIANT (non_reference (TREE_VALUE (parm)));
   for (int i = 0; i < 2; ++i, parm = TREE_CHAIN (parm))
     if (!parm || parm == void_list_node
 	|| (TYPE_MAIN_VARIANT (non_reference (TREE_VALUE (parm))) != ts))
@@ -7701,9 +7712,13 @@ cp_macro_evaluate_1 (tree decl, tree name, location_t site,
 	    /* The result converts to std::meta::token_sequence like the
 	       operand of a return statement would.  */
 	    tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
-					     LOOK_want::TYPE,
+					     LOOK_want::TYPE
+					     | LOOK_want::ANY_REACHABLE,
 					     /*complain=*/false);
-	    call = perform_implicit_conversion (TREE_TYPE (ts), call,
+	    tree ts_type = (ts && TREE_CODE (ts) == TYPE_DECL
+			    ? TREE_TYPE (ts)
+			    : TREE_VALUE (TYPE_ARG_TYPES (TREE_TYPE (fn))));
+	    call = perform_implicit_conversion (non_reference (ts_type), call,
 						tf_warning_or_error);
 	    if (!error_operand_p (call))
 	      result = cxx_constant_value (call);
@@ -8059,6 +8074,9 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
   location_t loc = EXPR_LOCATION (t);
   if (e.mark_p)
     return void_node;
+  /* Names are looked up as of the point where the call or region
+     started.  */
+  cp_lookup_mark_scope vis (e.vis_uid, e.vis_modules);
   if (e.block_p)
     {
       /* The rest of a block, saved because it starts with a dependent
@@ -8128,7 +8146,11 @@ cp_macro_expr_instantiate (tree t, tree object, vec<tree, va_gc> **argv,
 	}
       if (!annotated && !e.fns)
 	{
-	  tree d = lookup_name (e.name);
+	  tree d;
+	  {
+	    cp_lookup_mark_scope all (0, 0);
+	    d = lookup_name (e.name);
+	  }
 	  if (cp_macro_name_kind (d) == MNK_RAW)
 	    {
 	      auto_diagnostic_group g;
@@ -8375,6 +8397,21 @@ cp_late_parse_cache (cp_token_cache *cache, tree parms, tree targs, int mode,
    instantiation, *DEPENDENT is set to a MACRO_EXPR_CALL for it and
    NULL_TREE is returned.  */
 
+/* Macros in templates (round 3): the newest late_macro_table entry
+   waits from here; names in what it parses at the instantiation are
+   looked up as of this point (the start of the enclosing region, in a
+   region).  */
+
+static void
+cp_mark_last_late_macro_entry (void)
+{
+  late_macro_entry &e = late_macro_table->last ();
+  cp_lookup_mark_now (&e.vis_uid, &e.vis_modules);
+}
+
+/* The mark taken when the current statement was found to wait.  */
+static unsigned cp_defer_mark_uid, cp_defer_mark_modules;
+
 /* Set by cp_parser_macro_call: the first token of the name, and whether
    the expansion replaces only name ! (obj.name! with a token sequence
    constant member) and not the receiver.  */
@@ -8613,6 +8650,36 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	    }
 	}
       if (cp_in_deferred_block
+	  && cp_lookup_mark_active_p ()
+	  && k != MNK_RAW
+	  && !mem_raw
+	  && !mem_annotated
+	  && !member_error_p
+	  && (!qualified_p || TREE_CODE (parser->scope) == NAMESPACE_DECL))
+	{
+	  /* Lookup as of the start of the region found no raw-token macro:
+	     one declared since is an error, as below.  */
+	  tree d;
+	  {
+	    cp_lookup_mark_scope all (0, 0);
+	    tree saved_scope = parser->scope;
+	    d = qualified_p ? lookup_qualified_name (parser->scope, *name)
+		: lookup_name (*name);
+	    parser->scope = saved_scope;
+	  }
+	  if (cp_macro_name_kind (d) == MNK_RAW
+	      && DECL_NAMESPACE_SCOPE_P (OVL_FIRST (d)))
+	    {
+	      auto_diagnostic_group g;
+	      error_at (name_loc, "macro %qE was not declared at the point of "
+			"definition of the template", *name);
+	      inform (DECL_SOURCE_LOCATION (OVL_FIRST (d)),
+		      "%qE is declared here, after the template", *name);
+	      decl = mem_raw = error_mark_node;
+	      k = MNK_NONE;
+	    }
+	}
+      if (cp_in_deferred_block
 	  && k == MNK_RAW
 	  && decl != mem_raw
 	  && DECL_NAMESPACE_SCOPE_P (OVL_FIRST (decl))
@@ -8729,6 +8796,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
       e.fn_parms = cp_macro_parms_in_scope ();
       e.qual_class = qual_class;
       vec_safe_push (late_macro_table, e);
+      cp_mark_last_late_macro_entry ();
       *dependent
 	= build3_loc (*site, MACRO_EXPR_CALL, NULL_TREE,
 		      size_int (late_macro_table->length () - 1),
@@ -8830,6 +8898,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	  e.fn_parms = cp_macro_parms_in_scope ();
 	  e.qual_class = qual_class;
 	  vec_safe_push (late_macro_table, e);
+	  cp_mark_last_late_macro_entry ();
 	  tree v = make_tree_vec (vec_safe_length (argv));
 	  for (unsigned i = 0; i < vec_safe_length (argv); ++i)
 	    TREE_VEC_ELT (v, i) = (*argv)[i];
@@ -9279,6 +9348,7 @@ cp_operator_mark_end (tree targs)
   temp_override<int> ovs (cp_statement_context,
 			  e.in_statement | (e.in_switch_p ? 256 : 0));
   temp_override<bool> ovd (cp_in_deferred_block, true);
+  cp_lookup_mark_scope vis (e.vis_uid, e.vis_modules);
   cp_late_parse_expression (seq, loc, NULL_TREE, e.parms, targs, 1);
   return true;
 }
@@ -9610,6 +9680,7 @@ cp_splice_defer_hit (cp_parser *parser)
       cp_defer_saved_buffer = global_dc->get_diagnostic_buffer ();
       cp_defer_buffer = new diagnostics::buffer (*global_dc);
       global_dc->set_diagnostic_buffer (cp_defer_buffer);
+      cp_lookup_mark_now (&cp_defer_mark_uid, &cp_defer_mark_modules);
       /* The call is replaced by an erroneous expression, and code that
 	 is handed an error_mark_node checks that an error was
 	 reported.  */
@@ -9708,6 +9779,7 @@ cp_parser_statement_or_defer (cp_parser *parser, tree in_statement_expr)
 		NULL, in_statement, in_switch_p, false, true, start, NULL };
 	  e.fn_parms = cp_macro_parms_in_scope ();
 	  vec_safe_push (late_macro_table, e);
+	  cp_mark_last_late_macro_entry ();
 	  cp_operator_marks_in_block->safe_push (late_macro_table->length ()
 						 - 1);
 	  tree t = build3_loc (start->location, MACRO_EXPR_CALL, NULL_TREE,
@@ -9785,6 +9857,8 @@ cp_parser_statement_or_defer (cp_parser *parser, tree in_statement_expr)
 	NULL_TREE, false, false, true, true, NULL, parser->in_statement,
 	parser->in_switch_statement_p, true };
   e.fn_parms = cp_macro_parms_in_scope ();
+  e.vis_uid = cp_defer_mark_uid;
+  e.vis_modules = cp_defer_mark_modules;
   vec_safe_push (late_macro_table, e);
   tree t = build3_loc (loc, MACRO_EXPR_CALL, NULL_TREE,
 		       size_int (late_macro_table->length () - 1),
@@ -22099,7 +22173,8 @@ meta_type (tree &cache, const char *name)
 {
   if (!cache && std_meta_node)
     {
-      tree d = lookup_qualified_name (std_meta_node, name, LOOK_want::TYPE,
+      tree d = lookup_qualified_name (std_meta_node, name,
+				      LOOK_want::TYPE | LOOK_want::ANY_REACHABLE,
 				      /*complain=*/false);
       if (d && TREE_CODE (d) == TYPE_DECL
 	  && COMPLETE_TYPE_P (TREE_TYPE (d)))
@@ -43798,7 +43873,8 @@ cp_decorator_macro_kind (tree e)
   if (!OVL_P (e))
     return 0;
   tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
-				   LOOK_want::TYPE, /*complain=*/false);
+				   LOOK_want::TYPE | LOOK_want::ANY_REACHABLE,
+				   /*complain=*/false);
   if (!ts || TREE_CODE (ts) != TYPE_DECL)
     return 0;
   ts = TREE_TYPE (ts);
@@ -47397,7 +47473,8 @@ static tree
 cp_decorator_macro_apply (tree m, tree target, location_t loc)
 {
   tree ts = lookup_qualified_name (std_meta_node, "token_sequence",
-				   LOOK_want::TYPE, /*complain=*/false);
+				   LOOK_want::TYPE | LOOK_want::ANY_REACHABLE,
+				   /*complain=*/false);
   tree result = error_mark_node;
   tree proto = target;
   {
