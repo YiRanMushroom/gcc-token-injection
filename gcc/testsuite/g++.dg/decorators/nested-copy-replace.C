@@ -1,8 +1,8 @@
 // A decorated class nested in a decorated class whose decorator copies the
-// body (ported from the prototype model): copy removes every member of the
-// open class and adds the member-specification again from its tokens (X1),
-// so the nested decorated class is parsed again from the copied tokens and
-// its decorator runs again, on a class whose X1 reflections work.
+// body: copy replaces the class (std::meta::replace) by one whose
+// member-specification is the old one's tokens (X1), so the nested
+// decorated class is parsed again from the copied tokens and its decorator
+// runs again, on a class whose X1 reflections work.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass -ftoken-reflections" }
 
@@ -11,17 +11,17 @@
 using namespace std::meta;
 using seq = token_sequence;
 
-consteval void remove_all(info cls) {
-  for (info m : members_of(cls, access_context::unchecked()))
-    if (!is_special_member_function(m) || is_user_declared(m))
-      remove(m);
-}
-
 // Copies the body (X1) and adds a marker.
 consteval decorator_result copy(info cls) {
   seq body = member_specification_tokens_of(class_definition_of(cls));
-  remove_all(cls);
-  return add_members(^^{ public: \(body) static constexpr bool copied = true; });
+  // The marker once (a class copied twice already has it).
+  bool marked = false;
+  for (info m : members_of(cls, access_context::unchecked()))
+    if (has_identifier(m) && identifier_of(m) == "copied")
+      marked = true;
+  if (!marked)
+    body += ^^{ static constexpr bool copied = true; };
+  return replace(^^{ struct \id(identifier_of(cls)) { public: \(body) }; });
 }
 
 @copy struct Outer {

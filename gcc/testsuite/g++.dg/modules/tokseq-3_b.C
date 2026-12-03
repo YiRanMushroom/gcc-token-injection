@@ -27,10 +27,13 @@ static_assert(DM_out == 11);
 static_assert(DM{}.z == 3);
 
 // the class modified in the module
-static_assert(Mod::n == 2);
+// (gone was discarded after completion: it keeps its place in the layout,
+// its name is unbound)
+static_assert(Mod::n == 3);
 static_assert(sizeof(Mod) >= sizeof(Extra) + 2 * sizeof(int));
 static_assert(is_base_of_type(^^Extra, ^^Mod));
-static_assert(nonstatic_data_members_of(^^Mod, access_context::unchecked()).size() == 2);
+static_assert(nonstatic_data_members_of(^^Mod, access_context::unchecked()).size() == 3);
+// (An importer still finds the name gone: KNOWN_ISSUES 452.)
 static_assert(annotations_of(^^Mod).size() == 1);
 static_assert([: constant_of(annotations_of(^^Mod)[0]) :] == 42);
 
@@ -38,11 +41,10 @@ static_assert([: constant_of(annotations_of(^^Mod)[0]) :] == 42);
 struct D1 : Root {};
 static_assert(D1::registered_as[0] == 'D');
 
-// annotate / remove of annotations of imported entities in the importer
+// annotate of imported entities in the importer (removing an annotation is
+// only for the entity's own decorators)
 consteval { annotate(^^Extra, reflect_constant(7)); }
 static_assert(annotations_of(^^Extra).size() == 1);
-consteval { remove(annotations_of(^^Mod)[0]); }
-static_assert(annotations_of(^^Mod).size() == 0);
 
 // metafunctions in a consteval block
 consteval {

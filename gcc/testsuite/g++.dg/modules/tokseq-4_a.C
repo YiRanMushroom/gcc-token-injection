@@ -1,7 +1,8 @@
 // Class templates decorated in a module (decorators after the
 // template-head, on_instantiation, on_derived) instantiated in the
-// importer; members removed in a hook and in a consteval block; a
-// function template with a decorator after the template-head.
+// importer; members discarded by their own decorators (a member function,
+// an alias); a function template with a decorator after the
+// template-head.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-fmodules -freflection -ftoken-injection -fmetaclass" }
 
@@ -36,17 +37,14 @@ export @per_inst template <class T> struct TI { T a, b; };
 export @registry_root template <class T> struct RootT { T r; };
 export @registry_root struct Root { int r; };
 
-// removed member function and nested type, removed in a hook
-consteval void rm_hook(info c) {
-  remove(members_of(c, access_context::unchecked())[0]);
-}
-consteval decorator_result rm_first(info) { return on_class_completing(^^rm_hook); }
-export @rm_first struct R { constexpr int first() const { return 1; } constexpr int second() const { return 2; } };
+// member function, alias and member function declaration discarded by
+// their own decorators
+consteval decorator_result dis(info) { return discard(); }
+export struct R { @dis constexpr int first() const { return 1; } constexpr int second() const { return 2; } };
 export struct R2 {
-  using gone_t = int;
-  void gone_f();
+  @dis using gone_t = int;
+  @dis void gone_f();
   int keep = 4;
-  consteval { remove(^^R2::gone_t); remove(^^R2::gone_f); }
 };
 
 // a function template with a decorator after the template-head: runs on

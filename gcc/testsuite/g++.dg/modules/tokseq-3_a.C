@@ -1,9 +1,9 @@
 // Decorators exported from a module, applied in the importer to classes,
 // functions and class templates; decorator macros; a class modified in
-// the module (add_members, add_base, remove, annotate); on_derived
-// attached in the module; annotations of imported entities changed in the
-// importer; consteval blocks; a class template with a member consteval
-// block instantiated in the importer.
+// the module (add_members, add_base, annotate; a member discarded by its
+// own decorator); on_derived attached in the module; annotations of
+// imported entities added in the importer; consteval blocks; a class
+// template with a member consteval block instantiated in the importer.
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-fmodules -freflection -ftoken-injection -fmetaclass" }
 
@@ -44,6 +44,7 @@ consteval decorator_result inst_fn(info s) {
   return add_members(^^{ static constexpr int inst = \(ndata(s)); });
 }
 export consteval decorator_result per_inst(info) { return on_instantiation(^^inst_fn); }
+consteval decorator_result dropped(info) { return discard(); }
 
 // decorator macro
 export consteval seq value_is(seq args, info target) {
@@ -54,10 +55,9 @@ export consteval seq value_is(seq args, info target) {
 export struct Extra { int e = 5; virtual int ev() const { return e; } };
 export @count @add_z struct Mod {
   int x = 1;
-  int gone = 2;
+  @dropped int gone = 2;
   consteval {
     add_base(^^Mod, ^^Extra);
-    remove(^^Mod::gone);
     annotate(^^Mod, reflect_constant(42));
   }
 };

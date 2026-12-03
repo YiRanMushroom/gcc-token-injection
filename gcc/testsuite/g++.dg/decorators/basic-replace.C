@@ -1,7 +1,7 @@
-// Decorators on the open class with std::meta::remove (ported from the
-// prototype model, where the decorator re-emitted the class): with_count
-// keeps the data members, removes every other member and adds a member
-// function; empty removes every member.
+// A class decorator that rewrites the class returns std::meta::replace with
+// the new definition: with_count keeps the data members and drops every
+// other member, adding a member function; empty gives an empty class of the
+// same name.  (The written member function bodies are not parsed.)
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -11,26 +11,26 @@
 using namespace std::meta;
 
 consteval decorator_result with_count(info cls) {
+  token_sequence body;
   int n = 0;
-  for (info m : members_of(cls, access_context::unchecked()))
-    if (is_nonstatic_data_member(m))
-      ++n;
-    else if (!is_special_member_function(m) && has_identifier(m))
-      remove(m);
-  return add_members(^^{ static constexpr int member_count() { return \(n); } });
+  for (info m : nonstatic_data_members_of(cls, access_context::unchecked())) {
+    body += ^^{ \(type_of(m)) \id(identifier_of(m)) {}; };
+    ++n;
+  }
+  return replace(^^{ struct \id(identifier_of(cls)) {
+      \tokens(body)
+      static constexpr int member_count() { return \(n); }
+    }; });
 }
 
 consteval decorator_result empty(info cls) {
-  for (info m : members_of(cls, access_context::unchecked()))
-    if (has_identifier(m))
-      remove(m);
-  return keep();
+  return replace(^^{ struct \id(identifier_of(cls)) { }; });
 }
 
 @with_count struct Pair {
   int first;
   double second;
-  void not_copied() {}
+  void not_copied() { this would not compile; }
 };
 @empty struct Nothing { int ignored; void f(); using T = int; };
 

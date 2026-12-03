@@ -1,10 +1,10 @@
-// std::meta::remove of a namespace-scope function by its own decorators at
-// its first declaration: "change the signature" = remove (f) + define_outside
-// (new declaration).  The new function may have the same name and a
-// different or the same signature; the old body tokens (taken with
-// function_body_of before the removal) are reused; overload resolution
-// afterwards sees only the new function, and nothing of the old one is
-// emitted.
+// "Change a function's signature": the function's own decorator returns
+// std::meta::replace with the new declaration.  The new function may have
+// the same name and a different or the same signature; the old body tokens
+// (function_body_of, noted before the decorators run) are reused; the old
+// body is not parsed and nothing of the old function is emitted; overload
+// resolution afterwards sees only the new function.  discard keeps the
+// function's processing and then unbinds its name.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass -ftoken-reflections -save-temps -Wall -Wextra" }
 
@@ -16,22 +16,19 @@ using namespace std::meta;
 consteval decorator_result widen (info f)
 {
   token_sequence body = body_tokens_of (function_body_of (f));
-  remove (f);
-  return define_outside (^^{ long \id (identifier_of (f)) (long x) \tokens (body) });
+  return replace (^^{ long \id (identifier_of (f)) (long x) \tokens (body) });
 }
 
 @widen int twice (int x) { return 2 * x; }
 
 static_assert (type_of (^^twice) == ^^long (long));
-static_assert (members_of (^^::, access_context::unchecked ()).size () > 0);
 
 // The same signature: a new function with the old name and type, with a
 // new body that wraps the old one.
 consteval decorator_result plus_one (info f)
 {
   token_sequence body = body_tokens_of (function_body_of (f));
-  remove (f);
-  return define_outside (^^{
+  return replace (^^{
       int \id (identifier_of (f)) (int x)
       {
 	auto old = [&] (int x) -> int \tokens (body);
@@ -42,17 +39,15 @@ consteval decorator_result plus_one (info f)
 
 @plus_one int sq (int x) { return x * x; }
 
-// Overloads: only the declared overload is replaced; resolution sees the
-// other one and the new one.
+// Overloads: only the decorated overload is replaced.
 int over (double) { return 10; }
 @widen int over (int x) { return 20 + x; }
 
-// A declaration (no body): removed and replaced by another declaration;
-// the definition below defines the new function.
+// A declaration (no body): replaced by another declaration; the
+// definition below defines the new function.
 consteval decorator_result to_long (info f)
 {
-  remove (f);
-  return define_outside (^^{ long \id (identifier_of (f)) (long); });
+  return replace (^^{ long \id (identifier_of (f)) (long); });
 }
 
 @to_long int decl_only (int);
@@ -61,8 +56,7 @@ long decl_only (long x) { return x - 1; }
 // A function template (decorator before the template-head).
 consteval decorator_result two_params (info f)
 {
-  remove (f);
-  return define_outside (^^{
+  return replace (^^{
       template <class T, class U> T \id (identifier_of (f)) (T a, U b)
       { return a + b; }
     });
@@ -70,36 +64,27 @@ consteval decorator_result two_params (info f)
 
 @two_params template <class T> T add (T a) { return a; }
 
-// The same name after the removal declares a new entity, not a
-// redeclaration of the removed one: a different return type is fine.
-consteval decorator_result drop (info f)
+// The old body is never parsed.
+consteval decorator_result stub (info f)
 {
-  remove (f);
-  return keep ();
+  return replace (^^{ int \id (identifier_of (f)) () { return 42; } });
 }
-
-@drop int gone (int x) { return x; }
-long gone (int x) { return x + 100; }
-
-@drop void never ();	// declared and removed: nothing to link
-
-// No warnings for what is removed (unused static, no return, unused
-// parameter); a constexpr function without return is not an error.
-@drop static int s_gone (int x) { x = 1; }
-@drop inline int i_gone (int) { }
-@drop constexpr int c_gone () { }
-@drop auto a_gone () { return 1; }
-long a_gone () { return 2; }
+@stub int broken () { this does not compile; }
 
 namespace ns
 {
   @widen int nsf (int x) { return x + 3; }
 }
 
-extern "C" {
-  @drop int c_func (int x) { return x; }
+// discard: an inline function processed as usual, then unbound; a new
+// function of the same name and signature may follow.
+consteval decorator_result drop (info)
+{
+  return discard ();
 }
-extern "C" int c_func (int x, int y) { return x * y; }
+@drop inline int gone (int x) { return x; }
+long gone (int x) { return x + 100; }
+@drop void never ();	// declared and unbound: nothing to link
 
 int main ()
 {
@@ -118,11 +103,11 @@ int main ()
     return 6;
   if (ns::nsf (1L << 40) != (1L << 40) + 3)
     return 7;
-  if (c_func (3, 4) != 12 || a_gone () != 2)
+  if (broken () != 42)
     return 8;
 }
 
-// Nothing of the removed functions is emitted.
+// Nothing of the replaced functions is emitted.
 // { dg-final { scan-assembler-not "_Z5twicei\\M" } }
 // { dg-final { scan-assembler-not "_Z4overi\\M" } }
 // { dg-final { scan-assembler "_Z5twicel\\M" } }

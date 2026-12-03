@@ -1,18 +1,22 @@
-// Additions to a complete class: queue_injection (^^C, seq) from a
-// consteval block may add member functions (also templates and static
-// ones), static data members, nested types, aliases, enumerators and
-// friends; the layout does not change and later uses see the new members.
+// Additions to a complete class: queue_injection (^^C, seq) from the
+// on_finalize of the class's own decorator may add member functions (also
+// templates and static ones), static data members, nested types, aliases,
+// enumerators and friends; the layout does not change and later uses see
+// the new members.
 // { dg-do run { target c++26 } }
-// { dg-additional-options "-freflection -ftoken-injection" }
+// { dg-additional-options "-freflection -ftoken-injection -fmetaclass" }
 
 #include <meta>
 
-struct A { int v; };
+// The class's own decorator adds from its on_finalize (only it may still
+// add to the complete class).
+template <std::meta::info F>
+consteval std::meta::decorator_result fin (std::meta::info)
+{ return std::meta::on_finalize (F); }
 
-A a0 { 3 };
-
-consteval {
-  std::meta::queue_injection (^^A, ^^{
+consteval void add_all (std::meta::info a)
+{
+  std::meta::queue_injection (a, ^^{
     int twice () const { return 2 * v; }
     int later () const;
     static int count;
@@ -28,6 +32,10 @@ consteval {
     friend int peek (const A &a) { return a.v + 100; }
   });
 }
+
+@fin<^^add_all> struct A { int v; };
+
+A a0 { 3 };
 
 int A::count = 5;
 int A::later () const { return v + 1000; }

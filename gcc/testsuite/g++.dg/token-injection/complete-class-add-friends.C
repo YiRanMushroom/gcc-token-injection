@@ -1,37 +1,47 @@
 // Additions to a complete class: friend declarations may be added to a
-// complete class from a consteval block, to a plain class and to a class
-// template specialization; a hidden friend defined there is found by
-// argument-dependent lookup from then on.  Friend classes too.
+// complete class from the on_finalize of its own decorator, to a plain
+// class and to a class template specialization; a hidden friend defined
+// there is found by argument-dependent lookup from then on.  Friend classes
+// too.
 // { dg-do run { target c++26 } }
-// { dg-additional-options "-freflection -ftoken-injection" }
+// { dg-additional-options "-freflection -ftoken-injection -fmetaclass" }
 
 #include <meta>
 #include <cstddef>
 
 using std::meta::queue_injection;
 
-struct C { int v = 4; };
-C c0;
+// The class's own decorator adds from its on_finalize (only it may still
+// add to the complete class).
+template <std::meta::info F>
+consteval std::meta::decorator_result fin (std::meta::info)
+{ return std::meta::on_finalize (F); }
 
-consteval {
-  queue_injection (^^C, ^^{
+struct C;
+consteval void c_friends (std::meta::info c)
+{
+  queue_injection (c, ^^{
     friend std::size_t hash (const C &c) { return c.v * 3; }
     friend struct Peeker;
   });
 }
+@fin<^^c_friends> struct C { int v = 4; };
+C c0;
 
-template <class T> struct X { T t; };
-X<int> x0 { 5 };
-
-consteval {
-  queue_injection (^^X<int>, ^^{
-    friend std::size_t hash (const X<int> &x) { return x.t + 100; }
+// Per specialization (a decorator after the template-head).
+consteval void x_friends (std::meta::info x)
+{
+  queue_injection (x, ^^{
+    friend std::size_t hash (const \(x) &x) { return x.t + 100; }
   });
 }
+template <class T> @fin<^^x_friends> struct X { T t; };
+X<int> x0 { 5 };
 
-class P { int secret = 9; };
+consteval void p_friend (std::meta::info p)
+{ queue_injection (p, ^^{ friend struct Peeker; }); }
+@fin<^^p_friend> class P { int secret = 9; };
 P p0;
-consteval { queue_injection (^^P, ^^{ friend struct Peeker; }); }
 struct Peeker { static int peek (const P &p) { return p.secret; } };
 
 int

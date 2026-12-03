@@ -1,6 +1,5 @@
-// @value on the open class (ported from the prototype model): private data
-// members, a constructor from all of them, getters and defaulted
-// comparisons, with remove + add_members.
+// @value replaces the class (std::meta::replace): private data members, a
+// constructor from all of them, getters and defaulted comparisons.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -8,9 +7,9 @@
 #include <compare>
 #include <type_traits>
 
-// @value on the open class: its data members are replaced with private
-// `name_` members, and a constructor from all of them, getters and
-// defaulted comparisons are added (remove + add_members).
+// @value: the class is replaced (std::meta::replace) by one with private
+// `name_` data members, a constructor from all of them, getters and
+// defaulted comparisons.
 consteval std::meta::decorator_result value(std::meta::info cls) {
   auto ctx = std::meta::access_context::unchecked();
   auto name = std::meta::id(has_template_arguments(cls) ? identifier_of(template_of(cls)) : identifier_of(cls));
@@ -25,9 +24,8 @@ consteval std::meta::decorator_result value(std::meta::info cls) {
     getters += ^^{ constexpr const \(type_of(m))& \(id)() const { return \(member); } };
     params += ^^{ \(type_of(m)) \(id) };
     inits += ^^{ \(member)(\(id)) };
-    std::meta::remove(m);
   }
-  return std::meta::add_members(^^{
+  return std::meta::replace(^^{ struct \(name) {
   private:
     \(data)
   public:
@@ -35,7 +33,7 @@ consteval std::meta::decorator_result value(std::meta::info cls) {
     \(getters)
     constexpr bool operator==(const \(name)&) const = default;
     constexpr auto operator<=>(const \(name)&) const = default;
-  });
+  }; });
 }
 @value struct Point {
   int x;

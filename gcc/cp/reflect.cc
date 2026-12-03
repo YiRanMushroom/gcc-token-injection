@@ -4476,6 +4476,71 @@ cp_note_redeclared (tree old)
     l = DECL_SOURCE_LOCATION (old);
 }
 
+/* The declaration that stands for T when deciding who may change it: a
+   class or enumeration type gives its TYPE_DECL, an alias its TYPE_DECL,
+   the pattern of a template (function, class) its TEMPLATE_DECL, a
+   function parameter its function.  */
+
+static tree
+own_key (tree t)
+{
+  if (!t)
+    return NULL_TREE;
+  if (BASELINK_P (t))
+    t = BASELINK_FUNCTIONS (t);
+  if (TREE_CODE (t) == OVERLOAD)
+    t = OVL_FIRST (t);
+  if (TYPE_P (t))
+    {
+      if (typedef_variant_p (t))
+	return TYPE_NAME (t);
+      t = TYPE_MAIN_VARIANT (t);
+      if (!OVERLOAD_TYPE_P (t))
+	return NULL_TREE;
+      if (CLASS_TYPE_P (t) && CLASSTYPE_TEMPLATE_INFO (t)
+	  && TREE_CODE (CLASSTYPE_TI_TEMPLATE (t)) == TEMPLATE_DECL
+	  && DECL_TEMPLATE_RESULT (CLASSTYPE_TI_TEMPLATE (t))
+	     == TYPE_MAIN_DECL (t))
+	return CLASSTYPE_TI_TEMPLATE (t);
+      return TYPE_MAIN_DECL (t);
+    }
+  if (!DECL_P (t))
+    return NULL_TREE;
+  if (TREE_CODE (t) == PARM_DECL)
+    return own_key (DECL_CONTEXT (t));
+  if (TREE_CODE (t) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (t))
+    return own_key (TREE_TYPE (t));
+  if (DECL_LANG_SPECIFIC (t) && VAR_OR_FUNCTION_DECL_P (t)
+      && DECL_TEMPLATE_INFO (t)
+      && TREE_CODE (DECL_TI_TEMPLATE (t)) == TEMPLATE_DECL
+      && DECL_TEMPLATE_RESULT (DECL_TI_TEMPLATE (t)) == t)
+    return DECL_TI_TEMPLATE (t);
+  return t;
+}
+
+/* OP ("remove", "set_body", "set_initializer") is applied at LOC to
+   TARGET: allowed only while a decorator of TARGET's own declaration is
+   evaluated (cp_decorator_owner).  Returns false after the error.  */
+
+bool
+cp_check_own_change (location_t loc, tree target, const char *op)
+{
+  tree k = own_key (target);
+  if (k && k == own_key (cp_decorator_owner))
+    return true;
+  auto_diagnostic_group d;
+  if (k)
+    {
+      error_at (loc, "%qs can change only the declaration being decorated; "
+		"%qD is not it", op, k);
+      inform (DECL_SOURCE_LOCATION (k), "%qD declared here", k);
+    }
+  else
+    error_at (loc, "%qs can change only the declaration being decorated",
+	      op);
+  return false;
+}
+
 /* The declaration that a removal of the entity T is recorded under.  */
 
 static tree
@@ -4716,6 +4781,9 @@ remove_annotation (location_t loc, tree a)
 		"supported)");
       return false;
     }
+  /* An annotation is changed only by its entity's own decorators.  */
+  if (!cp_check_own_change (loc, node, "remove"))
+    return false;
   remove_annotations_if (node, [target] (tree x) { return x == target; });
   record_removal (id, node, loc, removed_annotations);
   if (cp_class_final_dump_p)
@@ -4853,73 +4921,230 @@ remove_class_member (tree cls, tree field)
     }
 }
 
-/* std::meta::remove of DECL, a namespace-scope function, function
-   template (for a template also its pattern), variable, variable template
-   or alias, at LOC: allowed only from its own decorators at its first
-   declaration (a function's run before its body is parsed, the others
-   right after the declaration), when nothing can have seen it yet.  It is
-   taken out of the bindings of its namespace; the parser drops a
-   function's body (cp_parser_function_definition_after_declarator); a
-   variable is neither initialized nor emitted.  Returns false after an
-   error.  */
+/* replace and discard (IMPLEMENTATION_NOTES, "Who may change a
+   declaration").  */
+
+/* The members of the class CLS that is replaced (and of the classes
+   nested in it): recorded as removed, so that their bodies, default
+   arguments and default member initializers are not parsed and the work
+   queued by their decorators is discarded; static data members are
+   neither initialized nor emitted.  OWNER and LOC as for record_removal.  */
+
+static void
+discard_members (tree cls, tree owner, location_t loc)
+{
+  for (tree f = TYPE_FIELDS (cls); f; f = DECL_CHAIN (f))
+    {
+      if (TREE_CODE (f) == TYPE_DECL && DECL_SELF_REFERENCE_P (f))
+	continue;
+      if (!removal_of (f))
+	record_removal (f, owner, loc);
+      if (TREE_CODE (f) == TEMPLATE_DECL && DECL_TEMPLATE_RESULT (f))
+	record_removal (DECL_TEMPLATE_RESULT (f), owner, loc);
+      if (VAR_P (f))
+	cp_forget_removed_decl (f);
+      if (TREE_CODE (f) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (f)
+	  && CLASS_TYPE_P (TREE_TYPE (f))
+	  && TYPE_CONTEXT (TREE_TYPE (f)) == cls)
+	discard_members (TREE_TYPE (f), owner, loc);
+    }
+}
+
+/* The friend functions first declared in the class CLS (bound only as
+   hidden declarations in their namespace) go with it: unbound, and
+   recorded as removed when LOC is known.  */
+
+static void
+discard_friends (tree cls, tree owner, location_t loc)
+{
+  tree main = TYPE_MAIN_DECL (cls);
+  if (!main)
+    return;
+  for (tree fl = DECL_FRIENDLIST (main); fl; fl = TREE_CHAIN (fl))
+    for (tree f = FRIEND_DECLS (fl); f; f = TREE_CHAIN (f))
+      {
+	tree fn = TREE_VALUE (f);
+	if (!fn || !DECL_P (fn) || !DECL_DECLARES_FUNCTION_P (fn)
+	    || !DECL_NAMESPACE_SCOPE_P (fn) || !cp_hidden_in_namespace_p (fn))
+	  continue;
+	if (!cp_unbind_namespace_function (fn))
+	  continue;
+	if (loc != UNKNOWN_LOCATION && !removal_of (fn))
+	  record_removal (fn, owner, loc);
+	cp_forget_removed_decl (STRIP_TEMPLATE (fn));
+      }
+}
+
+/* Unbind the name of the member ENT of the complete class CLS from the
+   member lookup of CLS (it stays in TYPE_FIELDS: the layout is done).  */
 
 static bool
-remove_namespace_function (location_t loc, tree decl)
+unbind_complete_member (tree cls, tree ent)
 {
-  /* The entity the decorators run on: the template for its pattern.  */
-  tree ent = decl;
-  if (TREE_CODE (decl) == FUNCTION_DECL && DECL_LANG_SPECIFIC (decl)
-      && DECL_TEMPLATE_INFO (decl)
-      && TREE_CODE (DECL_TI_TEMPLATE (decl)) == TEMPLATE_DECL
-      && DECL_TEMPLATE_RESULT (DECL_TI_TEMPLATE (decl)) == decl)
-    ent = DECL_TI_TEMPLATE (decl);
-  else if (DECL_LANG_SPECIFIC (decl) && DECL_USE_TEMPLATE (decl))
+  tree name = DECL_NAME (ent);
+  if (!name)
+    return false;
+  vec<tree, va_gc> *mv = CLASSTYPE_MEMBER_VEC (cls);
+  for (unsigned ix = 0; ix < vec_safe_length (mv); ++ix)
     {
-      error_at (loc, "cannot remove %qD: a template specialization cannot "
-		"be removed", decl);
-      return false;
+      tree *slot = &(*mv)[ix];
+      if (!*slot || OVL_NAME (*slot) != name)
+	continue;
+      if (STAT_HACK_P (*slot))
+	{
+	  if (STAT_TYPE (*slot) == ent)
+	    *slot = STAT_DECL (*slot);
+	  else if (STAT_DECL (*slot) == ent)
+	    *slot = STAT_TYPE (*slot);
+	  return true;
+	}
+      if (TREE_CODE (*slot) == OVERLOAD)
+	{
+	  for (ovl_iterator iter (*slot); iter; ++iter)
+	    if (*iter == ent)
+	      {
+		*slot = iter.remove_node (*slot);
+		break;
+	      }
+	  if (*slot && TREE_CODE (*slot) == OVERLOAD && !OVL_CHAIN (*slot)
+	      && !OVL_USING_P (*slot))
+	    *slot = OVL_FUNCTION (*slot);
+	}
+      else if (*slot == ent)
+	*slot = NULL_TREE;
+      if (!*slot)
+	mv->ordered_remove (ix);
+      return true;
     }
-  location_t prev = DECL_SOURCE_LOCATION (ent);
-  int how = cp_decorated_removable_p (ent, &prev);
-  if (how == 2)
-    {
-      if (location_t *l = first_decl_locs ? first_decl_locs->get (ent) : NULL)
-	prev = *l;
-      auto_diagnostic_group d;
-      error_at (loc, "cannot remove %qD: it was declared before this "
-		"declaration", ent);
-      inform (prev, "earlier declaration of %qD", ent);
-      return false;
-    }
-  if (how != 1
-      || (VAR_OR_FUNCTION_DECL_P (STRIP_TEMPLATE (ent))
-	  && DECL_LOCAL_DECL_P (STRIP_TEMPLATE (ent))))
-    {
-      tree d = STRIP_TEMPLATE (ent);
-      error_at (loc, "cannot remove %qD here: a namespace-scope %s can only "
-		"be removed by its own decorators, at its first declaration",
-		ent, (TREE_CODE (d) == FUNCTION_DECL ? "function"
-		      : VAR_P (d) ? "variable" : "alias"));
-      return false;
-    }
-  if (!cp_unbind_namespace_function (ent))
-    {
-      error_at (loc, "cannot remove %qD: its binding cannot be undone "
-		"(a hidden type of the same name)", ent);
-      return false;
-    }
-  if (VAR_OR_FUNCTION_DECL_P (STRIP_TEMPLATE (ent)))
-    cp_forget_removed_decl (STRIP_TEMPLATE (ent));
-  tree ns = CP_DECL_CONTEXT (ent);
-  record_removal (ent, ns, loc);
-  if (TREE_CODE (ent) == TEMPLATE_DECL)
-    record_removal (DECL_TEMPLATE_RESULT (ent), ns, loc);
+  /* Not in the member vector (a class without one): nothing finds it.  */
   return true;
 }
 
-/* std::meta::remove (r): R (HANDLE, KIND) is an annotation or a member of
-   a class that is being defined; remove it.  LOC is the call of remove.
-   Returns false after an error.  */
+/* Unbind ENT (own_key form) from its scope: a namespace binding, the
+   members of a class being defined (removed from it), the member lookup
+   of a complete class.  Returns false if that cannot be done.  */
+
+static bool
+unbind_entity (tree ent)
+{
+  tree ctx = CP_DECL_CONTEXT (ent);
+  if (TREE_CODE (ctx) == NAMESPACE_DECL)
+    return (!(VAR_OR_FUNCTION_DECL_P (ent) && DECL_LOCAL_DECL_P (ent))
+	    && cp_unbind_namespace_function (ent));
+  if (!CLASS_TYPE_P (ctx))
+    return false;
+  if (TYPE_BEING_DEFINED (ctx) && !COMPLETE_TYPE_P (ctx))
+    {
+      tree field = NULL_TREE;
+      for (tree f = TYPE_FIELDS (ctx); f && !field; f = DECL_CHAIN (f))
+	if (f == ent
+	    || (TREE_CODE (f) == TEMPLATE_DECL
+		&& DECL_TEMPLATE_RESULT (f) == ent))
+	  field = f;
+      if (!field)
+	return false;
+      remove_class_member (ctx, field);
+      return true;
+    }
+  return unbind_complete_member (ctx, ent);
+}
+
+/* replace: the declaration of TARGET (the entity a decorator runs on) is
+   discarded, at LOC (the decorator).  UID_MARK is the DECL_UID taken when
+   the decorated declaration began: an entity with a smaller one was
+   declared before and cannot be replaced.  A class (or class template)
+   takes its members and the friends first declared in it along.  Returns
+   false after an error.  */
+
+bool
+cp_replace_discard (tree target, location_t loc, int uid_mark)
+{
+  tree ent = own_key (target);
+  if (!ent || !DECL_P (ent))
+    {
+      error_at (loc, "%<replace%> applies to a decorated declaration");
+      return false;
+    }
+  if ((int) DECL_UID (ent) < uid_mark)
+    {
+      auto_diagnostic_group d;
+      error_at (loc, "cannot replace %qD: it was declared before this "
+		"declaration", ent);
+      /* (A class's TYPE_DECL has the location of its definition by now.)  */
+      if (location_t *l = first_decl_locs ? first_decl_locs->get (ent) : NULL)
+	inform (*l, "earlier declaration of %qD", ent);
+      return false;
+    }
+  tree ctx = CP_DECL_CONTEXT (ent);
+  tree owner = ctx;
+  tree d = STRIP_TEMPLATE (ent);
+  tree cls = (TREE_CODE (d) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (d)
+	      && CLASS_TYPE_P (TREE_TYPE (d)) ? TREE_TYPE (d) : NULL_TREE);
+  if (!unbind_entity (ent))
+    {
+      error_at (loc, "cannot replace %qD: its declaration cannot be "
+		"discarded here", ent);
+      return false;
+    }
+  if (cls)
+    {
+      discard_members (cls, owner, loc);
+      discard_friends (cls, owner, loc);
+    }
+  if (VAR_OR_FUNCTION_DECL_P (d))
+    cp_forget_removed_decl (d);
+  if (!removal_of (ent))
+    record_removal (ent, owner, loc);
+  if (ent != d && !removal_of (d))
+    record_removal (d, owner, loc);
+  return true;
+}
+
+/* discard (the decorator_result action), first step, when the work queued
+   for TARGET starts (after its declaration, its work queue and its
+   completion): its name is unbound from its scope (with the friends first
+   declared in a class), so that what is injected for it may declare the
+   name again; a variable is neither initialized nor emitted.  Returns
+   false (after an error at LOC) if that cannot be done.  */
+
+bool
+cp_discard_unbind (tree target, location_t loc)
+{
+  tree ent = own_key (target);
+  if (!ent || !DECL_P (ent) || !unbind_entity (ent))
+    {
+      error_at (loc, "%<discard%>: %qE cannot be unbound from its scope",
+		ent ? ent : target);
+      return false;
+    }
+  tree d = STRIP_TEMPLATE (ent);
+  if (TREE_CODE (d) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (d)
+      && CLASS_TYPE_P (TREE_TYPE (d)))
+    discard_friends (TREE_TYPE (d), CP_DECL_CONTEXT (ent), UNKNOWN_LOCATION);
+  if (VAR_P (d))
+    cp_forget_removed_decl (d);
+  return true;
+}
+
+/* discard, last step, after all the queued work has run: later uses of a
+   reflection of TARGET are errors ("was removed").  */
+
+void
+cp_discard_finish (tree target, location_t loc)
+{
+  tree ent = own_key (target);
+  if (!ent || !DECL_P (ent) || removal_of (ent))
+    return;
+  record_removal (ent, CP_DECL_CONTEXT (ent), loc);
+  if (STRIP_TEMPLATE (ent) != ent)
+    record_removal (STRIP_TEMPLATE (ent), CP_DECL_CONTEXT (ent), loc);
+}
+
+/* std::meta::remove (r): R (HANDLE, KIND) is an annotation of the entity
+   whose decorator is running; remove it.  Any other reflection is an
+   error (declarations are removed with the decorator_result actions
+   discard and replace).  LOC is the call of remove.  Returns false after
+   an error.  */
 
 bool
 cp_meta_remove (location_t loc, tree handle, reflect_kind kind)
@@ -4933,107 +5158,25 @@ cp_meta_remove (location_t loc, tree handle, reflect_kind kind)
       return false;
     }
   tree decl = kind == REFLECT_UNDEF ? removal_key (handle) : NULL_TREE;
-  if (!decl
-      || TREE_CODE (decl) == PARM_DECL
-      || TREE_CODE (decl) == NAMESPACE_DECL
-      || TREE_CODE (decl) == CONST_DECL
-      || TREE_CODE (decl) == USING_DECL)
+  if (decl && TREE_CODE (decl) == NAMESPACE_DECL)
+    error_at (loc, "a namespace cannot be removed");
+  else if (decl && TREE_CODE (decl) == CONST_DECL)
+    error_at (loc, "an enumerator cannot be removed");
+  else if (!decl || TREE_CODE (decl) == PARM_DECL
+	   || TREE_CODE (decl) == USING_DECL)
+    error_at (loc, "%<std::meta::remove%> needs a reflection of an "
+	      "annotation");
+  else
     {
-      if (decl && TREE_CODE (decl) == NAMESPACE_DECL)
-	error_at (loc, "a namespace cannot be removed");
-      else if (decl && TREE_CODE (decl) == CONST_DECL)
-	error_at (loc, "an enumerator cannot be removed");
-      else
-	error_at (loc, "%<std::meta::remove%> needs a reflection of an "
-		  "annotation or of a member of a class");
-      return false;
-    }
-  if (tree r = removal_of (decl))
-    {
+      /* Who may change a declaration: only its own decorators, by their
+	 result.  */
       auto_diagnostic_group d;
-      if (TYPE_P (TREE_PURPOSE (r)))
-	error_at (loc, "%qD was already removed from %qT", decl,
-		  TREE_PURPOSE (r));
-      else
-	error_at (loc, "%qD was already removed", decl);
-      inform (EXPR_LOCATION (TREE_VALUE (r)), "removed here");
-      return false;
+      error_at (loc, "%<std::meta::remove%> removes only annotations; to "
+		"remove %qD use %<return discard();%> or %<replace%> in a "
+		"decorator of its declaration", decl);
+      inform (DECL_SOURCE_LOCATION (decl), "%qD declared here", decl);
     }
-  tree cls = DECL_CONTEXT (decl);
-  if (!cls || !CLASS_TYPE_P (cls))
-    {
-      if (DECL_NAMESPACE_SCOPE_P (decl)
-	  && (DECL_DECLARES_FUNCTION_P (decl)
-	      || variable_template_p (decl)
-	      || (VAR_P (decl) && !DECL_LOCAL_DECL_P (decl))
-	      || (TREE_CODE (decl) == TYPE_DECL
-		  && !DECL_IMPLICIT_TYPEDEF_P (decl)
-		  && DECL_ORIGINAL_TYPE (decl))))
-	return remove_namespace_function (loc, decl);
-      else
-	error_at (loc, "%qD is not a member of a class and cannot be "
-		  "removed", decl);
-      return false;
-    }
-  if (ANON_AGGR_TYPE_P (cls))
-    {
-      error_at (loc, "a member of an anonymous union or struct cannot be "
-		"removed");
-      return false;
-    }
-  if (COMPLETE_TYPE_P (cls) || !TYPE_BEING_DEFINED (cls))
-    {
-      auto_diagnostic_group d;
-      error_at (loc, "cannot remove a member of a class that is already "
-		"complete");
-      location_t *cl = (class_completion_locs
-			? class_completion_locs->get (TYPE_UID (cls)) : NULL);
-      if (cl)
-	inform (*cl, "%qT completed here", cls);
-      else
-	inform (DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (cls)), "%qT declared "
-		"here", cls);
-      return false;
-    }
-  if (DECL_SELF_REFERENCE_P (decl)
-      || (TREE_CODE (decl) == FIELD_DECL && DECL_ARTIFICIAL (decl)))
-    {
-      error_at (loc, "%<std::meta::remove%> needs a reflection of an "
-		"annotation or of a member of a class");
-      return false;
-    }
-  if (TREE_CODE (decl) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (decl)
-      && CLASS_TYPE_P (TREE_TYPE (decl))
-      && TYPE_BEING_DEFINED (TREE_TYPE (decl)))
-    {
-      error_at (loc, "cannot remove %qT while it is being defined",
-		TREE_TYPE (decl));
-      return false;
-    }
-  /* The declaration on TYPE_FIELDS: for a member template its
-     TEMPLATE_DECL.  */
-  tree field = NULL_TREE;
-  for (tree f = TYPE_FIELDS (cls); f && !field; f = DECL_CHAIN (f))
-    if (f == decl
-	|| (TREE_CODE (f) == TEMPLATE_DECL && DECL_TEMPLATE_RESULT (f) == decl)
-	|| (TREE_CODE (decl) == TEMPLATE_DECL
-	    && DECL_TEMPLATE_RESULT (decl) == f))
-      field = f;
-  if (!field)
-    {
-      error_at (loc, "%qD is not a member declared in %qT that can be "
-		"removed", decl, cls);
-      return false;
-    }
-  if (cp_class_final_dump_p)
-    cp_dump_class_removed (cls, field, loc);
-  remove_class_member (cls, field);
-  record_removal (field, cls, loc);
-  if (TREE_CODE (field) == TEMPLATE_DECL)
-    record_removal (DECL_TEMPLATE_RESULT (field), cls, loc);
-  else if (decl != field)
-    record_removal (decl, cls, loc);
-  return true;
+  return false;
 }
 
 /* std::meta::is_open (r): true for a class that is being defined and not

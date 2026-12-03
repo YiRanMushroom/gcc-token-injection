@@ -1,4 +1,4 @@
-// A namespace-scope function removed by its own decorator in a module
+// A namespace-scope function replaced by its own decorator in a module
 // interface whose name is also bound by an imported module (a binding
 // vector): the declaration is taken out of this translation unit's slot.
 // { dg-do compile { target c++26 } }
