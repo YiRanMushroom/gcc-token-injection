@@ -16,7 +16,7 @@ consteval decorator_result unusable(info f) {
 }
 
 // The only candidate left does not take an int.
-@unusable template <class T> T only(T x) { return x; }
+@unusable template <class T> T only(T x) { return x; }	// { dg-error "the tokens of 'replace' must begin with a declaration of 'only' of the same kind" }
 int a = only(1);                                // { dg-error "could not convert '1' from 'int' to 'no_match'" }
 
 // Address of a specialization of a replacement with another type.

@@ -9535,7 +9535,7 @@ specialization instead of the class of the template.
   it), the friend functions first declared in it, its bases and its
   attributes except annotations. So the class of the template must be
   instantiable for those arguments: its errors are reported even if a hook
-  replaces it.
+  replaces it. By design (user, 2026-12-02; KNOWN_ISSUES 540).
 - *Form of the tokens.* Exactly one class definition:
 
       decorators(opt) class-key attribute-specifier-seq(opt) Name class-virt-specifier(opt) base-clause(opt) { member-specification } ;
@@ -9810,6 +9810,68 @@ template and `set_body` per specialization: existing `replace-function.C`,
 
 KNOWN_ISSUES 540-548; 445 resolved in part.
 
+## Adversarial round 1: rules
+
+Branch `adv-fixes` on `decorator-order` (user decisions of 2026-12-02 on
+the findings of `recon/adversarial-r1.md`: 11 implementation bugs, 13
+rules). Tests: `decorators/adv-*.C`, `decorators/explicit-spec-member.C`.
+Expectations changed: `discard-class-neg.C` (rule 13: a reflection of a
+discarded class may be spliced; rule 7: a non-static data member cannot
+be discarded), `neg-forms.C` (enumerations may be decorated; bug 8 message
+for static_assert), `neg-templates-replace.C` (rule 4: a function template
+replaced by a function).
+
+| Rule | Behaviour | Where |
+|---|---|---|
+| 1 | A discarded entity keeps existing with internal linkage and a symbol name of its own: the ABI tag `discardedN` (N counts the discards of the translation unit), e.g. `_Z1hB10discarded1v`, `ih[abi:discarded1]()`. A later entity of the same name is another one; what was generated for the old one (calls, an alias, objects, its vtable and key function) keeps referring to it. Bugs 1, 2 (ICE in `symtab_node::verify`, two definitions of one symbol) | `cp_discard_symbols` (decl2.cc), called by `cp_discard_unbind` when the name is unbound; `get_abi_tags` (mangle.cc) asks `cp_discard_abi_tag` |
+| 2 | A discarded variable that something odr-uses (`DECL_ODR_USED`; reflecting it does not count) is emitted and initialized as usual, with internal linkage; one that nothing uses is neither (as before). Bug 3 | `cp_discarded_vars_finish` at the start of each round of `c_parse_final_cleanups` |
+| 3 | Members added to a complete class (on_finalize, on_definition) only get names that are new to the class and its bases: no new overload of a member, no member that hides one of a base ("cannot add 'f' to the complete class 'C': 'f' is already declared in it" / "it would hide ... of its base"). Members added by the same addition do not count (two overloads of a new name at once are fine). All define_outside results of a declaration run after its on_finalize metafunctions (also those returned by an on_finalize metafunction) | `cp_complete_class_addition_ok` (lookup in the class and its bases, `DECL_UID` below `complete_addition_uid`); `cp_metaclass_run_thens` collects the define_outside and runs them after its queue |
+| 4 | replace keeps one entry of the fixed list class (class or struct), union, enumeration, function, variable, alias, concept, namespace; a template of one of them is a kind of its own (function template, variable template, class template, alias template); a member stays static or non-static (a non-static data member is a non-static variable). The diagnostic says both kinds: "'U0' is a class; the replacement declares a union" | `cp_replace_kind`, `cp_replace_kind_name` |
+| 5 | A discard by an earlier decorator goes to the replacement of a later decorator's replace, as the queued hooks do (a kind-11 entry in `replace_hooks`); it survives chains of replaces | `cp_decorators_run` |
+| 6 | Implemented in part (the rest conflicts with tested behaviour, KNOWN_ISSUES 560): discard only at the first declaration ("'discard': only the decorators of the first declaration of 'h' can change it", also for a class defined after a forward declaration); set_initializer does not make a declaration with `extern` and without an initializer a definition (bug 5: `@si extern int v2; int v2 = 2;` gave 42, now "this declaration of 'v2' is not its definition"); replace was already limited to the first declaration. Still accepted: set_body / set_initializer / set_default_argument from the decorators of a defining declaration that follows a non-defining one (out-of-class member definitions, static data member definitions, a forward-declared function, default arguments added by a later declaration), replace of a first declaration that is not a definition, class-level additions to a class defined after a forward declaration | `cp_discard_allowed_p` (the `uid_mark` of the decorated declaration), `cp_decorated_defining_p` in `cp_set_initializer`; `cp_error_not_first_declaration` (reflect.cc) |
+| 7 | Not discardable, error at the decorator: non-static data members, virtual functions (also implicitly virtual overriders and destructors), anonymous unions, namespaces, explicit specializations. Discarding an unscoped enumeration unbinds its enumerators too (namespace scope and complete classes; a class being defined already did). Bugs 6, 7, 11. Decorators on enumerations are now accepted (they were "not implemented yet") | `cp_discard_allowed_p`, `unbind_entity`, `cp_decorated_new_entity` |
+| 8 | Access-specifiers in the tokens of a member's replacement apply to what follows them in the tokens; the access is restored after the tokens. The tokens may begin with access-specifiers (`replace(^^{ public: int a; })`). Bug 4 | `cp_parse_replacement` |
+| 9 | What may be added to a complete class: non-virtual member functions that are not special (conversion functions too, now also the first one; operator= other than copy and move), static data members, nested types, aliases, member templates (not constructor templates). Everything else is an error at the member: constructors, destructors, copy and move assignment, virtual functions and overriders, non-static data members (also anonymous unions), using-declarations. Friend declarations are not in the list but stay allowed (the hidden friends of `ti::hashable` / `ti::formattable` are added to complete specializations; KNOWN_ISSUES 564) | `cp_complete_class_addition_ok`, `find_member_slot` (name-lookup.cc) installs the conversion-function marker in a complete class |
+| 10 | Chains of declarations generated by decorators have a depth limit: `-finjection-depth=N` (default 256, like `-ftemplate-depth=`): "declarations generated by decorators nested more than 256 deep (use '-finjection-depth=' to increase the maximum)". The tokens of a define_outside and members added to a class are one level deeper than the declaration whose decorator produced them; each fin-queue entry and pending discard records its level. Bug 9; also fixes KNOWN_ISSUES 448 | `decorator_gen_depth`, `cp_injection_depth_ok`, `cp_decorator_define_outside`, `cp_decorator_outside`, `cp_open_class_add_members`, `cp_inject_into_named_class` |
+| 11 | at_runtime registered by the decorators of members of a replaced class (also of nested classes) is dropped with the class; that of the class's own decorators stays (it ran on the old declaration, like hooks that transfer). Bug 10 | `cp_queue_at_runtime` records `cp_decorator_owner`, `cp_at_runtime_dropped_p` |
+| 12 | define_outside (without an explicit namespace) from the decorators of a declaration at block scope (a local class, a local variable, a member of a local class), also queue_injection from their on_finalize, is parsed as statements in the enclosing block after that declaration; a function cannot be defined there (the usual error). Inside a decorated function definition the queue is held until its end: a block-scope declaration runs its own entries at its end (`cp_fin_drain_block`) | `cp_decorator_outside`, `cp_block_scope_entity_p` |
+| 13 | A discarded entity still exists: a reflection of it may be spliced and queried; `members_of` (class and namespace) and the queries built on it no longer list it (KNOWN_ISSUES 449 fixed, 451 changed). A replaced entity (and the members of a replaced class) no longer exists: every metafunction except `display_string_of` / `u8display_string_of` is an error ("'identifier_of' applied to a reflection of 'struct R', which was replaced; only '==' and 'display_string_of' apply to it"); splices stay errors ("was removed") | `discarded_entities` (reflect.cc, separate from `removed_entities`), `cp_discarded_p`, `cp_check_replaced_query` in `process_metafunction`, `class_members_of`, `namespace_members_of`, `lookup_member` |
+| bug 8 | A using-declaration, using-directive, using-enum-declaration, explicit instantiation or static_assert-declaration that is decorated gets "a using-declaration cannot be decorated: it introduces a name, it does not declare an entity" etc.; as the first declaration of the tokens of a replace (also a friend declaration): "the tokens of 'replace' must begin with a declaration of 'g' of the same kind" with the note "they begin with a using-declaration, which does not declare 'g'" | `cp_decorated_no_entity_form`, `replace_first_form` |
+| merge | The member replace and discard per specialization of mainline (Replace at instantiation) follow rules 4 (`cp_replace_template_member` uses the new kinds and the kind note) and 7 (`cp_run_template_member_decorators` calls `cp_discard_allowed_p`); a member replaced per specialization is recorded as removed, so rule 13 holds for it | |
+| 520 | An explicit specialization of a member of a class template is an entity of its own: the member decorators of a class instantiated while the declarator of an explicit specialization is parsed wait until the end of that declaration and do not run on the member it specialized | `cp_defer_member_decorators_p`, `cp_run_deferred_member_decorators`, `cp_parser_explicit_specialization` |
+
+Kept as they were (user): set_body over a written body and twice;
+annotate on other entities; define_outside from per-specialization
+decorators.
+
+### Decisions taken here
+
+| Point | Choice |
+|---|---|
+| Namespace decorators | fixed on the way: the decorators of a namespace definition were taken by the first declaration in its body (so `@dis namespace N { int x; }` discarded `x`) |
+| Unique name of a discarded entity | an ABI tag (`discardedN`), so that everything mangled from it afterwards (members, vtable, typeinfo, local statics, lambdas, specializations of a discarded template, functions returning it) is distinct; symbols named before the discard are renamed (`symtab::change_decl_assembler_name`); extern "C" functions and artificial symbols get the suffix `.discarded.N` |
+| Internal linkage of a discarded class | `TREE_PUBLIC` of its TYPE_DECL cleared, so that `type_visibility` makes what is declared with it afterwards internal too (members defined later, template specializations with it as argument); its members, vtables and typeinfo made internal at once |
+| "Referred to" for rule 2 | odr-used (`DECL_ODR_USED`), checked at the end of the translation unit |
+| Leading access-specifiers in a member's replacement | accepted (rule 8) |
+| Constructors in rule 9 | all constructors count as special members (a user-declared constructor suppresses the implicit default constructor) |
+| static_assert added to a complete class | allowed (declares nothing) |
+| Discard of a concept, an alias | allowed (not in the list of rule 7) |
+| Enumerations as decorator targets | accepted (needed by rules 4 and 7) |
+| at_runtime of the replaced class's own decorators | kept |
+| Injection depth default | 256 (as the replace chain and class work queue limits) |
+
+Expectations changed in token-injection: `complete-class-add-neg.C` (the
+first conversion function may be added), `remove-use-neg.C` (rewritten:
+splices of discarded members work, a non-static data member cannot be
+discarded), `remove-visibility.C` (members_of no longer lists a discarded
+member; a static data member instead of a non-static one); in modules
+`tokseq-3_a.C`, `tokseq-3_b.C`, `tokseq-5_a.H`, `tokseq-5_b.C` (rule 7: the
+discarded member `gone` is a member function instead of a data member).
+`decorators/adv-spec-members.C`: rules 7 and 13 for members replaced or
+discarded per specialization.
+
+KNOWN_ISSUES 560-565; 448 and 449 fixed, 451 changed, 520 fixed.
+
 ## Symbol names of added members
 
 Branch `added-linkage` (user decision of 2026-12-02, milestones 续二十三;
@@ -10017,6 +10079,7 @@ compiler cannot be expected to produce the same bytes; KNOWN_ISSUES 461):
 | Debug information | `DW_AT_name` is the plain name (`f`, `Node`), `DW_AT_linkage_name` the tagged symbol; GDB finds members by name |
 | `-fdump-lang-class-final` | `; tag inj...` after `// added by ...` for each tagged member |
 | Header units | their classes are attached to the global module: tagged; the CMI keeps the attribute (`modules/added-hash-2_*`) |
+| A discarded added member | internal linkage wins: its symbol carries `discardedN` only, `get_abi_tags` (mangle.cc) leaves the content tag out (`cp_added_content_tag_p`); `token-injection/added-hash-discard.C` |
 
 ### What remains an ODR violation (no diagnostic required)
 

@@ -9390,7 +9390,8 @@ trees_out::decl_node (tree decl, walk_kind ref)
      removed members cannot be written by value; the bodies of consteval
      blocks, which name them, are not written (write_function_def).  */
   if (TREE_CODE (decl) == FIELD_DECL
-      && flag_token_injection && cp_removed_member_p (decl))
+      && flag_token_injection
+      && (cp_removed_member_p (decl) || cp_discarded_p (decl)))
     return true;
 
   switch (TREE_CODE (decl))
@@ -11702,7 +11703,8 @@ trees_out::get_merge_kind (tree decl, depset *dep)
      it cannot be found there by name or index; it is still reachable
      (reflections of it, the bodies of consteval blocks that removed it).
      Stream it as a declaration of its own.  */
-  if (flag_token_injection && cp_removed_member_p (decl))
+  if (flag_token_injection
+      && (cp_removed_member_p (decl) || cp_discarded_p (decl)))
     return MK_unique;
 
   if (!dep)

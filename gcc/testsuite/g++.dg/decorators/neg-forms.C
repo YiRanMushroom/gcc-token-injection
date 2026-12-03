@@ -61,8 +61,8 @@ template <class T>
 @same template <class T> concept C = true;
 @same namespace NS { }                          // namespaces: since module-reflect
 // Not implemented.
-@same enum En { a };                            // { dg-error "(decorators on enumerations are not implemented yet|must be followed by a declaration)" }
-@same static_assert(true);                      // { dg-error "must be followed by a declaration" }
+@same enum En { a };                            // enumerations: since adversarial round 1
+@same static_assert(true);                      // { dg-error "a static_assert-declaration cannot be decorated" }
 
 // Templated entities: a nested class of a class template, a local class of a
 // function template.

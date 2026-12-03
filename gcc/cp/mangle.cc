@@ -563,6 +563,22 @@ get_abi_tags (tree t)
   tree tags = lookup_attribute ("abi_tag", attrs);
   if (tags)
     tags = TREE_VALUE (tags);
+  /* A discarded entity has a name of its own (rule 1 of adversarial
+     round 1).  */
+  if (tree dt = cp_discard_abi_tag (t))
+    {
+      /* It has internal linkage, so the content tag of an added member
+	 (symbol names of added members, parser.cc) is not needed.  */
+      tree rest = NULL_TREE;
+      for (tree l = tags; l; l = TREE_CHAIN (l))
+	if (!cp_added_content_tag_p (TREE_VALUE (l)))
+	  {
+	    tree n = copy_node (l);
+	    TREE_CHAIN (n) = rest;
+	    rest = n;
+	  }
+      tags = tree_cons (NULL_TREE, dt, nreverse (rest));
+    }
   return tags;
 }
 

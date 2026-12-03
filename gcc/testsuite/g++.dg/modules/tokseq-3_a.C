@@ -55,7 +55,7 @@ export consteval seq value_is(seq args, info target) {
 export struct Extra { int e = 5; virtual int ev() const { return e; } };
 export @add_z @count struct Mod {
   int x = 1;
-  @dropped int gone = 2;
+  @dropped int gone() const { return 2; }	// not a data member: adversarial round 1, rule 7
   consteval {
     add_base(^^Mod, ^^Extra);
     annotate(^^Mod, reflect_constant(42));

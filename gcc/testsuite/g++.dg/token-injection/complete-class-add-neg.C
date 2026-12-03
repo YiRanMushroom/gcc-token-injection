@@ -27,7 +27,7 @@ consteval void c6 (info c) { queue_injection (c, ^^{ ~C (); }); }			// { dg-erro
 consteval void c7 (info c) { queue_injection (c, ^^{ C &operator= (const C &); }); }	// { dg-error "cannot add a copy assignment operator" }
 consteval void c8 (info c) { queue_injection (c, ^^{ C &operator= (C &&); }); }	// { dg-error "cannot add a move assignment operator" }
 consteval void c9 (info c) { queue_injection (c, ^^{ using B::g; }); }			// { dg-error "cannot add a using-declaration" }
-consteval void c10 (info c) { queue_injection (c, ^^{ operator int () const; }); }	// { dg-error "cannot add the first conversion function" }
+consteval void c10 (info c) { queue_injection (c, ^^{ operator int () const; }); }	// allowed since adversarial round 1 (rule 9)
 
 struct B { virtual int g () const { return 0; } };
 

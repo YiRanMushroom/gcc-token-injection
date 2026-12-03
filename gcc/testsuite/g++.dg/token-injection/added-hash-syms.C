@@ -4,9 +4,9 @@
 // member function templates and their specializations, hidden friends
 // defined in the added tokens, static data members, nested classes and
 // enumerations (so their members, virtual tables and type information and
-// the functions that have them in their signatures), members added after
-// the class is complete; a written [[gnu::abi_tag]] keeps its tag next to
-// the content tag.  Not tagged: written members, virtual functions, a
+// the functions that have them in their signatures); a written
+// [[gnu::abi_tag]] keeps its tag next to the content tag.  (Members added
+// after the class is complete: added-hash-finalize.C.)  Not tagged: written members, virtual functions, a
 // function that overrides a virtual function of a base without saying
 // so, constructors, the members of an added nested class (it carries the
 // tag), a friend declared before the class.
@@ -47,12 +47,6 @@ struct S : Base {
 
 int S::added_sdm = 4;
 
-consteval {
-  std::meta::queue_injection (^^S, ^^{
-    int added_later () const { return x + 2; }
-  });
-}
-
 int use_nested (S::Nested n) { return n.nested_fn (); }
 S::E use_enum (S::E e) { return e; }
 
@@ -65,7 +59,7 @@ use ()
 	 + s.added_tmpl (1) + long (s) + (s == 1) + added_friend (s)
 	 + declared_friend (s) + s.added_virtual () + s.ov () + S (3).x
 	 + S::added_sdm + S::added_inline_sdm + n.nested_fn ()
-	 + s.added_later () + s.user_tagged () + use_nested (n)
+	 + s.user_tagged () + use_nested (n)
 	 + (int) use_enum (S::E::a);
 }
 
@@ -84,7 +78,6 @@ use ()
 // { dg-final { scan-assembler "_Z10use_nestedN1S6NestedB19inj\[0-9a-f\]{16}E:" } }
 // { dg-final { scan-assembler "_Z8use_enumN1S1EB19inj\[0-9a-f\]{16}E:" } }
 // { dg-final { scan-assembler "_ZNK1S11user_taggedB19inj\[0-9a-f\]{16}B4userEv:" } }
-// { dg-final { scan-assembler "_ZNK1S11added_laterB19inj\[0-9a-f\]{16}Ev:" } }
 // { dg-final { scan-assembler "_ZNK1S7writtenEv:" } }
 // { dg-final { scan-assembler "_ZNK1S13added_virtualEv:" } }
 // { dg-final { scan-assembler "_ZNK1S2ovEv:" } }

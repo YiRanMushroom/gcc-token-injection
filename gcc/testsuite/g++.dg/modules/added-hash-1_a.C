@@ -28,9 +28,8 @@ export struct P {
 int P::out_of_class () const { return a + 100; }
 
 P make_p () { return P {}; }
-consteval { std::meta::queue_injection (^^P, ^^{ int later () const { return a + 2; } }); }
 
-export int use_in_module () { return make_p ().later () + make_p ().at_brace (); }
+export int use_in_module () { return make_p ().at_brace () + P::stat (); }
 
 // { dg-final { scan-assembler "_ZNKW7addhash1P12out_of_classEv:" } }
 // { dg-final { scan-assembler-not "inj\[0-9a-f\]{16}" } }

@@ -2500,17 +2500,23 @@ declaration".
      **Fixed** on `added-linkage`: the function and the clones that follow
      it are moved as one unit (`token-injection/complete-class-add-neg.C`
      now defines `C c;`).
-448. **No round limit for discard**: a discard whose chained
+448. *Fixed (adversarial round 1, rule 10: -finjection-depth=).* **No
+     round limit for discard**: a discard whose chained
      `define_outside` declares the entity again with the same discarding
      decorator loops in `cp_fin_drain` (replace has the 256 limit).
-449. **A discarded member of a complete class is still listed by
-     `members_of`** (it stays in `TYPE_FIELDS`, the layout being done);
+449. *Fixed (adversarial round 1, rule 13): members_of and the queries
+     built on it no longer list a discarded member.* **A discarded member
+     of a complete class was still listed by `members_of`** (it stays in `TYPE_FIELDS`, the layout being done);
      only its name is unbound. A splice of its reflection is an error.
 450. **Initializers of replaced variables**: a replaced static data
      member's in-class initializer is skipped without being parsed; a
      replaced namespace-scope variable's initializer is parsed (and errors
      in it are reported) but not run.
-451. **Reflections of a discarded entity**: what was generated while the
+451. *Changed (adversarial round 1, rule 13): a discarded entity still
+     exists; a reflection of it may be spliced and used as an entity token
+     after the last step too.  A replaced entity's reflection gives errors
+     for every query but display_string_of.* **Reflections of a discarded
+     entity**: what was generated while the
      entity was processed keeps referring to it; a reflection kept and
      spliced (or used as an entity token) after the last step is an error
      ("'X' was removed"), although the entity still exists. Queries on such
@@ -2637,7 +2643,12 @@ the lookup mark, also through other expansions), 186 (resolved in blocks).
 
 ## Specializations of decorated templates (2026-12-02)
 
-520. **An explicit specialization of a member of a class template**
+520. *Fixed (user decision, adversarial round 1 branch): the member
+     decorators of a class instantiated by the declarator of an explicit
+     specialization wait for the end of that declaration and do not run on
+     the specialized member (`decorators/explicit-spec-member.C`; static
+     data members too; member classes cannot be decorated).* **An explicit
+     specialization of a member of a class template**
      (`template <> int S<char>::m() { ... }`) is not an independent entity:
      the decorators written on the member in the class template run on
      `S<char>::m` when `S<char>` is implicitly instantiated (which declaring
@@ -2672,8 +2683,8 @@ resolved in part: a member decorator of a class template may now return
 per-specialization decorator of a function or variable template still
 cannot (by design, 续三十一), and a specialization cannot be discarded.
 
-540. **The template's class is instantiated before a hook can replace
-     it.** The hook sees the specialization as the template defines it,
+540. **By design (user, 2026-12-02), not a limitation: the template's
+     class is instantiated before a hook can replace it.** The hook sees the specialization as the template defines it,
      so that class must be valid for those arguments: `Box<void>` with a
      member `T v;` is an error even if the hook would replace it. Side
      effects of that instantiation stay: what consteval blocks of the
@@ -2720,6 +2731,57 @@ cannot (by design, 续三十一), and a specialization cannot be discarded.
      members; nested classes of the old definition stay as removed types
      (a reflection of one kept from before the replace refers to a class
      that is no longer a member).
+
+## Adversarial round 1: rules (2026-12-02)
+
+560. **Rule 6 of adversarial round 1 is implemented in part** (question
+     for the user). The rule says only the decorators of the first
+     declaration that is also the definition change the entity. Enforced:
+     discard only at the first declaration; set_initializer not on an
+     `extern` declaration without an initializer (bug 5); replace only at
+     the first declaration (as before). Not enforced, because tested
+     features rely on it: set_body / set_initializer from the decorators
+     of a definition that follows a declaration (`struct S { int out(int);
+     }; @logged int S::out(int x) { ... }` in `set-body-wrap.C`, constructors
+     in `set-body-ctor.C`, out-of-class static data member definitions in
+     `set-initializer-static.C`, `int f1(); @sb int f1() { ... }`); default
+     arguments added by the decorator of a later declaration
+     (`set-default-argument.C`); replace of a first declaration that is not
+     a definition (`@to_long int decl_only (int);` in `replace-function.C`);
+     class-level additions to a class defined after a forward declaration
+     (`neg-forms.C`). Which of these should become errors is a design
+     decision.
+561. **Members declared in their class without a definition**: set_body on
+     them (it defines them in the class) and replace of them, also of a
+     pure virtual function, are accepted (they are the first declaration);
+     part of the question of 560.
+562. **Symbols named before a discard from other entities that mention
+     the discarded class**: a function taking the discarded class as a
+     parameter, a template specialization with it as argument, a guard
+     variable or a typeinfo name that was mangled before the discard keeps
+     its name; the same declaration for the class declared later with the
+     same name then has the same symbol name. Only what belongs to the
+     discarded entity (itself, members, vtable, typeinfo object, local
+     statics, specializations of a discarded template) is renamed.
+563. **define_outside of a block-scope entity drained elsewhere**: when
+     the work of a local declaration runs while the parser is not in its
+     block (a member function of a local class, whose body is parsed at
+     the end of its class), the define_outside is parsed at namespace scope
+     as before.
+564. **Rule 9 of adversarial round 1 and friend declarations** (question
+     for the user): the allow-list of what may be added to a complete
+     class does not name friend declarations, but they stay allowed: the
+     support library's `ti::hashable` and `ti::formattable`
+     (`support/derive.hpp`) add hidden friends to complete class template
+     specializations, and `token-injection/complete-class-add-friends.C`,
+     `complete-class-add-finalize.C`, `complete-class-add-members.C` test
+     it. Refusing them is a design decision.
+565. **KNOWN_ISSUES 520, class instantiated earlier**: when `S<char>` was
+     instantiated before `template <> int S<char>::m () { ... }` is
+     declared (e.g. `S<char> obj;` first, which C++ allows as long as `m`
+     is not used), the member decorators of `m` have already run on it;
+     only an explicit specialization whose own declaration instantiates
+     the class is kept out of their reach.
 
 460. **A tagged nested type inside another class's layout**: an added
      nested class or enumeration carries its content tag, but a class
