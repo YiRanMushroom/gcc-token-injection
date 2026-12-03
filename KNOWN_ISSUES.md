@@ -2466,3 +2466,49 @@ members, specializations, default arguments").
      `initializer_tokens_of` of imported entities throw ("function has no
      body written in this translation unit", "the initializer is not
      recorded"), as 256 says for the X1 tables.
+
+## Module reflection and add_module_export (2026-12-02)
+
+480. **A module reflection has a name, nothing else**: the first version
+     offers the name, `is_module_partition` and equality. `members_of` of a
+     module, the imports of a module, the module of an entity, and
+     `parent_of` (partition to primary) throw. The handle is the flat name,
+     so a reflection made in one translation unit and read from a CMI in
+     another means "the module of that name" there.
+481. **Exposure is not checked by add_module_export**: it checks linkage
+     only (internal, none). An exported entity whose declaration exposes a
+     TU-local entity is diagnosed, if at all, by the module writer at the
+     end of the translation unit, not as an exception.
+482. **Instantiations made before add_module_export** of a template keep
+     the `DECL_MODULE_EXPORT_P` they copied from the template when they
+     were made (pt.cc). Specializations are not in namespace bindings, so
+     no effect was seen (`Box<int>` used in the importer works), but it was
+     not looked into further.
+483. **An entity attached to this module cannot be exported into another
+     namespace** (no source spelling: `export using` of a module-linkage
+     entity is ill-formed); it throws. A module-linkage entity declared in
+     another unit of the module (a partition imported here) throws as well.
+484. **The check against imported bindings** that
+     `finish_nonmember_using_decl` makes before inserting (a conflicting
+     declaration of the same name bound by an imported module) is not made
+     by `module_export_using_decl`; a conflict in the current slot is still
+     diagnosed (as an error, not an exception).
+485. **Decorators on namespaces**: only results that make sense for a
+     namespace were tried (`keep`); `add_members`, `on_class_completing`
+     and the like on a namespace are not diagnosed specially. A reopened
+     namespace is found by looking up the written name after the
+     definition.
+486. **add_module_export of a module reflection obtained from a CMI** for
+     a module that this translation unit does not import directly throws
+     "not imported directly"; one that names a partition of another module
+     throws "is a partition of another module", decided by the name's
+     prefix when the partition is not loaded.
+487. **reflect_module! spells the name through display_string_of and
+     tokenize**: a component that is an alternative token (`not`, `and`,
+     ...) or a keyword is "not a module name" (they cannot be module-name
+     components in an import-declaration either).
+488. **Header units**: `reflect_module` refuses a header unit, so `export
+     import "h.h";` cannot be written with add_module_export; in a header
+     unit itself add_module_export throws (not a module interface unit).
+489. **The private module fragment** is not implemented upstream ("sorry");
+     add_module_export there was not considered.

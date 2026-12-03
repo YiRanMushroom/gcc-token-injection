@@ -3457,6 +3457,11 @@ dump_expr (cxx_pretty_printer *pp, tree t, int flags)
 	    dump_type (pp, h, TFF_PLAIN_IDENTIFIER);
 	    pp_string (pp, ">");
 	    break;
+	  case REFLECT_MODULE:
+	    pp_string (pp, "<module ");
+	    pp_string (pp, IDENTIFIER_POINTER (h));
+	    pp_string (pp, ">");
+	    break;
 	  case REFLECT_TOKENS:
 	    pp_string (pp, "^^{ ");
 	    print_token_seq (pp, h);

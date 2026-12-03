@@ -1,4 +1,4 @@
-// X2 decorators on the open entity — what may follow @E: class definitions and declarations (also unnamed, qualified, specializations), functions, variables, alias-declarations, templates; enumerations, namespaces and non-declarations are errors
+// X2 decorators on the open entity — what may follow @E: class definitions and declarations (also unnamed, qualified, specializations), functions, variables, alias-declarations, templates, namespaces; enumerations and non-declarations are errors
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -59,9 +59,9 @@ template <class T>
 template <class T>
 @same constexpr T var_template = T();
 @same template <class T> concept C = true;
+@same namespace NS { }                          // namespaces: since module-reflect
 // Not implemented.
 @same enum En { a };                            // { dg-error "(decorators on enumerations are not implemented yet|must be followed by a declaration)" }
-@same namespace NS { }                          // { dg-error "(decorators on namespaces are not implemented yet|must be followed by a declaration)" }
 @same static_assert(true);                      // { dg-error "must be followed by a declaration" }
 
 // Templated entities: a nested class of a class template, a local class of a

@@ -528,6 +528,8 @@ extern bool maybe_push_to_top_level (tree);
 extern void maybe_pop_from_top_level (bool);
 extern void push_using_decl_bindings (tree, tree);
 extern void expose_existing_namespace (tree);
+extern void module_export_namespace (tree);
+extern bool module_export_using_decl (tree, tree);
 extern void walk_namespace_bindings (tree ns,
 				     void (*callback) (tree, void *data),
 				     void *data);
