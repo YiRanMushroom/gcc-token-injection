@@ -9511,8 +9511,10 @@ KNOWN_ISSUES 520-523.
 ## Replace at instantiation
 
 User decision of 2026-12-02 (`recon/milestones-r1.md` 续三十二, with 续三十一
-for function templates). Branch `inst-replace` on mainline `809db572727`.
-The specification comes first, without reference to GCC; then the GCC
+for function templates). Branch `inst-replace` on mainline `809db572727`,
+merged with `32056e28817` (decorators run in the order written; explicit
+specializations independent; partial specializations of decorated
+templates refused). The specification comes first, without reference to GCC; then the GCC
 implementation.
 
 ### 1. Specification

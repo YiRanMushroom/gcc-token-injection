@@ -48,3 +48,6 @@ consteval decorator_result add_late(info) {
   });
 }
 Add<int> add;
+
+// { dg-prune-output "in token sequence injected here" }
+// { dg-prune-output "required from here" }

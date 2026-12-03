@@ -46480,6 +46480,8 @@ cp_restore_spec_snapshot (tree type)
   memcpy (TYPE_LANG_SPECIFIC (type), TYPE_LANG_SPECIFIC (snap), sz);
   CLASSTYPE_BEFRIENDING_CLASSES (type) = befriending;
   TYPE_BEING_DEFINED (type) = 1;
+  /* As instantiate_class_template set it after the snapshot.  */
+  SET_CLASSTYPE_INTERFACE_UNKNOWN (type);
   TREE_LANG_FLAG_0 (type) = TREE_LANG_FLAG_0 (snap);
   TREE_LANG_FLAG_1 (type) = TREE_LANG_FLAG_1 (snap);
   TREE_LANG_FLAG_2 (type) = TREE_LANG_FLAG_2 (snap);
