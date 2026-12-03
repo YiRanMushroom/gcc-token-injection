@@ -7272,6 +7272,76 @@ finish_nonmember_using_decl (tree scope, tree name, bool typename_p/*=false*/)
     }
 }
 
+/* std::meta::add_module_export (reflect.cc; IMPLEMENTATION_NOTES "Module
+   reflection and add_module_export").  */
+
+/* Export the namespace NS and the namespaces that enclose it from the
+   module interface being compiled, as 'export namespace NS { }' does: the
+   name only, not the members.  */
+
+void
+module_export_namespace (tree ns)
+{
+  for (; ns && ns != global_namespace; ns = CP_DECL_CONTEXT (ns))
+    {
+      expose_existing_namespace (ns);
+      DECL_MODULE_PURVIEW_P (ns) = true;
+      DECL_MODULE_EXPORT_P (ns) = true;
+    }
+}
+
+/* Export DECL, a namespace-scope entity (or alias) that is not declared in
+   the purview of this module unit, by putting it in the binding of its
+   name in the namespace NS of this module unit as an exported
+   using-declaration does: 'export using ::q::name;' written in NS, except
+   that only DECL is exported, not every function of the same name.  A
+   namespace alias put into another namespace is declared there anew
+   ('export namespace A = B;').  Returns false if the module machinery
+   rejected it (a diagnostic has been given).  */
+
+bool
+module_export_using_decl (tree ns, tree decl)
+{
+  tree name = DECL_NAME (decl);
+  module_export_namespace (ns);
+  push_nested_namespace (ns);
+  unsigned saved_kind = module_kind;
+  module_kind |= MK_PURVIEW | MK_EXPORTING;
+  bool failed = false;
+  if (TREE_CODE (decl) == NAMESPACE_DECL && CP_DECL_CONTEXT (decl) != ns)
+    do_namespace_alias (DECL_SOURCE_LOCATION (decl), name,
+			DECL_NAMESPACE_ALIAS (decl));
+  else
+    {
+      name_lookup lookup (name);
+      if (DECL_DECLARES_FUNCTION_P (decl))
+	lookup.value = ovl_make (decl);
+      else
+	lookup.value = decl;
+      tree *slot = find_namespace_slot (current_namespace, name, true);
+      tree *mslot = get_fixed_binding_slot (slot, name,
+					    BINDING_SLOT_CURRENT, true);
+      tree value = MAYBE_STAT_DECL (*mslot);
+      tree type = MAYBE_STAT_TYPE (*mslot);
+      failed = do_nonmember_using_decl (lookup, false, true, &value, &type);
+      if (!failed)
+	{
+	  if (STAT_HACK_P (*mslot))
+	    {
+	      STAT_DECL (*mslot) = value;
+	      STAT_TYPE (*mslot) = type;
+	    }
+	  else if (type)
+	    *mslot = stat_hack (value, type);
+	  else
+	    *mslot = value;
+	}
+    }
+  module_kind = saved_kind;
+  pop_nested_namespace (ns);
+  return !failed;
+}
+
 /* Return the declarations that are members of the namespace NS.  */
 
 tree

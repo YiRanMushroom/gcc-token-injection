@@ -46942,6 +46942,60 @@ cp_decorated_friend_p (cp_parser *parser)
     }
 }
 
+/* For decorators on a namespace (IMPLEMENTATION_NOTES "Module reflection
+   and add_module_export"): if the tokens at the lexer head are a
+   namespace-definition or a namespace-alias-definition, the identifiers of
+   the name it defines (`namespace a::inline b { ... }': a, b), else
+   null.  */
+
+static vec<tree, va_gc> *
+cp_decorated_namespace_name (cp_parser *parser)
+{
+  unsigned n = 1;
+  if (cp_lexer_nth_token_is_keyword (parser->lexer, n, RID_INLINE))
+    ++n;
+  if (!cp_lexer_nth_token_is_keyword (parser->lexer, n, RID_NAMESPACE))
+    return NULL;
+  ++n;
+  n = cp_decorator_skip_attributes (parser, n);
+  vec<tree, va_gc> *ids = NULL;
+  for (;;)
+    {
+      if (cp_lexer_nth_token_is_keyword (parser->lexer, n, RID_INLINE))
+	++n;
+      cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
+      if (t->type != CPP_NAME)
+	return NULL;
+      vec_safe_push (ids, t->u.value);
+      ++n;
+      if (!cp_lexer_nth_token_is (parser->lexer, n, CPP_SCOPE))
+	break;
+      ++n;
+    }
+  n = cp_decorator_skip_attributes (parser, n);
+  if (!cp_lexer_nth_token_is (parser->lexer, n, CPP_OPEN_BRACE)
+      && !cp_lexer_nth_token_is (parser->lexer, n, CPP_EQ))
+    return NULL;
+  return ids;
+}
+
+/* The namespace (or namespace alias) that IDS (cp_decorated_namespace_name)
+   name in the current namespace, or null.  */
+
+static tree
+cp_decorated_namespace (vec<tree, va_gc> *ids)
+{
+  tree ns = current_namespace;
+  for (tree id : *ids)
+    {
+      tree d = lookup_qualified_name (ns, id, LOOK_want::NORMAL, false);
+      if (!d || TREE_CODE (d) != NAMESPACE_DECL)
+	return NULL_TREE;
+      ns = d;
+    }
+  return ns;
+}
+
 /* What kind of entity E (a decorated entity, cp_decorated_target form) is,
    for replace: 'c' a class or class template, 'f' a function or function
    template, 'v' a variable or variable template, 'm' a non-static data
@@ -47167,6 +47221,8 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
      member: of the outermost class).  */
   ++decorator_fin_hold;
   int errs = errorcount;
+  vec<tree, va_gc> *nsname
+    = where == 0 ? cp_decorated_namespace_name (parser) : NULL;
   plain ();
   decorator_pending_decl = saved;
   if (!p.entity)
@@ -47176,6 +47232,10 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
 	 declared, ...).  */
       const char *other = NULL;
       tree entity = cp_decorated_new_entity (where, mark, &other);
+      /* A namespace (new or reopened) or namespace alias: the decorators
+	 run once its definition has been parsed.  */
+      if (!entity && nsname)
+	entity = cp_decorated_namespace (nsname);
       if (entity)
 	cp_decorators_run (parser, &p, entity);
       else if (other)

@@ -4069,6 +4069,8 @@ display_string_text (tree r, reflect_kind kind)
   pp.set_format_postprocessor (pp_format_postprocessor (refpp)->clone ());
   if (r == unknown_type_node)
     pp_printf (&pp, "<null reflection>");
+  else if (kind == REFLECT_MODULE)
+    pp_printf (&pp, "%s", IDENTIFIER_POINTER (r));
   else if (kind == REFLECT_TOKENS)
     pp_printf (&pp, "^^{ %s }", token_seq_to_string (r));
   else if (kind == REFLECT_DECL_SPEC)
@@ -9348,6 +9350,10 @@ check_metafn_return_type (location_t loc, metafn_kind_ret kind, tree type,
       break;
     case METAFN_KIND_RET_TEMPLATE_PARM:
       break;
+    case METAFN_KIND_RET_VOID:
+      if (!VOID_TYPE_P (type))
+	expected = void_type_node;
+      break;
     }
   if (expected || expected_str)
     {
@@ -9947,6 +9953,347 @@ eval_invoke (location_t loc, const constexpr_ctx *ctx, tree fun, tree call,
   return c;
 }
 
+/* Module reflections and add_module_export (IMPLEMENTATION_NOTES "Module
+   reflection and add_module_export").  A reflection of a module has kind
+   REFLECT_MODULE and the identifier of the module's flat name as its
+   handle; module.cc knows the modules.  */
+
+/* Throw std::meta::exception with the message FMT (printf style, one %s
+   for ARG).  */
+
+static tree
+throw_exception_fmt (location_t loc, const constexpr_ctx *ctx, tree fun,
+		     bool *non_constant_p, tree *jump_target,
+		     const char *fmt, const char *arg)
+{
+  char *msg = xasprintf (fmt, arg);
+  throw_exception (loc, ctx, msg, fun, non_constant_p, jump_target);
+  free (msg);
+  return NULL_TREE;
+}
+
+/* Process std::meta::is_module.  */
+
+static tree
+eval_is_module (reflect_kind kind)
+{
+  return kind == REFLECT_MODULE ? boolean_true_node : boolean_false_node;
+}
+
+/* Process std::meta::is_module_partition.  */
+
+static tree
+eval_is_module_partition (tree r, reflect_kind kind)
+{
+  if (kind == REFLECT_MODULE && strchr (IDENTIFIER_POINTER (r), ':'))
+    return boolean_true_node;
+  return boolean_false_node;
+}
+
+/* Process std::meta::module_name_of: the name of the module R as written
+   in an import-declaration ("a.b", "a.b:part").  */
+
+static tree
+eval_module_name_of (location_t loc, const constexpr_ctx *ctx, tree r,
+		     reflect_kind kind, bool *non_constant_p,
+		     tree *jump_target, tree ret_type, tree fun)
+{
+  if (kind != REFLECT_MODULE)
+    return throw_exception (loc, ctx, "reflection does not represent a "
+			    "module", fun, non_constant_p, jump_target);
+  return eval_display_string_of (loc, ctx, r, kind, non_constant_p,
+				 jump_target, char_type_node, ret_type, fun);
+}
+
+/* Process std::meta::current_module: the module (or module partition) of
+   the translation unit; the null reflection outside the purview of a
+   named module unit.  */
+
+static tree
+eval_current_module (location_t loc)
+{
+  if (tree id = module_reflect_current ())
+    return get_reflection_raw (loc, id, REFLECT_MODULE);
+  return get_null_reflection ();
+}
+
+/* Process std::meta::is_module_interface_unit (BIT 1),
+   is_module_implementation_unit (2), is_module_partition_unit (4).  */
+
+static tree
+eval_module_unit_kind (int bit)
+{
+  return (module_reflect_unit_kind () & bit)
+	  ? boolean_true_node : boolean_false_node;
+}
+
+/* Process std::meta::__reflect_module (R): R is a token sequence that
+   spells a module name, as in an import-declaration (reflect_module!(a.b),
+   reflect_module ("a.b:p")).  */
+
+static tree
+eval_reflect_module (location_t loc, const constexpr_ctx *ctx, tree r,
+		     reflect_kind kind, bool *non_constant_p,
+		     tree *jump_target, tree fun)
+{
+  if (kind != REFLECT_TOKENS)
+    return throw_exception (loc, ctx, "reflect_module: the argument is not "
+			    "a token sequence", fun, non_constant_p,
+			    jump_target);
+  char *name = module_reflect_name_of_tokens (r);
+  if (!name)
+    return throw_exception_fmt (loc, ctx, fun, non_constant_p, jump_target,
+				"reflect_module: '%s' is not a module name",
+				token_seq_to_string (r));
+  tree id;
+  int res = module_reflect_find (name, &id);
+  free (name);
+  const char *flat = IDENTIFIER_POINTER (id);
+  switch (res)
+    {
+    case 0:
+      return get_reflection_raw (loc, id, REFLECT_MODULE);
+    case 1:
+      return throw_exception_fmt (loc, ctx, fun, non_constant_p, jump_target,
+				  "reflect_module: '%s' names a partition of "
+				  "the current module, but this is not the "
+				  "purview of a named module unit", flat);
+    case 3:
+      return throw_exception_fmt (loc, ctx, fun, non_constant_p, jump_target,
+				  "reflect_module: '%s' is a header unit",
+				  flat);
+    default:
+      return throw_exception_fmt (loc, ctx, fun, non_constant_p, jump_target,
+				  "reflect_module: module '%s' is not "
+				  "imported by this translation unit (it must "
+				  "be imported directly, or be the module of "
+				  "this translation unit or one of its "
+				  "partitions)", flat);
+    }
+}
+
+/* Whether DECL (STRIP_TEMPLATEd) is attached to the module of this
+   translation unit and declared in it (not imported).  */
+
+static bool
+module_export_ours_p (tree decl)
+{
+  decl = STRIP_TEMPLATE (decl);
+  return (DECL_LANG_SPECIFIC (decl)
+	  && DECL_MODULE_ATTACH_P (decl)
+	  && !DECL_MODULE_IMPORT_P (decl));
+}
+
+/* Process std::meta::add_module_export (WHAT, NS): export WHAT from the
+   module interface being compiled; NS is the null reflection or the
+   namespace to export a name of the global module (or of another module)
+   into.  */
+
+static tree
+eval_add_module_export (location_t loc, const constexpr_ctx *ctx, tree what,
+			reflect_kind kind, tree ns, bool *non_constant_p,
+			tree *jump_target, tree fun)
+{
+  auto fail = [&] (const char *msg, tree arg = NULL_TREE) -> tree
+    {
+      if (arg)
+	{
+	  char *s = (TYPE_P (arg)
+		     ? xstrdup (type_as_string (arg, TFF_PLAIN_IDENTIFIER))
+		     : xstrdup (decl_as_string (arg, TFF_PLAIN_IDENTIFIER)));
+	  throw_exception_fmt (loc, ctx, fun, non_constant_p, jump_target,
+			       msg, s);
+	  free (s);
+	  return NULL_TREE;
+	}
+      return throw_exception (loc, ctx, msg, fun, non_constant_p,
+			      jump_target);
+    };
+  if (!cxx_constexpr_consteval_block (ctx))
+    {
+      error_at (loc, "%<add_module_export%> not evaluated from %<consteval%> "
+		"block, decorator or macro");
+      *non_constant_p = true;
+      return NULL_TREE;
+    }
+  if (named_module_p () && !module_purview_p ())
+    return fail ("add_module_export: called outside the module purview (in "
+		 "the global module fragment)");
+  if (!(module_reflect_unit_kind () & 1))
+    return fail ("add_module_export: the translation unit is not a module "
+		 "interface unit (a primary module interface unit or a module "
+		 "interface partition)");
+  if (what == unknown_type_node)
+    return fail ("add_module_export: null reflection");
+
+  bool ns_given = ns != unknown_type_node;
+  if (ns_given)
+    {
+      if (TREE_CODE (ns) != NAMESPACE_DECL)
+	return fail ("add_module_export: the second argument does not "
+		     "represent a namespace");
+      ns = ORIGINAL_NAMESPACE (ns);
+      if (!TREE_PUBLIC (ns))
+	return fail ("add_module_export: namespace '%s' has internal linkage",
+		     ns);
+    }
+
+  if (kind == REFLECT_MODULE)
+    {
+      const char *flat = IDENTIFIER_POINTER (what);
+      if (ns_given && ns != global_namespace)
+	return fail ("add_module_export: a module is exported as by 'export "
+		     "import'; the namespace must be omitted, null or the "
+		     "global namespace");
+      switch (module_reflect_export_import (what))
+	{
+	case 0:
+	  return void_node;
+	case 1:
+	  return throw_exception_fmt (loc, ctx, fun, non_constant_p,
+				      jump_target, "add_module_export: '%s' is "
+				      "the module of this translation unit",
+				      flat);
+	case 2:
+	  return throw_exception_fmt (loc, ctx, fun, non_constant_p,
+				      jump_target, "add_module_export: '%s' "
+				      "is a partition of another module and "
+				      "cannot be exported", flat);
+	default:
+	  return throw_exception_fmt (loc, ctx, fun, non_constant_p,
+				      jump_target, "add_module_export: module "
+				      "'%s' is not imported directly", flat);
+	}
+    }
+  if (kind != REFLECT_UNDEF)
+    return fail ("add_module_export: the reflection does not represent a "
+		 "namespace-scope entity or a module");
+
+  tree ent = maybe_get_first_fn (MAYBE_BASELINK_FUNCTIONS (what));
+  tree decl;
+  if (TYPE_P (ent))
+    {
+      if (typedef_variant_p (ent))
+	decl = TYPE_NAME (ent);
+      else if ((CLASS_TYPE_P (ent) || TREE_CODE (ent) == ENUMERAL_TYPE)
+	       && TYPE_NAME (TYPE_MAIN_VARIANT (ent)))
+	{
+	  ent = TYPE_MAIN_VARIANT (ent);
+	  if (CLASS_TYPE_P (ent) && CLASSTYPE_USE_TEMPLATE (ent))
+	    return fail ("add_module_export: '%s' is a specialization of a "
+			 "template; export the template", ent);
+	  decl = TYPE_NAME (ent);
+	}
+      else
+	return fail ("add_module_export: type '%s' is not a class, "
+		     "enumeration or type alias", ent);
+    }
+  else if (DECL_P (ent))
+    decl = ent;
+  else
+    return fail ("add_module_export: the reflection does not represent a "
+		 "namespace-scope entity or a module");
+
+  if (deduction_guide_p (decl))
+    /* A deduction guide has no exportedness of its own: it is reachable
+       with its class template.  */
+    return void_node;
+
+  tree not_tmpl = STRIP_TEMPLATE (decl);
+  if ((TREE_CODE (not_tmpl) == FUNCTION_DECL || VAR_P (not_tmpl))
+      && DECL_LANG_SPECIFIC (not_tmpl) && DECL_USE_TEMPLATE (not_tmpl))
+    return fail ("add_module_export: '%s' is a specialization of a "
+		 "template; export the template", decl);
+
+  /* The declaration that decides attachment and scope.  */
+  tree owner = decl;
+  if (TREE_CODE (decl) == CONST_DECL)
+    {
+      if (TREE_CODE (DECL_CONTEXT (decl)) != ENUMERAL_TYPE)
+	return fail ("add_module_export: '%s' cannot be exported", decl);
+      owner = TYPE_NAME (DECL_CONTEXT (decl));
+    }
+  if (decl_function_context (owner))
+    return fail ("add_module_export: '%s' is a local entity", decl);
+  if (DECL_CLASS_SCOPE_P (owner))
+    return fail ("add_module_export: '%s' is a member of a class; members "
+		 "are exported with their class", decl);
+  if (!DECL_NAMESPACE_SCOPE_P (owner))
+    return fail ("add_module_export: '%s' cannot be exported", decl);
+  tree ctx_ns = CP_DECL_CONTEXT (owner);
+
+  if (TREE_CODE (decl) == NAMESPACE_DECL && !DECL_NAMESPACE_ALIAS (decl))
+    {
+      if (decl == global_namespace)
+	return fail ("add_module_export: the global namespace cannot be "
+		     "exported");
+      if (!TREE_PUBLIC (decl))
+	return fail ("add_module_export: namespace '%s' has internal linkage",
+		     decl);
+      if (ns_given && ns != ctx_ns)
+	return fail ("add_module_export: namespace '%s' is exported where it "
+		     "is declared; the namespace argument must be omitted or "
+		     "its enclosing namespace", decl);
+      module_export_namespace (decl);
+      return void_node;
+    }
+
+  /* Linkage: what a using-declaration exports must have external
+     linkage; an entity of this module, external or module linkage.  An
+     alias (a typedef, a namespace alias) is not an entity: look at what it
+     names.  */
+  tree entity = decl;
+  if (TREE_CODE (decl) == TYPE_DECL && !DECL_IMPLICIT_TYPEDEF_P (decl))
+    entity = TYPE_MAIN_DECL (TREE_TYPE (decl));
+  else if (TREE_CODE (decl) == NAMESPACE_DECL)
+    entity = ORIGINAL_NAMESPACE (decl);
+  if (entity && TREE_CODE (entity) == NAMESPACE_DECL)
+    {
+      if (!TREE_PUBLIC (entity))
+	return fail ("add_module_export: '%s' names a namespace with internal "
+		     "linkage", decl);
+    }
+  else if (entity)
+    {
+      linkage_kind lk = decl_linkage (entity);
+      if (lk == lk_internal)
+	return fail ("add_module_export: '%s' has internal linkage", decl);
+      if (lk == lk_none)
+	return fail ("add_module_export: '%s' has no linkage", decl);
+    }
+
+  if (module_export_ours_p (owner) && TREE_CODE (decl) != NAMESPACE_DECL)
+    {
+      if (TREE_CODE (decl) == CONST_DECL)
+	return fail ("add_module_export: '%s' is an enumerator of an "
+		     "enumeration attached to this module; export the "
+		     "enumeration", decl);
+      if (ns_given && ns != ctx_ns)
+	return fail ("add_module_export: '%s' is attached to this module and "
+		     "is exported where it is declared; the namespace argument "
+		     "must be omitted or its own namespace", decl);
+      /* As if its first declaration had been exported.  */
+      DECL_MODULE_EXPORT_P (decl) = true;
+      if (TREE_CODE (decl) == TEMPLATE_DECL)
+	DECL_MODULE_EXPORT_P (DECL_TEMPLATE_RESULT (decl)) = true;
+      return void_node;
+    }
+  if (DECL_LANG_SPECIFIC (STRIP_TEMPLATE (owner))
+      && DECL_MODULE_ATTACH_P (STRIP_TEMPLATE (owner))
+      && !DECL_MODULE_EXPORT_P (owner))
+    return fail ("add_module_export: '%s' has module linkage and is declared "
+		 "in another unit of this module; export it there", decl);
+
+  /* The global module, or exported by an imported module: as 'export
+     using' in NS.  */
+  if (!module_export_using_decl (ns_given ? ns : ctx_ns, decl))
+    {
+      *non_constant_p = true;
+      return NULL_TREE;
+    }
+  return void_node;
+}
+
 /* Expand a call to a metafunction FUN.  CALL is the CALL_EXPR.
    JUMP_TARGET is set if we are throwing std::meta::exception.  */
 
@@ -10020,6 +10367,17 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 	    && minfo->code != METAFN_BASE_CLAUSE_TOKENS
 	    && minfo->code != METAFN_CLASS_KEY
 	    && minfo->code != METAFN_IS_CLASS_DEFINITION
+	    && minfo->code != METAFN_DISPLAY_STRING_OF
+	    && minfo->code != METAFN_U8DISPLAY_STRING_OF)
+	  ht = make_node (TOKEN_SEQ);
+	/* Likewise a module reflection: only the module metafunctions and
+	   display_string_of look at it; other predicates are false, other
+	   queries throw.  */
+	if (REFLECT_EXPR_KIND (info) == REFLECT_MODULE
+	    && minfo->code != METAFN_IS_MODULE
+	    && minfo->code != METAFN_IS_MODULE_PARTITION
+	    && minfo->code != METAFN_MODULE_NAME_OF
+	    && minfo->code != METAFN_ADD_MODULE_EXPORT
 	    && minfo->code != METAFN_DISPLAY_STRING_OF
 	    && minfo->code != METAFN_U8DISPLAY_STRING_OF)
 	  ht = make_node (TOKEN_SEQ);
@@ -10371,6 +10729,27 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 				 jump_target, fun);
     case METAFN_CURRENT_NAMESPACE:
       return eval_current_namespace (loc, ctx, call, non_constant_p);
+    case METAFN_IS_MODULE:
+      return eval_is_module (kind);
+    case METAFN_IS_MODULE_PARTITION:
+      return eval_is_module_partition (h, kind);
+    case METAFN_MODULE_NAME_OF:
+      return eval_module_name_of (loc, ctx, h, kind, non_constant_p,
+				  jump_target, rettype, fun);
+    case METAFN_CURRENT_MODULE:
+      return eval_current_module (loc);
+    case METAFN_IS_MODULE_INTERFACE_UNIT:
+      return eval_module_unit_kind (1);
+    case METAFN_IS_MODULE_IMPLEMENTATION_UNIT:
+      return eval_module_unit_kind (2);
+    case METAFN_IS_MODULE_PARTITION_UNIT:
+      return eval_module_unit_kind (4);
+    case METAFN_REFLECT_MODULE:
+      return eval_reflect_module (loc, ctx, h, kind, non_constant_p,
+				  jump_target, fun);
+    case METAFN_ADD_MODULE_EXPORT:
+      return eval_add_module_export (loc, ctx, h, kind, h1, non_constant_p,
+				     jump_target, fun);
     case METAFN_MEMBERS_OF:
       return eval_members_of (loc, ctx, h, expr, call, non_constant_p,
 			      jump_target, fun);
@@ -11149,6 +11528,8 @@ compare_reflections (tree lhs, tree rhs)
     }
   while (REFLECT_EXPR_P (lhs) && REFLECT_EXPR_P (rhs));
 
+  if (lkind == REFLECT_MODULE)
+    return lhs == rhs;
   if (lkind == REFLECT_TOKENS)
     return token_seqs_equal_p (lhs, rhs);
   if (lkind == REFLECT_DECL_SPEC)
@@ -11700,6 +12081,13 @@ reflection_mangle_prefix (tree refl, char prefix[3])
 {
   tree h = REFLECT_EXPR_HANDLE (refl);
   reflect_kind kind = REFLECT_EXPR_KIND (refl);
+  if (kind == REFLECT_MODULE)
+    {
+      /* Project extension: "mo" followed by the module name
+	 (write_reflection).  */
+      strcpy (prefix, "mo");
+      return h;
+    }
   if (kind == REFLECT_TOKENS)
     {
       /* Project extension: "tk" followed by the hash of the tokens

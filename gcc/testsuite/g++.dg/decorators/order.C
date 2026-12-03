@@ -181,3 +181,11 @@ static_assert(nonstatic_data_members_of(^^C12, access_context::unchecked())
 	      .size() == 1);
 static_assert(identifier_of(nonstatic_data_members_of
 			    (^^C12, access_context::unchecked())[0]) == "y");
+
+// A namespace (run after its definition), a reopened namespace, a
+// namespace alias.
+struct L13 { };
+@mark<^^L13, 1> @mark<^^L13, 2> @mark<^^L13, 3> namespace N13 { }
+@mark<^^L13, 4> @mark<^^L13, 5> namespace N13 { }
+@mark<^^L13, 6> @mark<^^L13, 7> namespace A13 = N13;
+static_assert(order(^^L13, {1, 2, 3, 4, 5, 6, 7}));

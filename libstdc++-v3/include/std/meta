@@ -349,6 +349,36 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     consteval info current_class();
     consteval info current_namespace();
 
+    // Module reflections (project extension; IMPLEMENTATION_NOTES "Module
+    // reflection and add_module_export").  A reflection of a module or
+    // module partition compares equal to another reflection of the same
+    // module; the other predicates are false for it and the other queries
+    // throw (identifier_of too: a module name is not an identifier).
+    consteval bool is_module(info);
+    consteval bool is_module_partition(info);
+    /// The name of a module as written in an import-declaration: "a.b",
+    /// "a.b:part" (display_string_of gives the same).
+    consteval string_view module_name_of(info);
+    /// The module of this translation unit (the partition in a partition
+    /// unit); the null reflection outside the purview of a named module
+    /// unit (a non-module unit, a header unit, a global module fragment).
+    consteval info current_module();
+    /// About this translation unit, in the purview of a named module unit;
+    /// all false elsewhere (in a global module fragment too).
+    consteval bool is_module_interface_unit();
+    consteval bool is_module_implementation_unit();
+    consteval bool is_module_partition_unit();
+    /// Export __what from the module interface unit (or interface
+    /// partition) being compiled, from a consteval block, a decorator, a
+    /// macro or a hook that runs in its purview.  An entity attached to
+    /// this module is exported as if its first declaration had been; an
+    /// entity of the global module or of another module is exported as by
+    /// 'export using' in the namespace __ns (default: its own); a namespace
+    /// as by 'export namespace N { }' (the name only); a namespace alias
+    /// as by 'export namespace A = B;' in __ns; a module as by 'export
+    /// import M;'.  Throws std::meta::exception when that is not possible.
+    consteval void add_module_export(info __what, info __ns = {});
+
     // [meta.reflection.member.queries], reflection member queries
     consteval vector<info> members_of(info, access_context);
     consteval vector<info> bases_of(info, access_context);
@@ -1013,6 +1043,10 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       return string_view(__p);
     }
 
+    // The module named by the tokens of the reflected token sequence,
+    // which the translation unit imports directly or belongs to.
+    consteval info __reflect_module(info);
+
     /// What a native function returns: ok and the text of the tokens, or
     /// not ok and a message.  The text is NUL-terminated and owned by the
     /// library; the compiler copies it before anything else is called.
@@ -1495,6 +1529,21 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     consteval void
     queue_injection(info __ns, token_sequence __seq)
     { __builtin_queue_injection_ns(__ns, __seq._M_info()); }
+
+    /// The module named by the string __name, as written in an
+    /// import-declaration: reflect_module("a.b:part").
+    consteval info
+    reflect_module(string_view __name)
+    { return __reflect_module(tokenize(__name)._M_info()); }
+
+    /// std::meta::reflect_module!(a.b), reflect_module!(a.b:part),
+    /// reflect_module!(:part): the reflection of a module that this
+    /// translation unit imports directly, or of its own module or one of
+    /// its partitions; throws std::meta::exception naming the module
+    /// otherwise (when the expansion is evaluated, so it can be caught).
+    consteval token_sequence
+    reflect_module(token_sequence, token_sequence __name)
+    { return ^^{ ::std::meta::reflect_module(\(display_string_of(__name))) }; }
 
     // X2: add the annotation __value (a reflection of a value, as
     // reflect_constant gives) to __entity, as if [[=v]] had been written on
