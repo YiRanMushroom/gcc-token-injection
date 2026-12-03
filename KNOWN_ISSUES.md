@@ -2776,3 +2776,9 @@ cannot (by design, 续三十一), and a specialization cannot be discarded.
      specializations, and `token-injection/complete-class-add-friends.C`,
      `complete-class-add-finalize.C`, `complete-class-add-members.C` test
      it. Refusing them is a design decision.
+565. **KNOWN_ISSUES 520, class instantiated earlier**: when `S<char>` was
+     instantiated before `template <> int S<char>::m () { ... }` is
+     declared (e.g. `S<char> obj;` first, which C++ allows as long as `m`
+     is not used), the member decorators of `m` have already run on it;
+     only an explicit specialization whose own declaration instantiates
+     the class is kept out of their reach.

@@ -9870,4 +9870,4 @@ discarded member `gone` is a member function instead of a data member).
 `decorators/adv-spec-members.C`: rules 7 and 13 for members replaced or
 discarded per specialization.
 
-KNOWN_ISSUES 560-564; 448 and 449 fixed, 451 changed, 520 fixed.
+KNOWN_ISSUES 560-565; 448 and 449 fixed, 451 changed, 520 fixed.
