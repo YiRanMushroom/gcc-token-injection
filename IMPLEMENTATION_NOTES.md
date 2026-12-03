@@ -6907,7 +6907,7 @@ to and removed from the real entity.
 | on_class_completing from a class's own decorator | allowed (queues on the class itself) |
 | on_instantiation | runs while the specialization is open, in its work queue (mode 2) |
 | Class-specifier recognition | lexical (`cp_decorated_class_key`): template-heads, a requires-clause, attributes and the keywords `export inline constexpr static extern thread_local typedef const volatile` before the class-key; then name, template arguments, `final`, then `:` or `{` |
-| Unnamed and qualified classes, partial and explicit specializations | decorated like any class (the prototype-era restrictions are gone) |
+| Unnamed and qualified classes, partial and explicit specializations | decorated like any class (the prototype-era restrictions are gone). **Partial specializations: now an error** ("Specializations of decorated templates") |
 | Function decorators | evaluated after `push_to_top_level` inside `start_function`'s context; `has_definition` is true (the body is coming) |
 | Round limit | 256 rounds per class; error at the class, notes for up to three metafunctions of the last round |
 | Failure of one decorator | stops the remaining decorators of that declaration; earlier effects stay (no rollback) |
@@ -9039,3 +9039,31 @@ were written in the new order, the expectations kept, in token-injection
 `set-body-wrap.C` (`@mark_a @mark_b f`: b's statement is outermost);
 `replace-chain.C` rewritten with the roles of a and c swapped so that it
 follows the model above.
+
+## Specializations of decorated templates
+
+Branch `decorator-order` (user decision 续三十一, replacing 续三十's "no
+specializations of a decorated template"). Tests:
+`decorators/explicit-spec.C`, `decorators/partial-spec-neg.C`; changed:
+`decorators/neg-forms.C` (its decorated partial specialization is now the
+error).
+
+| Case | Behaviour |
+|---|---|
+| Explicit (full) specialization of a decorated class, function or variable template | an entity of its own: none of the primary's decorators (before or after the template-head), metafunctions or hooks (on_instantiation, the decorators of its members) run for it. This was already so: a class explicit specialization is not instantiated (`cp_decorated_class_open` is not called), `cp_decorated_info` takes only implicit instantiations of function and variable templates; the tests now record it |
+| Its own decorators | run on it as on a class, function or variable that is not a template, written before `template <>` (as before: `cp_parser_decorated_declaration_1`) or after it. After it, a class took them already (`spec_decorators`, at its closing brace); a function or variable now does too: `cp_parser_single_declaration` leaves them in `decorator_pending_decl` for `cp_parser_init_declarator` / the function definition (before, they were registered as per-specialization decorators of a template and refused: "decorators on this kind of template are not implemented yet"). Error if nothing took them: "a decorated explicit specialization must declare a class, a function or a variable" |
+| Explicit specialization of a member template | the member template's decorators do not run for it |
+| Explicit specialization of a member function of a class template | not independent: KNOWN_ISSUES 520 |
+| replace / discard from an explicit specialization's decorator | refused by the existing checks (KNOWN_ISSUES 521) |
+| Partial specialization of a decorated class template (decorators before or after the primary's template-head, on_instantiation metafunctions) | error at the partial specialization: "partial specializations of a decorated template are not supported yet", with a note "'X' is decorated" at the decoration. Checked when the partial specialization is declared (`cp_decorated_check_partial`, after `shadow_tag`, so also for one that is only declared) and when the primary is decorated after it (`cp_decorated_check_partials` over `DECL_TEMPLATE_SPECIALIZATIONS`); each partial specialization once. Before, the primary's on_instantiation metafunctions ran on the instantiations of a partial specialization |
+| Decorators written on a partial specialization | error "decorators on a partial specialization are not supported yet": after its template-head (`cp_parser_single_declaration`, not registered) or before it (`cp_decorators_run`, not run) |
+| Unaffected | templates without decorators (also one whose only decorators are on its members: a partial specialization has its own members), explicit instantiation (the primary's decorators run, as for an implicit instantiation) |
+
+Decorated before the template-head: `cp_decorators_run` records the
+primary class template in `decorated_whole_templates` (a GC root, not
+streamed: KNOWN_ISSUES 522); `cp_decorated_class_template_decorated_p`
+also looks at `decorated_on_instantiation` and `decorated_class_specs`.
+A partial specialization is a class whose template arguments are
+dependent (`cp_partial_spec_type_p`).
+
+KNOWN_ISSUES 520-523.
