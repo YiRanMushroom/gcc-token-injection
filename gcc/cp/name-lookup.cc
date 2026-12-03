@@ -515,7 +515,8 @@ private:
 
 private:
   void queue_namespace (using_queue& queue, int depth, tree scope);
-  void queue_usings (using_queue& queue, int depth, vec<tree, va_gc> *usings);
+  void queue_usings (using_queue& queue, int depth, vec<tree, va_gc> *usings,
+		     bool namespace_p = false);
 
 private:
   void add_fns (tree);
@@ -743,6 +744,143 @@ name_lookup::add_type (tree new_type)
     type = ambiguous (new_type, type);
 }
 
+/* Macros in templates (round 3).  While the part of a function
+   template that waited for the instantiation is parsed (a deferred
+   region), unqualified and namespace-qualified names are looked up as of
+   the point where the region started: a declaration that a namespace got
+   after that point is ignored.  Argument-dependent lookup is not
+   filtered.
+
+   The point is a mark taken from the decl uid counter: a declaration
+   whose uid is the mark or larger was made after it.  A redeclaration is
+   merged into the first declaration and keeps its uid, so an entity
+   declared before the mark stays visible.  Exceptions:
+   - a hidden declaration (an undeclared builtin, a friend) that a later
+     declaration makes visible gets a stamp of its own when it is revealed
+     (cp_decl_stamps);
+   - a function that a using-declaration adds to a namespace is visible
+     there as of the using-declaration (its OVERLOAD node is stamped); any
+     other using-declaration and a namespace-scope using-directive is a
+     USING_DECL with a uid of its own;
+   - an entity imported from a module is visible if its module was read
+     before the mark (modules are read when the import is met, entities
+     later and lazily).
+   The filter is active only for lookups made at the instantiation level
+   current when it was set (not in instantiations that the parse of the
+   region causes).  */
+
+unsigned cp_lookup_mark_uid;
+unsigned cp_lookup_mark_modules;
+struct tinst_level *cp_lookup_mark_level;
+static GTY(()) hash_map<tree, tree> *cp_decl_stamps;
+
+/* True if lookups are filtered now.  */
+
+bool
+cp_lookup_mark_active_p ()
+{
+  return cp_lookup_mark_uid && current_instantiation () == cp_lookup_mark_level;
+}
+
+/* A new mark: what exists now is before it.  */
+
+void
+cp_lookup_mark_now (unsigned *uid, unsigned *modules)
+{
+  if (cp_lookup_mark_active_p ())
+    {
+      /* In a region: the start of the region.  */
+      *uid = cp_lookup_mark_uid;
+      *modules = cp_lookup_mark_modules;
+      return;
+    }
+  *uid = allocate_decl_uid ();
+  *modules = modules_p () ? module_count () : 0;
+}
+
+static void
+cp_stamp (tree t)
+{
+  if (!flag_proc_macro)
+    return;
+  if (!cp_decl_stamps)
+    cp_decl_stamps = hash_map<tree, tree>::create_ggc (16);
+  cp_decl_stamps->put (t, size_int (allocate_decl_uid ()));
+}
+
+/* The hidden namespace-scope declaration DECL has just been made
+   visible.  */
+
+void
+cp_note_revealed_decl (tree decl)
+{
+  cp_stamp (decl);
+}
+
+/* Whether the declaration D of a namespace binding (USING_OVL the
+   OVERLOAD node of a using-declaration that added it, or null) was there
+   at the mark.  */
+
+static bool
+cp_visible_at_mark_p (tree d, tree using_ovl)
+{
+  if (using_ovl && cp_decl_stamps)
+    if (tree *s = cp_decl_stamps->get (using_ovl))
+      return tree_to_uhwi (*s) < cp_lookup_mark_uid;
+  tree inner = STRIP_TEMPLATE (d);
+  if (DECL_LANG_SPECIFIC (inner) && DECL_MODULE_IMPORT_P (inner))
+    {
+      unsigned m = get_importing_module (inner, true);
+      return m == unsigned (-1) || m < cp_lookup_mark_modules;
+    }
+  if (cp_decl_stamps)
+    if (tree *s = cp_decl_stamps->get (d))
+      return tree_to_uhwi (*s) < cp_lookup_mark_uid;
+  return DECL_UID (d) < cp_lookup_mark_uid;
+}
+
+/* VAL, a value or type binding of a namespace, without what was declared
+   after the mark.  */
+
+static tree
+cp_lookup_mark_filter (tree val)
+{
+  if (!val || !cp_lookup_mark_active_p ())
+    return val;
+  if (TREE_CODE (val) != OVERLOAD)
+    return cp_visible_at_mark_p (val, NULL_TREE) ? val : NULL_TREE;
+  bool all = true;
+  for (ovl_iterator it (val); it; ++it)
+    if (!cp_visible_at_mark_p (*it, it.using_p () ? it.get_using ()
+				    : NULL_TREE))
+      {
+	all = false;
+	break;
+      }
+  if (all)
+    return val;
+  auto_vec<tree, 8> keep;
+  for (ovl_iterator it (val); it; ++it)
+    if (cp_visible_at_mark_p (*it, it.using_p () ? it.get_using ()
+				  : NULL_TREE))
+      keep.safe_push (*it);
+  tree r = NULL_TREE;
+  for (unsigned i = keep.length (); i--;)
+    r = r ? ovl_make (keep[i], r) : keep[i];
+  return r;
+}
+
+/* Whether the namespace-scope using-directive U was there at the
+   mark.  */
+
+static bool
+cp_using_directive_at_mark_p (tree u)
+{
+  if (TREE_CODE (u) != USING_DECL || !cp_lookup_mark_active_p ())
+    return true;
+  return cp_visible_at_mark_p (u, NULL_TREE);
+}
+
 /* Process a found binding containing NEW_VAL and NEW_TYPE.  Returns
    true if we actually found something noteworthy.  Hiddenness has
    already been handled in the caller.  */
@@ -886,7 +1024,9 @@ name_lookup::search_namespace_only (tree scope)
 	      else if (!bool (want & LOOK_want::HIDDEN_FRIEND))
 		value = ovl_skip_hidden (value);
 
-	      marker = process_module_binding (value, type, marker);
+	      marker = process_module_binding (cp_lookup_mark_filter (value),
+					       cp_lookup_mark_filter (type),
+					       marker);
 	    }
 
 	  /* Scan the imported bindings.  */
@@ -967,7 +1107,9 @@ name_lookup::search_namespace_only (tree scope)
 		  }
 
 		/* And process it.  */
-		marker = process_module_binding (bind, type, marker);
+		marker = process_module_binding (cp_lookup_mark_filter (bind),
+						 cp_lookup_mark_filter (type),
+						 marker);
 	      }
 	  found |= marker & 1;
 	}
@@ -995,7 +1137,8 @@ name_lookup::search_namespace_only (tree scope)
 	  else if (!bool (want & LOOK_want::HIDDEN_FRIEND))
 	    value = ovl_skip_hidden (value);
 
-	  found |= process_binding (value, type);
+	  found |= process_binding (cp_lookup_mark_filter (value),
+				    cp_lookup_mark_filter (type));
 	}
     }
 
@@ -1042,7 +1185,8 @@ name_lookup::search_usings (tree scope)
   bool found = false;
   if (vec<tree, va_gc> *usings = NAMESPACE_LEVEL (scope)->using_directives)
     for (unsigned ix = usings->length (); ix--;)
-      found |= search_qualified (strip_using_decl ((*usings)[ix]), true);
+      if (cp_using_directive_at_mark_p ((*usings)[ix]))
+	found |= search_qualified (strip_using_decl ((*usings)[ix]), true);
 
   /* Look in its inline children.  */
   if (vec<tree, va_gc> *inlinees = DECL_NAMESPACE_INLINEES (scope))
@@ -1104,17 +1248,20 @@ name_lookup::queue_namespace (using_queue& queue, int depth, tree scope)
       queue_namespace (queue, depth, (*inlinees)[ix]);
 
   /* Queue its using targets.  */
-  queue_usings (queue, depth, NAMESPACE_LEVEL (scope)->using_directives);
+  queue_usings (queue, depth, NAMESPACE_LEVEL (scope)->using_directives,
+		true);
 }
 
 /* Add the namespaces in USINGS to the unqualified search queue.  */
 
 void
-name_lookup::queue_usings (using_queue& queue, int depth, vec<tree, va_gc> *usings)
+name_lookup::queue_usings (using_queue& queue, int depth, vec<tree, va_gc> *usings,
+			   bool namespace_p)
 {
   if (usings)
     for (unsigned ix = usings->length (); ix--;)
-      queue_namespace (queue, depth, strip_using_decl ((*usings)[ix]));
+      if (!namespace_p || cp_using_directive_at_mark_p ((*usings)[ix]))
+	queue_namespace (queue, depth, strip_using_decl ((*usings)[ix]));
 }
 
 /* Unqualified namespace lookup in SCOPE.
@@ -4216,6 +4363,8 @@ pushdecl (tree decl, bool hiding)
 		else if (iter.hidden_p () && !hiding)
 		  {
 		    /* Unhiding a previously hidden decl.  */
+		    if (ns)
+		      cp_note_revealed_decl (match);
 		    tree head = iter.reveal_node (oldi);
 		    if (head != oldi)
 		      {
@@ -4236,6 +4385,7 @@ pushdecl (tree decl, bool hiding)
 		  {
 		    /* Unhide the non-function.  */
 		    gcc_checking_assert (oldi == match);
+		    cp_note_revealed_decl (match);
 		    if (!STAT_TYPE (*slot))
 		      *slot = match;
 		    else
@@ -5770,10 +5920,21 @@ do_nonmember_using_decl (name_lookup &lookup, bool fn_scope_p,
 	    }
 
 	  if (!found && insert_p)
-	    /* Unlike the decl-pushing case we don't drop anticipated
-	       builtins here.  They don't cause a problem, and we'd
-	       like to match them with a future declaration.  */
-	    value = ovl_insert (new_fn, value, 1 + revealing_p + exporting_p);
+	    {
+	      /* Unlike the decl-pushing case we don't drop anticipated
+		 builtins here.  They don't cause a problem, and we'd
+		 like to match them with a future declaration.  */
+	      value = ovl_insert (new_fn, value, 1 + revealing_p + exporting_p);
+	      if (!fn_scope_p)
+		/* For lookups as of an earlier point (cp_lookup_mark).  */
+		for (tree o = value; o && TREE_CODE (o) == OVERLOAD;
+		     o = OVL_CHAIN (o))
+		  if (OVL_FUNCTION (o) == new_fn && OVL_USING_P (o))
+		    {
+		      cp_stamp (o);
+		      break;
+		    }
+	    }
 	}
     }
   else if (value

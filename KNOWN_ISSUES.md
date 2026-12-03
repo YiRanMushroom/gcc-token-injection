@@ -331,7 +331,8 @@ above.
     errors (in a template argument or parameter the call is tried as an
     expression). Mem-initializer lists and enumerator lists likewise.
 
-47. **The macro name cannot be a template-id or have one in its
+47. **(Partly superseded, round 3: a dependent class qualifier `P::m!()`
+    works.)** **The macro name cannot be a template-id or have one in its
     qualifier**: `dep<T>!(x)` and `H<int>::m!(3)` are not recognised
     (recognition is `[::] id (:: id)* !` on raw tokens). A function
     template whose arguments are deduced from the two token sequences
@@ -638,7 +639,8 @@ above.
     checks ran on the template definition and did not see a deferred
     expansion. Now they run at instantiation for a function with a
     deferred region (`defer-block-1.C`, `defer-block-neg.C`).
-104. **The raw-token macro of the enclosing scopes is looked up at the
+104. **(Superseded, round 3: looked up at the instantiation as of the
+    start of the region, item 500 ff.)** **The raw-token macro of the enclosing scopes is looked up at the
     definition** (it is an unqualified name without argument-dependent
     lookup, as in hand-written code); only whether it is used, that is,
     whether the receiver's class has member macros of that name, is
@@ -661,7 +663,8 @@ above.
 108. **One more tentative parse per `x.name!(...)` statement**: at the
     start of a statement the receiver is parsed once to learn its type
     (member macros first), also when no member is involved.
-109. **A deferred macro runs once per instantiation**, not once per
+109. **(Round 3: every macro call in a template now runs once per
+    instantiation.)** **A deferred macro runs once per instantiation**, not once per
     call in the source; a macro with side effects (`queue_injection`,
     counters) sees the difference.
 110. **`goto` labels in a deferred statement expansion** were not
@@ -1207,14 +1210,15 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     and dependent macro calls outside a block of a function template
     (mem-initializers, default member initializers, default arguments,
     variable templates).
-183. **A deferred region is not checked at the definition** and its names
+183. **(Superseded in part, round 3: names in a region are looked up as of
+    its start; ADL at the instantiation, item 501.)** **A deferred region is not checked at the definition** and its names
     are looked up at instantiation (not two-phase), including the
     non-dependent statements after the dependent call:
     `return call!(v) + call!(0);` expands both calls at instantiation
     (`macro-expr-dependent.C`). Non-dependent macros in the region run
     once per instantiation. Diagnostics of the statement that contains
     the dependent call are thrown away at the definition.
-184. **"Declared after the template" is detected by source location**:
+184. **(Superseded, round 3: detected by the lookup mark.)** **"Declared after the template" is detected by source location**:
     in a deferred region a namespace-scope raw-token macro whose
     declaration is after the call is rejected. A macro declared after the
     template that is reached through the expansion of another macro is
@@ -1228,7 +1232,8 @@ All commands here assume `-std=c++26 -ftoken-reflections` and
     scope); an annotated free function that only ADL would find loses to
     the member. With a type-dependent receiver outside a block (item 182)
     the fallback is not tried.
-186. **A token sequence variable whose value depends on a template
+186. **(Resolved in blocks, round 3: a region expands it with the known
+    arguments.)** **A token sequence variable whose value depends on a template
     parameter** (`dep!`) is still "not implemented"
     (`seq-var-neg.C`); rest-of-block deferral is not triggered by it.
 187. **Braces in spliced expansions.** A token sequence literal has
@@ -2563,6 +2568,74 @@ declaration".
      unit itself add_module_export throws (not a module interface unit).
 489. **The private module fragment** is not implemented upstream ("sorry");
      add_module_export there was not considered.
+## Macros in templates, round 3 (2026-12-02)
+
+Rules: IMPLEMENTATION_NOTES "Macros in templates (round 3)". Items
+superseded by this round: 47 (in part: a dependent qualifier `P::m!()`
+works now; template-ids are still not recognized), 104 (the macro is
+looked up at the instantiation as of the definition point), 109 (every
+call in a template now runs once per instantiation), 183 (names in a
+region are looked up as of the start of the region; ADL at the
+instantiation), 184 (a macro declared after the template is detected by
+the lookup mark, also through other expansions), 186 (resolved in blocks).
+
+500. **A region read from a module is not limited to its definition
+     point.** The lookup mark is a position in the defining translation
+     unit and is not streamed; an importer parses the region with the
+     names it can see then: the importer's own declarations, and
+     declarations of the module made after the template
+     (`modules/tokseq-10`: `late(int)` is chosen). Names of the module
+     that are not exported are found (GCC's instantiation context of the
+     defining module), so exported names, names with module linkage and
+     macros of the module, exported or not, work.
+501. **ADL at the instantiation for every call** in a region, also for
+     calls that did not depend on a template parameter (it cannot be told
+     after the fact). Accepted deviation.
+502. **Default arguments and other properties added by a redeclaration
+     after the region start are seen** (the entity is the same).
+     Tolerated.
+503. **Specializations declared after the region start are used** (lookup
+     does not filter explicit or partial specializations); for
+     hand-written code this would be ill-formed, no diagnostic required.
+504. **Dependent bases, `typename` and `template`.** A region is parsed
+     with the template arguments known for macro calls only; elsewhere it
+     is template code, but unqualified names are not looked up in
+     dependent bases and `typename`/`template` are not required. Accepted
+     (not emulated).
+505. **Implicit captures of a lambda with a region are taken from its
+     tokens**: a name that the region declares again, or that names
+     something else in the expansion, is captured needlessly; a name that
+     only the expansion of a macro produces is not captured (write it in
+     the capture list).
+506. **Expansion statements in non-template functions**: a macro call
+     there that does not depend on the loop variable is expanded at once
+     (the body is not a template in the sense of rule R1).
+507. **Operator macros with operands that do not depend on a template
+     parameter, outside of a block of a template** (a default argument, a
+     default member initializer, ...): expanded at the definition. An
+     operator expression has no lexical marker; only the selection tells,
+     and in those positions the expansion is not deferred.
+508. **Mangling of `[: M :]!(...)` waiting in a signature** does not
+     include `M`: two such calls that differ only in `M` mangle alike.
+509. **`[: M :]!` without brackets is not a call**, unlike `name!`.
+510. **One parameter list is one declaration**: a receiver macro and a
+     plain macro with the same parameter types (after dropping `this`)
+     are the same function and cannot both be declared; the second is a
+     redeclaration. Diagnostics of a declaration written in the new
+     syntax point at the rewritten declaration
+     (`[[=::std::meta::macro_expr(^^impl, N)]] decltype(auto) name(...) = default`).
+511. **`macro_expr`'s form is a data member**: `std::meta::macro_expr` has
+     a second member `_M_form` and a second constructor parameter; writing
+     `macro_expr(^^impl, 1)` by hand has the effect of the new syntax.
+512. **A dependent class qualifier outside of an expression**
+     (`P::m!()` in a decl-specifier-seq of a declaration in a template,
+     outside of a block) is an error: no expression can wait there.
+513. **Diagnostics of a waiting call are given once per instantiation**;
+     a template that is not instantiated gets none, also for errors that
+     do not depend on a template argument (a misspelled macro name).
+
+## Specializations of decorated templates (2026-12-02)
+
 520. **An explicit specialization of a member of a class template**
      (`template <> int S<char>::m() { ... }`) is not an independent entity:
      the decorators written on the member in the class template run on

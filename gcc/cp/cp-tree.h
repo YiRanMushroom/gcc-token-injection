@@ -8315,6 +8315,7 @@ extern void maybe_check_all_macros (cpp_reader *);
 extern void *finish_module_processing (cpp_reader *);
 extern char const *module_name (unsigned, bool header_ok);
 extern bitmap get_import_bitmap ();
+extern unsigned module_count ();
 extern bitmap visible_instantiation_path (bitmap *);
 extern bitmap visible_from_instantiation_origination (unsigned *);
 extern void module_begin_main_file (cpp_reader *, line_maps *,
@@ -9888,8 +9889,54 @@ extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);
 extern void macro_expr_set_defaulted (tree);
+extern int macro_expr_form (tree);
 extern tree cp_region_args;
 extern tree cp_region_fn;
+/* Macros in templates (round 3): lookup as of the start of a deferred
+   region (name-lookup.cc).  */
+extern unsigned cp_lookup_mark_uid;
+extern unsigned cp_lookup_mark_modules;
+extern struct tinst_level *cp_lookup_mark_level;
+extern bool cp_lookup_mark_active_p ();
+extern void cp_lookup_mark_now (unsigned *, unsigned *);
+extern void cp_note_revealed_decl (tree);
+/* A lookup mark: what the namespaces contained at one point of the
+   translation unit.  Take one with cp_lookup_mark_take where code is
+   written; later (at an instantiation), while a cp_lookup_mark_scope made
+   from it lives, unqualified and namespace-qualified lookups made at the
+   then current instantiation level see only what was declared before the
+   mark (argument-dependent lookup is not limited).  A mark with uid 0
+   limits nothing.  Any parse of tokens can be wrapped in such a scope.  */
+struct cp_lookup_mark { unsigned uid, modules; };
+inline cp_lookup_mark
+cp_lookup_mark_take ()
+{
+  cp_lookup_mark m;
+  cp_lookup_mark_now (&m.uid, &m.modules);
+  return m;
+}
+/* Sets the lookup mark for its lifetime (none if UID is 0).  */
+struct cp_lookup_mark_scope
+{
+  unsigned saved_uid, saved_modules;
+  struct tinst_level *saved_level;
+  cp_lookup_mark_scope (unsigned uid, unsigned modules)
+    : saved_uid (cp_lookup_mark_uid), saved_modules (cp_lookup_mark_modules),
+      saved_level (cp_lookup_mark_level)
+  {
+    cp_lookup_mark_uid = uid;
+    cp_lookup_mark_modules = modules;
+    cp_lookup_mark_level = current_instantiation ();
+  }
+  cp_lookup_mark_scope (cp_lookup_mark m)
+    : cp_lookup_mark_scope (m.uid, m.modules) { }
+  ~cp_lookup_mark_scope ()
+  {
+    cp_lookup_mark_uid = saved_uid;
+    cp_lookup_mark_modules = saved_modules;
+    cp_lookup_mark_level = saved_level;
+  }
+};
 extern int cp_region_begin (tree, tree);
 extern void cp_region_end (int);
 extern void cp_region_tsubst (tree, tree);

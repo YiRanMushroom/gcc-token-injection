@@ -71,7 +71,7 @@ struct Own {
   constexpr int bad() const { return half!(); }
 };
 static_assert(Own{8}.half!() == 4 and Own{8}.use() == 4);
-constexpr int out5 = Own::half!(ignored);       // a class has no macros of its own
+constexpr int out5 = Own::half!(ignored);       // round 3: the friend macro of Own, no receiver: an error in the expansion
 static_assert(Own_macros::half!(ignored) == 0);
 
 // A qualified name after the dot is looked up as such (receiver-qualified.C).
@@ -98,7 +98,7 @@ static_assert(not_hidden() == 8);
 // { dg-message "in expansion of macro 'twice'" "" { target *-*-* } 56 }
 // { dg-error "no match for 'operator.' in 'hm . 2' .operand types are 'const HasMemb" "" { target *-*-* } 14 }
 // { dg-error "macro 'half' has not been declared" "" { target *-*-* } 71 }
-// { dg-error "macro 'half' has not been declared" "" { target *-*-* } 74 }
+// { dg-message "in expansion of macro .half." "" { target *-*-* } 74 }
 // { dg-message "in expansion of macro 'half'" "" { target *-*-* } 75 }
 // { dg-error "expected primary-expression before '.' token" "" { target *-*-* } 63 }
 // { dg-message "in expansion of macro 'get_v'" "" { target *-*-* } 83 }
