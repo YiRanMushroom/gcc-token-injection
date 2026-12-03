@@ -2323,11 +2323,18 @@ find_member_slot (tree klass, tree name)
   if (complete_p)
     {
       /* Do exact allocation, as we don't expect to add many.  */
-      gcc_assert (name != conv_op_identifier);
       vec_safe_reserve_exact (member_vec, 1);
       CLASSTYPE_MEMBER_VEC (klass) = member_vec;
       member_vec->quick_insert (ix, NULL_TREE);
-      return &(*member_vec)[ix];
+      tree *slot = &(*member_vec)[ix];
+      if (name == conv_op_identifier)
+	{
+	  /* The first conversion function of a complete class (added by
+	     token injection): install the marker prefix.  */
+	  *slot = ovl_make (conv_op_marker, NULL_TREE);
+	  slot = &OVL_CHAIN (*slot);
+	}
+      return slot;
     }
 
   return NULL;
@@ -3499,9 +3506,12 @@ check_extern_c_conflict (tree decl)
 static void unlink_unbound_decl (tree, tree, tree);
 
 bool
-cp_unbind_namespace_function (tree decl)
+cp_unbind_namespace_function (tree decl, tree ns)
 {
-  tree ns = CP_DECL_CONTEXT (decl);
+  /* NS: the namespace DECL is bound in if it is not its context (an
+     enumerator of an unscoped enumeration).  */
+  if (!ns)
+    ns = CP_DECL_CONTEXT (decl);
   tree name = DECL_NAME (decl);
   if (TREE_CODE (ns) != NAMESPACE_DECL || !name)
     return false;

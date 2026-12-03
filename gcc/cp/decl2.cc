@@ -1191,6 +1191,261 @@ cp_forget_removed_decl (tree decl)
     n->remove ();
 }
 
+/* Discarded entities (decorator_result discard, rules 1 and 2 of
+   adversarial round 1): they keep existing, with internal linkage and a
+   symbol name of their own, an ABI tag "discardedN" (N counts the discards
+   of the translation unit), so that an entity declared later with the
+   same name is another one and what was generated for the discarded
+   entity keeps referring to it.  */
+
+/* The discarded entities (a function, a variable, the TYPE_DECL of a
+   class or an enumeration, a template and its pattern) and their tags.  */
+static GTY(()) hash_map<tree, tree> *discard_tags;
+static unsigned discard_tag_count;
+/* The discarded variables, for cp_discarded_vars_finish.  */
+static GTY(()) vec<tree, va_gc> *discarded_vars;
+/* Variables a decorator asked to discard (from then on mark_used records
+   their uses in evaluated contexts in DISCARD_USED_VARS; reflecting a
+   variable is an unevaluated use).  */
+static GTY(()) hash_set<tree> *discard_requested_vars;
+static GTY(()) hash_set<tree> *discard_used_vars;
+
+/* A decorator's result discards the variable VAR.  */
+
+void
+cp_discard_var_requested (tree var)
+{
+  if (!discard_requested_vars)
+    discard_requested_vars = hash_set<tree>::create_ggc (8);
+  discard_requested_vars->add (var);
+}
+
+/* The ABI tag of T (a declaration or a type) if it is a discarded entity,
+   for get_abi_tags; else null.  */
+
+tree
+cp_discard_abi_tag (tree t)
+{
+  if (!discard_tags || !t)
+    return NULL_TREE;
+  if (TYPE_P (t))
+    {
+      if (!OVERLOAD_TYPE_P (t))
+	return NULL_TREE;
+      t = TYPE_MAIN_DECL (TYPE_MAIN_VARIANT (t));
+      if (!t)
+	return NULL_TREE;
+    }
+  tree *r = discard_tags->get (t);
+  return r ? *r : NULL_TREE;
+}
+
+/* Whether DECL belongs to a discarded entity: it is one, a member (or a
+   member of a member) of a discarded class, declared in a discarded
+   function, or a specialization of a discarded template.  */
+
+static bool
+discard_owned_p (tree decl)
+{
+  for (tree d = decl; d && DECL_P (d); )
+    {
+      if (discard_tags->get (d))
+	return true;
+      if (DECL_LANG_SPECIFIC (d)
+	  && (VAR_OR_FUNCTION_DECL_P (d) || TREE_CODE (d) == TYPE_DECL)
+	  && DECL_TEMPLATE_INFO (d)
+	  && TREE_CODE (DECL_TI_TEMPLATE (d)) == TEMPLATE_DECL
+	  && discard_tags->get (most_general_template (DECL_TI_TEMPLATE (d))))
+	return true;
+      tree ctx = DECL_CONTEXT (d);
+      if (!ctx || TREE_CODE (ctx) == NAMESPACE_DECL
+	  || TREE_CODE (ctx) == TRANSLATION_UNIT_DECL)
+	return false;
+      d = TYPE_P (ctx) ? TYPE_MAIN_DECL (TYPE_MAIN_VARIANT (ctx)) : ctx;
+    }
+  return false;
+}
+
+/* DECL (a function or a variable of a discarded entity) gets internal
+   linkage, and a new symbol name if it had one.  */
+
+static void
+discard_fix_symbol (tree decl)
+{
+  if (!VAR_OR_FUNCTION_DECL_P (decl))
+    return;
+  TREE_PUBLIC (decl) = 0;
+  DECL_WEAK (decl) = 0;
+  DECL_COMMON (decl) = 0;
+  DECL_COMDAT (decl) = false;
+  if (symtab_node *n = symtab_node::get (decl))
+    {
+      n->dissolve_same_comdat_group_list ();
+      n->set_comdat_group (NULL);
+    }
+  DECL_INTERFACE_KNOWN (decl) = 1;
+  if (DECL_LANG_SPECIFIC (decl))
+    DECL_NOT_REALLY_EXTERN (decl) = 1;
+  if (!DECL_ASSEMBLER_NAME_SET_P (decl)
+      && !(DECL_LANG_SPECIFIC (decl) && DECL_EXTERN_C_P (decl)))
+    return;
+  /* (An extern "C" name is not mangled: computed now, then suffixed.)  */
+  tree old = DECL_ASSEMBLER_NAME (decl);
+  /* The old name is for the entity declared later.  */
+  overwrite_mangling (decl, old);
+  tree name = NULL_TREE;
+  tree suffixed = clone_function_name (IDENTIFIER_POINTER (old), "discarded",
+				       discard_tag_count);
+  if (VAR_P (decl) && DECL_VTABLE_OR_VTT_P (decl))
+    {
+      tree type = DECL_CONTEXT (decl);
+      if (TYPE_P (type) && decl == CLASSTYPE_VTABLES (type))
+	name = mangle_vtbl_for_type (type);
+      else
+	name = suffixed;
+    }
+  else if (VAR_P (decl) && DECL_TINFO_P (decl))
+    /* (discard_class_symbols.)  */;
+  else if ((DECL_LANG_SPECIFIC (decl) && DECL_EXTERN_C_P (decl))
+	   || DECL_ARTIFICIAL (decl))
+    /* Not mangled from its name by mangle_decl: a suffix.  */
+    name = suffixed;
+  else
+    {
+      SET_DECL_ASSEMBLER_NAME (decl, NULL_TREE);
+      name = DECL_ASSEMBLER_NAME (decl);
+      SET_DECL_ASSEMBLER_NAME (decl, old);
+    }
+  if (name && name != old)
+    symtab->change_decl_assembler_name (decl, name);
+}
+
+/* The members of the discarded class TYPE (and of the classes nested in
+   it).  */
+
+static void
+discard_class_symbols (tree type)
+{
+  for (tree f = TYPE_FIELDS (type); f; f = DECL_CHAIN (f))
+    {
+      tree x = STRIP_TEMPLATE (f);
+      if (TREE_CODE (x) == FUNCTION_DECL)
+	{
+	  discard_fix_symbol (x);
+	  tree clone;
+	  FOR_EACH_CLONE (clone, x)
+	    discard_fix_symbol (clone);
+	}
+      else if (VAR_P (x))
+	discard_fix_symbol (x);
+      else if (TREE_CODE (x) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (x)
+	       && !DECL_SELF_REFERENCE_P (x)
+	       && OVERLOAD_TYPE_P (TREE_TYPE (x))
+	       && TYPE_CONTEXT (TREE_TYPE (x)) == type)
+	{
+	  TREE_PUBLIC (x) = 0;
+	  if (CLASS_TYPE_P (TREE_TYPE (x)))
+	    discard_class_symbols (TREE_TYPE (x));
+	}
+    }
+  for (tree v = CLASSTYPE_VTABLES (type); v; v = DECL_CHAIN (v))
+    discard_fix_symbol (v);
+  if (tree ti = CLASSTYPE_TYPEINFO_VAR (type))
+    {
+      /* Found by its mangled name (get_tinfo_decl_direct): the old name
+	 is for the class declared later.  */
+      cp_unbind_namespace_function (ti, global_namespace);
+      DECL_NAME (ti) = mangle_typeinfo_for_type (type);
+      /* (emit_tinfo_decl finds the type there.)  */
+      TREE_TYPE (DECL_NAME (ti)) = type;
+      TREE_PUBLIC (ti) = 0;
+      DECL_COMDAT (ti) = false;
+      DECL_WEAK (ti) = 0;
+      DECL_INTERFACE_KNOWN (ti) = 1;
+      if (DECL_LANG_SPECIFIC (ti))
+	DECL_NOT_REALLY_EXTERN (ti) = 1;
+      if (symtab_node *n = symtab_node::get (ti))
+	n->set_comdat_group (NULL);
+      symtab->change_decl_assembler_name (ti, DECL_NAME (ti));
+    }
+}
+
+/* ENT (own_key form: a function, a variable, the TYPE_DECL of a class, an
+   enumeration or an alias, a template) is discarded: its tag, linkage
+   and symbol names.  */
+
+void
+cp_discard_symbols (tree ent)
+{
+  tree d = STRIP_TEMPLATE (ent);
+  tree type = NULL_TREE;
+  if (TREE_CODE (d) == TYPE_DECL)
+    {
+      if (!DECL_IMPLICIT_TYPEDEF_P (d) || !OVERLOAD_TYPE_P (TREE_TYPE (d)))
+	return;
+      type = TYPE_MAIN_VARIANT (TREE_TYPE (d));
+      d = TYPE_MAIN_DECL (type);
+    }
+  else if (!VAR_OR_FUNCTION_DECL_P (d))
+    return;
+  if (!discard_tags)
+    discard_tags = hash_map<tree, tree>::create_ggc (8);
+  if (discard_tags->get (d))
+    return;
+  char buf[32];
+  sprintf (buf, "discarded%u", ++discard_tag_count);
+  tree tag = build_string (strlen (buf) + 1, buf);
+  discard_tags->put (d, tag);
+  if (ent != d)
+    discard_tags->put (ent, tag);
+  if (type)
+    {
+      TREE_PUBLIC (d) = 0;
+      if (CLASS_TYPE_P (type))
+	discard_class_symbols (type);
+    }
+  else
+    {
+      discard_fix_symbol (d);
+      if (TREE_CODE (d) == FUNCTION_DECL)
+	{
+	  tree clone;
+	  FOR_EACH_CLONE (clone, d)
+	    discard_fix_symbol (clone);
+	}
+      if (VAR_P (d))
+	vec_safe_push (discarded_vars, d);
+    }
+  /* What was emitted for it under its old name: local statics,
+     specializations of a template, members defined outside the class.  */
+  symtab_node *node;
+  auto_vec<tree> owned;
+  FOR_EACH_SYMBOL (node)
+    if (discard_owned_p (node->decl))
+      owned.safe_push (node->decl);
+  for (tree x : owned)
+    discard_fix_symbol (x);
+}
+
+/* At the end of the translation unit: a discarded variable that nothing
+   refers to is neither initialized nor emitted (as before rule 2 of
+   adversarial round 1); one that is referred to is, with internal
+   linkage.  */
+
+void
+cp_discarded_vars_finish (void)
+{
+  /* (Not TREE_USED: reflecting a variable sets it.  Not DECL_ODR_USED:
+     not every variable has DECL_LANG_SPECIFIC.)  */
+  for (unsigned i = 0; i < vec_safe_length (discarded_vars); ++i)
+    {
+      tree v = (*discarded_vars)[i];
+      if (!discard_used_vars || !discard_used_vars->contains (v))
+	cp_forget_removed_decl (v);
+    }
+  vec_safe_truncate (discarded_vars, 0);
+}
+
 /* We have just processed the DECL, which is a static data member.
    The other parameters are as for cp_finish_decl.  */
 
@@ -5938,6 +6193,9 @@ c_parse_final_cleanups (void)
       if (cp_emit_at_runtime ())
 	reconsider = true;
 
+      /* Discarded variables that nothing refers to.  */
+      cp_discarded_vars_finish ();
+
       if (header_module_p ())
 	/* A header modules initializations are handled in its
 	   importer.  */
@@ -6733,6 +6991,16 @@ mark_used (tree decl, tsubst_flags_t complain /* = tf_warning_or_error */)
       && cp_removed_member_p (decl)
       && !cp_check_removed_use (decl, input_location, complain))
     return false;
+
+  /* A use of a variable whose discard was asked for (rule 2 of
+     adversarial round 1).  */
+  if (discard_requested_vars && VAR_P (decl) && !cp_unevaluated_operand
+      && discard_requested_vars->contains (decl))
+    {
+      if (!discard_used_vars)
+	discard_used_vars = hash_set<tree>::create_ggc (8);
+      discard_used_vars->add (decl);
+    }
 
   /* Set TREE_USED for the benefit of -Wunused.  */
   TREE_USED (decl) = true;

@@ -563,6 +563,10 @@ get_abi_tags (tree t)
   tree tags = lookup_attribute ("abi_tag", attrs);
   if (tags)
     tags = TREE_VALUE (tags);
+  /* A discarded entity has a name of its own (rule 1 of adversarial
+     round 1).  */
+  if (tree dt = cp_discard_abi_tag (t))
+    tags = tree_cons (NULL_TREE, dt, tags);
   return tags;
 }
 

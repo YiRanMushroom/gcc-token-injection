@@ -4438,6 +4438,13 @@ static GTY(()) hash_map<tree, tree> *removed_entities;
    attribute; the TREE_PURPOSE is the entity they were removed from.  */
 static GTY(()) hash_map<tree, tree> *removed_annotations;
 
+/* The entities discarded by the decorator_result action discard (after
+   its last step), in the form of REMOVED_ENTITIES.  Unlike a replaced
+   entity a discarded one still exists (rule 13 of adversarial round 1): a
+   reflection of it may be spliced and queried, only members_of and the
+   like no longer list it, and name lookup does not find it.  */
+static GTY(()) hash_map<tree, tree> *discarded_entities;
+
 /* Where each class was completed (the closing brace, or the point of
    instantiation of a specialization), keyed by TYPE_UID, for the note of
    "cannot remove a member of a class that is already complete".  */
@@ -4527,7 +4534,16 @@ cp_check_own_change (location_t loc, tree target, const char *op)
 {
   tree k = own_key (target);
   if (k && k == own_key (cp_decorator_owner))
-    return true;
+    {
+      /* Only the decorators of its first declaration (rule 6 of
+	 adversarial round 1); annotations stay unrestricted.  */
+      if (strcmp (op, "remove") != 0 && cp_decorated_redeclaration_p (k))
+	{
+	  cp_error_not_first_declaration (loc, k, op);
+	  return false;
+	}
+      return true;
+    }
   auto_diagnostic_group d;
   if (k)
     {
@@ -4539,6 +4555,22 @@ cp_check_own_change (location_t loc, tree target, const char *op)
     error_at (loc, "%qs can change only the declaration being decorated",
 	      op);
   return false;
+}
+
+/* OP at LOC on TARGET from a decorator of a declaration that is not the
+   first declaration of TARGET (rule 6 of adversarial round 1).  */
+
+void
+cp_error_not_first_declaration (location_t loc, tree target, const char *op)
+{
+  tree ent = own_key (target);
+  if (!ent)
+    ent = target;
+  auto_diagnostic_group d;
+  error_at (loc, "%qs: only the decorators of the first declaration of %qD "
+	    "can change it", op, ent);
+  if (location_t *l = first_decl_locs ? first_decl_locs->get (ent) : NULL)
+    inform (*l, "first declared here");
 }
 
 /* The declaration that a removal of the entity T is recorded under.  */
@@ -4587,6 +4619,38 @@ cp_removed_member_p (tree t)
   return removed_entities && removal_of (t);
 }
 
+/* True if T was discarded (decorator_result discard).  */
+
+bool
+cp_discarded_p (tree t)
+{
+  if (!discarded_entities || !t)
+    return false;
+  tree key = removal_key (t);
+  return key && discarded_entities->get (key);
+}
+
+/* Rule 13 of adversarial round 1: the metafunction NAME is applied at LOC
+   to the reflection of T.  A replaced entity (or a member of a replaced
+   class) no longer exists: only equality and display_string_of apply.
+   Returns false after the error.  */
+
+bool
+cp_check_replaced_query (tree t, location_t loc, const char *name)
+{
+  if (!removed_entities || !t || t == error_mark_node)
+    return true;
+  tree r = removal_of (t);
+  if (!r)
+    return true;
+  auto_diagnostic_group d;
+  error_at (loc, "%qs applied to a reflection of %qD, which was replaced; "
+	    "only %<==%> and %<display_string_of%> apply to it", name,
+	    removal_key (t));
+  inform (EXPR_LOCATION (TREE_VALUE (r)), "replaced here");
+  return false;
+}
+
 /* T is used (spliced, named by an entity token, odr-used) at LOC: if it
    was removed from its class, complain (if COMPLAIN says so) and return
    false.  */
@@ -4618,10 +4682,11 @@ cp_check_removed_use (tree t, location_t loc, tsubst_flags_t complain)
 void
 cp_note_removed_name (tree scope, tree name)
 {
-  if (!removed_entities || !name || TREE_CODE (name) != IDENTIFIER_NODE)
+  if (!name || TREE_CODE (name) != IDENTIFIER_NODE)
     return;
-  for (auto it = removed_entities->begin ();
-       it != removed_entities->end (); ++it)
+  for (hash_map<tree, tree> *map : { removed_entities, discarded_entities })
+  if (map)
+  for (auto it = map->begin (); it != map->end (); ++it)
     {
       tree d = (*it).first;
       tree cls = TREE_PURPOSE ((*it).second);
@@ -5028,6 +5093,19 @@ static bool
 unbind_entity (tree ent)
 {
   tree ctx = CP_DECL_CONTEXT (ent);
+  /* The enumerators of an unscoped enumeration are bound in the enclosing
+     scope: they go with it (rule 7 of adversarial round 1).  */
+  if (TREE_CODE (ent) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (ent)
+      && UNSCOPED_ENUM_P (TREE_TYPE (ent)))
+    {
+      if (TREE_CODE (ctx) == NAMESPACE_DECL)
+	for (tree e = TYPE_VALUES (TREE_TYPE (ent)); e; e = TREE_CHAIN (e))
+	  cp_unbind_namespace_function (TREE_VALUE (e), ctx);
+      else if (CLASS_TYPE_P (ctx)
+	       && !(TYPE_BEING_DEFINED (ctx) && !COMPLETE_TYPE_P (ctx)))
+	for (tree e = TYPE_VALUES (TREE_TYPE (ent)); e; e = TREE_CHAIN (e))
+	  unbind_complete_member (ctx, TREE_VALUE (e));
+    }
   if (TREE_CODE (ctx) == NAMESPACE_DECL)
     return (!(VAR_OR_FUNCTION_DECL_P (ent) && DECL_LOCAL_DECL_P (ent))
 	    && cp_unbind_namespace_function (ent));
@@ -5121,8 +5199,12 @@ cp_discard_unbind (tree target, location_t loc)
   if (TREE_CODE (d) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (d)
       && CLASS_TYPE_P (TREE_TYPE (d)))
     discard_friends (TREE_TYPE (d), CP_DECL_CONTEXT (ent), UNKNOWN_LOCATION);
-  if (VAR_P (d))
-    cp_forget_removed_decl (d);
+  /* The entity keeps existing with internal linkage and a name of its own
+     (rules 1 and 2 of adversarial round 1): what refers to it keeps
+     working, and an entity declared with the same name later is another
+     one.  A variable is emitted and initialized if something refers to
+     it (cp_discarded_vars_finish).  */
+  cp_discard_symbols (ent);
   return true;
 }
 
@@ -5133,11 +5215,12 @@ void
 cp_discard_finish (tree target, location_t loc)
 {
   tree ent = own_key (target);
-  if (!ent || !DECL_P (ent) || removal_of (ent))
+  if (!ent || !DECL_P (ent) || removal_of (ent) || cp_discarded_p (ent))
     return;
-  record_removal (ent, CP_DECL_CONTEXT (ent), loc);
+  record_removal (ent, CP_DECL_CONTEXT (ent), loc, discarded_entities);
   if (STRIP_TEMPLATE (ent) != ent)
-    record_removal (STRIP_TEMPLATE (ent), CP_DECL_CONTEXT (ent), loc);
+    record_removal (STRIP_TEMPLATE (ent), CP_DECL_CONTEXT (ent), loc,
+		    discarded_entities);
 }
 
 /* std::meta::remove (r): R (HANDLE, KIND) is an annotation of the entity
@@ -8306,6 +8389,9 @@ namespace_members_of (location_t loc, tree ns)
 	  && DECL_NAME (b)
 	  && startswith (IDENTIFIER_POINTER (DECL_NAME (b)), "__at_runtime."))
 	return;
+      /* Discarded entities are not listed.  */
+      if (cp_discarded_p (b))
+	return;
 
       if (VAR_P (b) && DECL_ANON_UNION_VAR_P (b))
 	{
@@ -8452,6 +8538,10 @@ class_members_of (location_t loc, const constexpr_ctx *ctx, tree r,
 	/* Ignore cloned cdtors.  */
 	continue;
       else if (DECL_SELF_REFERENCE_P (field))
+	continue;
+      /* A discarded member still exists but is not listed (rule 13 of
+	 adversarial round 1).  */
+      else if (cp_discarded_p (field))
 	continue;
       else if (TREE_CODE (field) == TYPE_DECL)
 	m = TREE_TYPE (field);
@@ -10381,6 +10471,16 @@ process_metafunction (const constexpr_ctx *ctx, tree fun, tree call,
 	    && minfo->code != METAFN_DISPLAY_STRING_OF
 	    && minfo->code != METAFN_U8DISPLAY_STRING_OF)
 	  ht = make_node (TOKEN_SEQ);
+	/* A replaced entity no longer exists (rule 13 of adversarial
+	   round 1).  */
+	if (REFLECT_EXPR_KIND (info) == REFLECT_UNDEF
+	    && minfo->code != METAFN_DISPLAY_STRING_OF
+	    && minfo->code != METAFN_U8DISPLAY_STRING_OF
+	    && !cp_check_replaced_query (ht, loc, ident))
+	  {
+	    *non_constant_p = true;
+	    return NULL_TREE;
+	  }
 	if (METAFN_KIND_ARG (minfo, argno) == METAFN_KIND_ARG_TINFO
 	    && eval_is_type (ht) != boolean_true_node)
 	  return throw_exception_nontype (loc, ctx, fun, non_constant_p,
