@@ -9879,6 +9879,7 @@ extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);
 extern void macro_expr_set_defaulted (tree);
+extern int macro_expr_form (tree);
 extern tree cp_region_args;
 extern tree cp_region_fn;
 /* Macros in templates (round 3): lookup as of the start of a deferred

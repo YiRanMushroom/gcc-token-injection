@@ -7580,11 +7580,55 @@ cp_parser_macro_call_expr_macro_p (cp_parser *parser)
    NULL_TREE in a template if the selection has to wait for the
    instantiation.  */
 
+/* Round 3: FNS (an overload set) without the expression macros that
+   are declared for the other call form: for a receiver call
+   (RECEIVER_P) those declared without `this`, otherwise those declared
+   with it.  Returns FNS if nothing is dropped, NULL_TREE if everything
+   is.  */
+
+static tree
+cp_macro_filter_form (tree fns, bool receiver_p)
+{
+  if (!fns || fns == error_mark_node || BASELINK_P (fns) || !OVL_P (fns))
+    return fns;
+  int other = receiver_p ? 2 : 1;
+  bool drop = false;
+  for (lkp_iterator it (fns); it; ++it)
+    if (macro_expr_form (*it) == other)
+      drop = true;
+  if (!drop)
+    return fns;
+  tree r = NULL_TREE;
+  for (lkp_iterator it (fns); it; ++it)
+    if (macro_expr_form (*it) != other)
+      r = lookup_add (*it, r);
+  return r;
+}
+
 static tree
 cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
 		      tree object, bool arrow, vec<tree, va_gc> **argv,
 		      tree targs, tree member_fns)
 {
+  bool receiver_p = object != NULL_TREE;
+  auto form_error = [&] ()
+    {
+      if (receiver_p)
+	error_at (loc, "%<%E!%>: the expression macros named %qE are "
+		  "declared without %<this%>; they are called as "
+		  "%<%E!(...)%>", name, name, name);
+      else
+	error_at (loc, "%<%E!%>: the expression macros named %qE are "
+		  "declared with %<this%>; they are called as "
+		  "%<obj.%E!(...)%>", name, name, name);
+      return error_mark_node;
+    };
+  if (member_fns)
+    {
+      member_fns = cp_macro_filter_form (member_fns, receiver_p);
+      if (!member_fns)
+	return form_error ();
+    }
   for (tree a : **argv)
     if (error_operand_p (a))
       return error_mark_node;
@@ -7696,6 +7740,20 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
 	{
 	  error_at (loc, "macro %qE has not been declared", name);
 	  return error_mark_node;
+	}
+      if (TREE_CODE (fns) == TEMPLATE_ID_EXPR)
+	{
+	  tree f = cp_macro_filter_form (TREE_OPERAND (fns, 0), receiver_p);
+	  if (!f)
+	    return form_error ();
+	  if (f != TREE_OPERAND (fns, 0))
+	    fns = lookup_template_function (f, TREE_OPERAND (fns, 1));
+	}
+      else
+	{
+	  fns = cp_macro_filter_form (fns, receiver_p);
+	  if (!fns)
+	    return form_error ();
 	}
       fn = select_function_for_call (fns, argv, tf_warning_or_error);
       if (!fn)
@@ -10528,6 +10586,143 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
 }
 
 /* Lexical conventions [gram.lex]  */
+
+/* Round 3 (user decision 2026-12-02): the declaration of an expression
+   macro
+     template-head[opt] friend[opt] consteval name ! ( parameter-list ) = impl ;
+   is rewritten, in the token stream, into the annotated declaration
+     [[=::std::meta::macro_expr(^^impl, FORM)]] friend[opt]
+       decltype(auto) name ( parameter-list ) = default ;
+   `this` before the first parameter is dropped and makes FORM 1 (a
+   receiver macro, called as obj.name!(...)); otherwise FORM is 2 (called
+   as name!(...)).  At class scope the declaration is a friend whether or
+   not `friend` is written (macros are not members).  The next tokens are
+   the start of a decl-specifier-seq.  Returns true if they were such a
+   declaration.  */
+
+static void lex_text_into_tokens (location_t, const std::string &,
+				  vec<cp_token, va_gc> *&);
+
+static bool
+cp_parser_macro_declaration_rewrite (cp_parser *parser)
+{
+  if (!flag_proc_macro)
+    return false;
+  cp_lexer *lexer = parser->lexer;
+  cp_token *c0 = cp_lexer_peek_token (lexer);
+  unsigned n = 1;
+  bool friend_p = false;
+  if (c0->type == CPP_KEYWORD && c0->keyword == RID_FRIEND)
+    {
+      friend_p = true;
+      n = 2;
+    }
+  cp_token *k = cp_lexer_peek_nth_token (lexer, n);
+  if (k->type != CPP_KEYWORD || k->keyword != RID_CONSTEVAL)
+    return false;
+  cp_token *nm = cp_lexer_peek_nth_token (lexer, n + 1);
+  if (nm->type != CPP_NAME
+      || cp_lexer_peek_nth_token (lexer, n + 2)->type != CPP_NOT
+      || cp_lexer_peek_nth_token (lexer, n + 3)->type != CPP_OPEN_PAREN)
+    return false;
+  cp_token name_tok = *nm;
+  location_t loc = nm->location;
+  bool class_p = at_class_scope_p ();
+  bool block_p = current_function_decl && !class_p;
+  if (block_p)
+    error_at (loc, "an expression macro is declared at namespace or class "
+	      "scope");
+  for (unsigned i = 0; i < n + 3; ++i)
+    cp_lexer_consume_token (lexer);
+  /* The parameter list, up to the matching ')'.  */
+  vec<cp_token, va_gc> *params = NULL;
+  bool receiver_p = false;
+  if (cp_lexer_next_token_is_keyword (lexer, RID_THIS))
+    {
+      cp_lexer_consume_token (lexer);
+      receiver_p = true;
+    }
+  bool ok = true;
+  for (int depth = 0; ; )
+    {
+      cp_token *t = cp_lexer_peek_token (lexer);
+      if (t->type == CPP_EOF || (depth == 0 && t->type == CPP_SEMICOLON))
+	{
+	  error_at (t->location, "expected %<)%> to end the parameters of "
+		    "expression macro %qE", name_tok.u.value);
+	  ok = false;
+	  break;
+	}
+      cp_lexer_consume_token (lexer);
+      if (t->type == CPP_OPEN_PAREN || t->type == CPP_OPEN_SQUARE
+	  || t->type == CPP_OPEN_BRACE)
+	++depth;
+      else if (t->type == CPP_CLOSE_PAREN || t->type == CPP_CLOSE_SQUARE
+	       || t->type == CPP_CLOSE_BRACE)
+	{
+	  if (depth-- == 0)
+	    break;
+	}
+      vec_safe_push (params, *t);
+    }
+  /* = impl ;  */
+  vec<cp_token, va_gc> *impl = NULL;
+  if (ok && !cp_lexer_next_token_is (lexer, CPP_EQ))
+    {
+      error_at (cp_lexer_peek_token (lexer)->location,
+		"expected %<= implementation%> after the parameters of "
+		"expression macro %qE", name_tok.u.value);
+      ok = false;
+    }
+  if (ok)
+    {
+      cp_lexer_consume_token (lexer);
+      for (int depth = 0; ; )
+	{
+	  cp_token *t = cp_lexer_peek_token (lexer);
+	  if (t->type == CPP_EOF)
+	    {
+	      ok = false;
+	      break;
+	    }
+	  if (depth == 0 && t->type == CPP_SEMICOLON)
+	    break;
+	  if (t->type == CPP_OPEN_PAREN || t->type == CPP_OPEN_SQUARE
+	      || t->type == CPP_OPEN_BRACE)
+	    ++depth;
+	  else if (t->type == CPP_CLOSE_PAREN || t->type == CPP_CLOSE_SQUARE
+		   || t->type == CPP_CLOSE_BRACE)
+	    --depth;
+	  vec_safe_push (impl, *t);
+	  cp_lexer_consume_token (lexer);
+	}
+      if (vec_safe_is_empty (impl))
+	{
+	  error_at (cp_lexer_peek_token (lexer)->location,
+		    "expected the implementation function of expression "
+		    "macro %qE after %<=%>", name_tok.u.value);
+	  ok = false;
+	}
+    }
+  vec<cp_token, va_gc> *toks = NULL;
+  if (ok && !block_p)
+    {
+      lex_text_into_tokens (loc, "[[=::std::meta::macro_expr(^^", toks);
+      vec_safe_splice (toks, impl);
+      lex_text_into_tokens (loc, receiver_p ? ", 1)]]" : ", 2)]]", toks);
+      if (friend_p || class_p)
+	lex_text_into_tokens (loc, "friend", toks);
+      lex_text_into_tokens (loc, "decltype(auto)", toks);
+      vec_safe_push (toks, name_tok);
+      lex_text_into_tokens (loc, "(", toks);
+      vec_safe_splice (toks, params);
+      lex_text_into_tokens (loc, ") = default", toks);
+    }
+  /* The ';' stays.  */
+  tree seq = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, toks));
+  cp_parser_splice (parser, c0, seq, loc, name_tok.u.value, -1);
+  return true;
+}
 
 /* Parse an identifier.  Returns an IDENTIFIER_NODE representing the
    identifier.  */
@@ -23083,6 +23278,8 @@ cp_template_macro_call (tree decl, location_t site,
 
   Returns a representation of the reflection.  */
 
+static tree cp_macro_reflection_operand (tree, location_t);
+
 static tree
 cp_parser_reflect_expression (cp_parser *parser)
 {
@@ -23118,7 +23315,12 @@ cp_parser_reflect_expression (cp_parser *parser)
      makes cp_parser_identifier cause a parser error.  So we don't
      return early here.  */
   if (cp_parser_parse_definitely (parser))
-    return get_reflection (loc, t);
+    {
+      t = cp_macro_reflection_operand (t, loc);
+      if (t == error_mark_node)
+	return error_mark_node;
+      return get_reflection (loc, t);
+    }
   /* Nope.  Well then, maybe it's a type-id.  */
   cp_parser_parse_tentatively (parser);
 
@@ -23184,7 +23386,12 @@ cp_parser_reflect_expression (cp_parser *parser)
     else if (is_overloaded_fn (t))
       t = baselink_for_fns (t, /*ignore_current_class_p=*/true);
     if (cp_parser_parse_definitely (parser))
-      return get_reflection (loc, t);
+      {
+	t = cp_macro_reflection_operand (t, loc);
+	if (t == error_mark_node)
+	  return error_mark_node;
+	return get_reflection (loc, t);
+      }
   }
 
   /* Last chance, see if there's ^^::.  This must be done only after we've
@@ -23200,6 +23407,44 @@ cp_parser_reflect_expression (cp_parser *parser)
   /* Oy vey, nothing worked.  */
   error_at (loc, "%<^^%> cannot be applied to this operand");
   return error_mark_node;
+}
+
+/* Round 3: the operand T of ^^, if it names expression macros declared
+   with `consteval name!(...) = impl;`: the reflection of a macro is that
+   of its implementation.  A name with more than one such declaration is
+   ambiguous, like an overloaded function name.  */
+
+static tree
+cp_macro_reflection_operand (tree t, location_t loc)
+{
+  if (!flag_proc_macro)
+    return t;
+  tree f = t;
+  if (BASELINK_P (f))
+    f = BASELINK_FUNCTIONS (f);
+  if (!f || !OVL_P (f))
+    return t;
+  unsigned count = 0;
+  bool any = false;
+  for (lkp_iterator it (f); it; ++it)
+    {
+      ++count;
+      if (macro_expr_form (*it) > 0)
+	any = true;
+    }
+  if (!any)
+    return t;
+  if (count > 1)
+    {
+      error_at (loc, "%<^^%>: %qE names more than one declaration of an "
+		"expression macro; the reflection of a macro is that of its "
+		"implementation, which is ambiguous here", OVL_NAME (f));
+      return error_mark_node;
+    }
+  tree impl = macro_expr_impl (OVL_FIRST (f));
+  if (!impl || impl == error_mark_node)
+    return t;
+  return impl;
 }
 
 /* Parse a unary-expression.
@@ -31862,6 +32107,9 @@ cp_parser_decl_specifier_seq (cp_parser* parser,
 
   /* Clear DECL_SPECS.  */
   clear_decl_specs (decl_specs);
+
+  /* Round 3: consteval name!(...) = impl; is an annotated declaration.  */
+  cp_parser_macro_declaration_rewrite (parser);
 
   /* M4, F3: macro calls are replaced by their expansions first.  */
   while (cp_parser_splice_macro (parser, -3))

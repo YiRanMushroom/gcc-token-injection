@@ -7383,17 +7383,77 @@ macro_expr_impl (tree fn)
   tree v = macro_expr_annotation (fn);
   if (!v)
     return NULL_TREE;
+  if (TREE_CODE (v) == CAST_EXPR
+      && TREE_OPERAND (v, 0)
+      && TREE_CODE (TREE_OPERAND (v, 0)) == TREE_LIST)
+    {
+      /* The annotation of a template pattern, as written.  */
+      tree r = TREE_VALUE (TREE_OPERAND (v, 0));
+      STRIP_ANY_LOCATION_WRAPPER (r);
+      if (REFLECT_EXPR_P (r))
+	return REFLECT_EXPR_HANDLE (r);
+    }
   if (TREE_CODE (v) != CONSTRUCTOR)
     v = cxx_constant_value (v);
   if (TREE_CODE (v) == TARGET_EXPR)
     v = TARGET_EXPR_INITIAL (v);
-  if (TREE_CODE (v) != CONSTRUCTOR || CONSTRUCTOR_NELTS (v) != 1)
+  if (TREE_CODE (v) != CONSTRUCTOR || CONSTRUCTOR_NELTS (v) < 1)
     return error_mark_node;
   tree r = CONSTRUCTOR_ELT (v, 0)->value;
   STRIP_ANY_LOCATION_WRAPPER (r);
   if (!REFLECT_EXPR_P (r))
     return error_mark_node;
   return REFLECT_EXPR_HANDLE (r);
+}
+
+/* Round 3: how the expression macro FN was declared: 1 by
+   `consteval name!(this T x, ...) = impl;` (called as obj.name!(...)),
+   2 by `consteval name!(...) = impl;` (called as name!(...)), 0 with the
+   macro_expr annotation written out (both call forms), -1 if FN is not
+   an expression macro.  */
+
+int
+macro_expr_form (tree fn)
+{
+  tree v = macro_expr_annotation (fn);
+  if (!v)
+    return -1;
+  if (TREE_CODE (v) == CAST_EXPR)
+    {
+      /* The annotation of a template pattern, as written:
+	 macro_expr(^^impl, FORM).  */
+      tree args = TREE_OPERAND (v, 0);
+      if (args && TREE_CODE (args) == TREE_LIST && TREE_CHAIN (args))
+	{
+	  tree f = TREE_VALUE (TREE_CHAIN (args));
+	  STRIP_ANY_LOCATION_WRAPPER (f);
+	  if (tree_fits_shwi_p (f))
+	    return tree_to_shwi (f);
+	}
+      return 0;
+    }
+  if (TREE_CODE (v) != CONSTRUCTOR)
+    {
+      if (instantiation_dependent_expression_p (v))
+	return 0;
+      v = cxx_constant_value (v);
+    }
+  if (TREE_CODE (v) == TARGET_EXPR)
+    v = TARGET_EXPR_INITIAL (v);
+  if (TREE_CODE (v) != CONSTRUCTOR)
+    return 0;
+  unsigned i;
+  tree idx, val;
+  FOR_EACH_CONSTRUCTOR_ELT (CONSTRUCTOR_ELTS (v), i, idx, val)
+    if (idx
+	&& TREE_CODE (idx) == FIELD_DECL
+	&& DECL_NAME (idx)
+	&& id_equal (DECL_NAME (idx), "_M_form"))
+      {
+	STRIP_ANY_LOCATION_WRAPPER (val);
+	return tree_fits_shwi_p (val) ? tree_to_shwi (val) : 0;
+      }
+  return 0;
 }
 
 /* Release memory we no longer need after parsing.  */
