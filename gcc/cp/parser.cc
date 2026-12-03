@@ -17379,7 +17379,9 @@ cp_added_tagged_class_p (tree cls)
     return false;
   if (modules_p ())
     {
-      tree o = get_originating_module_decl (cdecl);
+      /* For a class template (also the specialization of an imported
+	 one) the owner is the TEMPLATE_DECL.  */
+      tree o = STRIP_TEMPLATE (get_originating_module_decl (cdecl));
       if (DECL_LANG_SPECIFIC (o) && DECL_MODULE_ATTACH_P (o))
 	return false;
     }
