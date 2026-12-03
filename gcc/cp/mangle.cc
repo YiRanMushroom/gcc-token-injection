@@ -5125,6 +5125,31 @@ mangle_type_string (const tree type)
   return result;
 }
 
+/* The <reflection> production for the REFLECT_EXPR REFL, without the
+   enclosing "L Dm ... E" (symbol names of added members: the hash of an
+   entity token, parser.cc).  The result is valid until the next
+   mangling.  */
+
+const char *
+mangle_reflection_string (tree refl)
+{
+  start_mangling (refl);
+  write_reflection (refl);
+  return finish_mangling ();
+}
+
+/* The <template-arg> production for the constant value VAL (an
+   <expr-primary> such as "Li42E" for a scalar; symbol names of added
+   members: the hash of a literal or value token, parser.cc).  */
+
+const char *
+mangle_template_arg_string (tree val)
+{
+  start_mangling (val);
+  write_template_arg (val);
+  return finish_mangling ();
+}
+
 /* Create an identifier for the mangled name of a special component
    for belonging to TYPE.  CODE is the ABI-specified code for this
    component.  */

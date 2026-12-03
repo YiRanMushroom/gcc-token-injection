@@ -6164,7 +6164,6 @@ trees_out::lang_decl_bools (tree t, bits_out& bits)
       WB (lang->u.fn.coroutine_p);
       WB (lang->u.fn.implicit_constexpr);
       WB (lang->u.fn.escalated_p);
-      WB (lang->u.fn.added_internal);
       WB (lang->u.fn.xobj_func);
       goto lds_min;
 
@@ -6245,7 +6244,6 @@ trees_in::lang_decl_bools (tree t, bits_in& bits)
       RB (lang->u.fn.coroutine_p);
       RB (lang->u.fn.implicit_constexpr);
       RB (lang->u.fn.escalated_p);
-      RB (lang->u.fn.added_internal);
       RB (lang->u.fn.xobj_func);
       goto lds_min;
 

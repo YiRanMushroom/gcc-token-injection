@@ -6102,7 +6102,9 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 
   vec<cp_token, va_gc> *pristine
     = ((flag_proc_macro || flag_metaclass || flag_token_reflections
-	|| cp_class_final_dump_p)
+	|| cp_class_final_dump_p
+	/* The content tags of added members.  */
+	|| flag_token_injection)
        ? vec_safe_copy (buf) : NULL);
   for (run &r : runs)
     {
@@ -16224,6 +16226,465 @@ cp_dump_buffer_of (cp_token *t, cp_token **base,
   return -2;
 }
 
+/* Symbol names of added members (user decision of 2026-12-02, replacing
+   internal linkage; IMPLEMENTATION_NOTES, "Symbol names of added members",
+   has the specification).  A member that metaprogramming adds to a class
+   of the global module (its member-declaration comes from injected tokens
+   other than those the class is defined in, as -fdump-lang-class-final
+   tells added members apart) keeps its linkage, but its symbol name
+   carries the ABI tag "inj" + 16 lower-case hex digits: the FNV-1a 64-bit
+   hash of the canonical spelling of the tokens of its member-declaration.
+   Only the ABI-tag machinery carries it from there (mangle.cc; return
+   types and instantiations as for any abi_tag).  */
+
+#define ADDED_TAG_PREFIX "inj"
+#define ADDED_TAG_LEN 19
+
+/* A member-declaration being parsed: its first token, the class, the
+   index in ADDED_NOTED of the first declaration it made, whether its
+   declarations get the tag.  */
+struct added_frame { cp_token *first; tree cls; unsigned start; bool active; };
+static vec<added_frame> added_frames;
+/* The declarations made by the active member-declarations being
+   parsed.  */
+static GTY(()) vec<tree, va_gc> *added_noted;
+
+/* The index in INJECTED_BUFFERS of the injection the location LOC is in,
+   or -1 for a location of the translation unit as written.  */
+
+static int
+cp_injected_buffer_of (location_t loc)
+{
+  int d = get_discriminator_from_loc (loc);
+  if (d <= 0 || (unsigned) d > vec_safe_length (injected_buffers))
+    return -1;
+  return d - 1;
+}
+
+/* The tokens the parser saw from FIRST up to but not including LAST, as
+   they were before it saw them (through macro expansions).  */
+
+static vec<cp_token, va_gc> *
+cp_added_decl_tokens (cp_token *first, cp_token *last)
+{
+  vec<cp_token, va_gc> *r = NULL;
+  cp_token *base = NULL;
+  vec<cp_token, va_gc> *pristine = NULL;
+  for (unsigned steps = 0; first != last && ++steps < 10000000; )
+    {
+      cp_token *t = first;
+      if (t->type == CPP_SPLICE_JUMP)
+	{
+	  cp_token **nx = splice_next ? splice_next->get (t) : NULL;
+	  if (!nx)
+	    break;
+	  first = *nx;
+	  continue;
+	}
+      if (t->type == CPP_EOF)
+	break;
+      if (!base || t < base || t >= base + pristine->length ())
+	if (cp_dump_buffer_of (t, &base, &pristine) == -2)
+	  base = NULL;
+      vec_safe_push (r, base ? (*pristine)[t - base] : *t);
+      ++first;
+    }
+  return r;
+}
+
+static void cp_added_spell_token (std::string &, const cp_token *);
+
+/* Append the canonical spelling of the tokens V to OUT.  */
+
+static void
+cp_added_spell_tokens (std::string &out, vec<cp_token, va_gc> *v)
+{
+  unsigned i;
+  cp_token *tok;
+  FOR_EACH_VEC_SAFE_ELT (v, i, tok)
+    if (tok->type != CPP_EOF)
+      cp_added_spell_token (out, tok);
+}
+
+/* Append to OUT a space (unless OUT is empty) and the canonical spelling
+   of the token TOK: an identifier or keyword as spelled (UTF-8), an
+   operator or punctuator in its primary spelling (digraphs and the
+   alternative tokens such as 'and' normalized), a string literal as
+   written, a numeric or character literal (whose spelling GCC's lexer
+   does not keep) '#' and the Itanium <expr-primary> of its value, an
+   entity token '^^' and the Itanium <reflection> of its entity, a value
+   token '#' and the <template-arg> of its value.  */
+
+static void
+cp_added_spell_token (std::string &out, const cp_token *tok)
+{
+  tree v = NULL_TREE;
+  if (tok->type == CPP_PREPARSED_EXPR
+      && tok->u.value
+      && TREE_CODE (tok->u.value) == TREE_VEC)
+    {
+      /* A parse cache marker or an element token: its tokens.  */
+      cp_added_spell_tokens (out,
+			     TOKEN_SEQ_TOKENS (TREE_VEC_ELT (tok->u.value, 0)));
+      return;
+    }
+  if (!out.empty ())
+    out += ' ';
+  if (tok->tree_check_p)
+    {
+      v = tok->u.tree_check_value ? tok->u.tree_check_value->value
+	  : NULL_TREE;
+      if (v && TYPE_P (v))
+	{
+	  out += "^^ty";
+	  out += mangle_type_string (v);
+	  return;
+	}
+      if (v && DECL_P (v))
+	{
+	  tree r = build1_loc (tok->location, REFLECT_EXPR,
+			       meta_info_type_node, v);
+	  SET_REFLECT_EXPR_KIND (r, REFLECT_UNDEF);
+	  out += "^^";
+	  out += mangle_reflection_string (r);
+	  return;
+	}
+      out += cpp_type2name (tok->type, 0);
+      return;
+    }
+  if (tok->type == CPP_PREPARSED_EXPR)
+    {
+      v = tok->u.value;
+      if (v && REFLECT_EXPR_P (v))
+	{
+	  out += "^^";
+	  out += mangle_reflection_string (v);
+	  return;
+	}
+      if (v && (TREE_CODE (v) == INTEGER_CST || TREE_CODE (v) == REAL_CST
+		|| (TREE_CODE (v) == CONSTRUCTOR
+		    && CLASS_TYPE_P (TREE_TYPE (v)))))
+	{
+	  out += "#";
+	  out += mangle_template_arg_string (v);
+	  return;
+	}
+    }
+  else switch (tok->type)
+    {
+    case CPP_NAME:
+    case CPP_KEYWORD:
+      out += IDENTIFIER_POINTER (tok->u.value);
+      return;
+    default:
+      if (tok->u.value == NULL_TREE)
+	{
+	  out += cpp_type2name (tok->type, 0);
+	  return;
+	}
+      v = tok->u.value;
+      tree suffix = NULL_TREE;
+      if (TREE_CODE (v) == USERDEF_LITERAL)
+	{
+	  suffix = USERDEF_LITERAL_SUFFIX_ID (v);
+	  tree num = USERDEF_LITERAL_NUM_STRING (v);
+	  if (num && TREE_CODE (num) == STRING_CST)
+	    {
+	      /* A user-defined numeric literal keeps its spelling.  */
+	      out += TREE_STRING_POINTER (num);
+	      out += IDENTIFIER_POINTER (suffix);
+	      return;
+	    }
+	  v = USERDEF_LITERAL_VALUE (v);
+	}
+      if (TREE_CODE (v) == STRING_CST)
+	/* String tokens hold their source spelling.  */
+	out += TREE_STRING_POINTER (v);
+      else if (TREE_CODE (v) == INTEGER_CST || TREE_CODE (v) == REAL_CST)
+	{
+	  out += "#";
+	  out += mangle_template_arg_string (v);
+	}
+      else
+	break;
+      if (suffix)
+	out += IDENTIFIER_POINTER (suffix);
+      return;
+    }
+  /* Anything else (not expected in a member-declaration): GCC's
+     printing.  */
+  cxx_pretty_printer pp;
+  print_token (&pp, tok);
+  out += pp_formatted_text (&pp);
+}
+
+/* The tag for the member-declaration whose tokens run from FIRST up to
+   but not including LAST: a STRING_CST.  */
+
+static tree
+cp_added_tag_for (cp_token *first, cp_token *last)
+{
+  vec<cp_token, va_gc> *toks = cp_added_decl_tokens (first, last);
+  /* A ';' after the closing brace of a function body or of a class is not
+     part of the declaration.  */
+  unsigned n = vec_safe_length (toks);
+  if (n >= 2
+      && (*toks)[n - 1].type == CPP_SEMICOLON
+      && (*toks)[n - 2].type == CPP_CLOSE_BRACE)
+    toks->truncate (n - 1);
+  std::string s;
+  cp_added_spell_tokens (s, toks);
+  /* FNV-1a, 64 bits.  */
+  uint64_t h = HOST_WIDE_INT_UC (0xcbf29ce484222325);
+  for (unsigned char c : s)
+    {
+      h ^= c;
+      h *= HOST_WIDE_INT_UC (0x100000001b3);
+    }
+  char buf[ADDED_TAG_LEN + 1];
+  strcpy (buf, ADDED_TAG_PREFIX);
+  for (int i = 0; i < 16; ++i)
+    buf[3 + i] = "0123456789abcdef"[(h >> (60 - 4 * i)) & 15];
+  buf[ADDED_TAG_LEN] = '\0';
+  return fix_string_type (build_string (ADDED_TAG_LEN + 1, buf));
+}
+
+/* The content tag among the ABI tags in the attributes ATTRS, or null.  */
+
+static const char *
+cp_added_tag_in (tree attrs)
+{
+  for (tree a = lookup_attribute ("abi_tag", attrs); a;
+       a = lookup_attribute ("abi_tag", TREE_CHAIN (a)))
+    for (tree t = TREE_VALUE (a); t; t = TREE_CHAIN (t))
+      {
+	tree s = TREE_VALUE (t);
+	if (TREE_CODE (s) == STRING_CST
+	    && TREE_STRING_LENGTH (s) == ADDED_TAG_LEN + 1
+	    && startswith (TREE_STRING_POINTER (s), ADDED_TAG_PREFIX))
+	  return TREE_STRING_POINTER (s);
+      }
+  return NULL;
+}
+
+/* The attributes ATTRS with the tag TAG added to its ABI tags (a written
+   [[gnu::abi_tag]] keeps its tags), or with the content tag removed if TAG
+   is null.  ATTRS is not changed (it may be shared).  */
+
+static tree
+cp_added_attrs_with (tree attrs, tree tag)
+{
+  tree a = lookup_attribute ("abi_tag", attrs);
+  tree list = NULL_TREE;
+  for (tree t = a ? TREE_VALUE (a) : NULL_TREE; t; t = TREE_CHAIN (t))
+    {
+      tree s = TREE_VALUE (t);
+      if (!tag
+	  && TREE_CODE (s) == STRING_CST
+	  && TREE_STRING_LENGTH (s) == ADDED_TAG_LEN + 1
+	  && startswith (TREE_STRING_POINTER (s), ADDED_TAG_PREFIX))
+	continue;
+      list = tree_cons (TREE_PURPOSE (t), s, list);
+    }
+  if (tag)
+    list = tree_cons (NULL_TREE, tag, list);
+  list = nreverse (list);
+  attrs = remove_attribute ("abi_tag", copy_list (attrs));
+  return list ? tree_cons (abi_tag_identifier, list, attrs) : attrs;
+}
+
+/* Whether metaprogramming that adds members to the class CLS gives them
+   content tags: a named class with external linkage attached to the
+   global module.  */
+
+static bool
+cp_added_tagged_class_p (tree cls)
+{
+  if (!CLASS_TYPE_P (cls) || TYPE_UNNAMED_P (cls) || LAMBDA_TYPE_P (cls))
+    return false;
+  tree cdecl = TYPE_MAIN_DECL (cls);
+  if (decl_linkage (cdecl) != lk_external)
+    return false;
+  if (modules_p ())
+    {
+      tree o = get_originating_module_decl (cdecl);
+      if (DECL_LANG_SPECIFIC (o) && DECL_MODULE_ATTACH_P (o))
+	return false;
+    }
+  return true;
+}
+
+/* What gets the tag when the member-declaration of the class CLS being
+   parsed declared D: the FUNCTION_DECL or VAR_DECL (the pattern of a
+   template), the class or enumeration type; null for what keeps its name
+   (virtual and special member functions, data members, aliases, friends
+   declared elsewhere too).  */
+
+static tree
+cp_added_tag_target (tree d, tree cls)
+{
+  if (TREE_CODE (d) == TEMPLATE_DECL)
+    d = DECL_TEMPLATE_RESULT (d);
+  switch (TREE_CODE (d))
+    {
+    case TYPE_DECL:
+      {
+	tree t = TREE_TYPE (d);
+	if (!DECL_IMPLICIT_TYPEDEF_P (d) || DECL_SELF_REFERENCE_P (d)
+	    || !OVERLOAD_TYPE_P (t) || TYPE_UNNAMED_P (t)
+	    || LAMBDA_TYPE_P (t)
+	    || TYPE_MAIN_VARIANT (TYPE_CONTEXT (t)) != cls)
+	  return NULL_TREE;
+	return TYPE_MAIN_VARIANT (t);
+      }
+    case VAR_DECL:
+      return (DECL_CLASS_SCOPE_P (d) && DECL_CONTEXT (d) == cls
+	      ? d : NULL_TREE);
+    case FUNCTION_DECL:
+      if (DECL_ARTIFICIAL (d) || DECL_VIRTUAL_P (d)
+	  || DECL_CONSTRUCTOR_P (d) || DECL_DESTRUCTOR_P (d)
+	  || DECL_CLONED_FUNCTION_P (d))
+	return NULL_TREE;
+      if (DECL_CLASS_SCOPE_P (d))
+	{
+	  if (DECL_CONTEXT (d) != cls
+	      || (DECL_OVERLOADED_OPERATOR_IS (d, NOP_EXPR)
+		  && (copy_fn_p (d) || move_fn_p (d))))
+	    return NULL_TREE;
+	  return d;
+	}
+      /* A friend defined here (cp_parser_save_member_function_body) and
+	 declared nowhere else.  */
+      return (DECL_LANG_SPECIFIC (d) && DECL_UNIQUE_FRIEND_P (d)
+	      ? d : NULL_TREE);
+    default:
+      return NULL_TREE;
+    }
+}
+
+/* Give TARGET (from cp_added_tag_target) the tag TAG, unless it has a
+   content tag already or its symbol name has been computed.  */
+
+static void
+cp_added_attach (tree target, tree tag)
+{
+  if (TYPE_P (target))
+    {
+      for (tree v = TYPE_MAIN_VARIANT (target); v; v = TYPE_NEXT_VARIANT (v))
+	if (!cp_added_tag_in (TYPE_ATTRIBUTES (v)))
+	  TYPE_ATTRIBUTES (v) = cp_added_attrs_with (TYPE_ATTRIBUTES (v), tag);
+      return;
+    }
+  if (DECL_ASSEMBLER_NAME_SET_P (target)
+      || cp_added_tag_in (DECL_ATTRIBUTES (target)))
+    return;
+  DECL_ATTRIBUTES (target) = cp_added_attrs_with (DECL_ATTRIBUTES (target),
+						  tag);
+}
+
+/* The content tag of the member DECL, or null (-fdump-lang-class-final).  */
+
+static const char *
+cp_added_tag_of (tree decl)
+{
+  tree e = STRIP_TEMPLATE (decl);
+  if (TREE_CODE (e) == TYPE_DECL)
+    return (DECL_IMPLICIT_TYPEDEF_P (e)
+	    ? cp_added_tag_in (TYPE_ATTRIBUTES (TREE_TYPE (e))) : NULL);
+  if (VAR_OR_FUNCTION_DECL_P (e))
+    return cp_added_tag_in (DECL_ATTRIBUTES (e));
+  return NULL;
+}
+
+/* A member-declaration starts at the token FIRST.  */
+
+static void
+cp_added_frame_push (cp_token *first)
+{
+  added_frame f = { first, NULL_TREE, vec_safe_length (added_noted), false };
+  if (current_class_type && !vec_safe_is_empty (injected_buffers))
+    {
+      tree cls = TYPE_MAIN_VARIANT (current_class_type);
+      int b = cp_injected_buffer_of (first->location);
+      if (b >= 0
+	  && b != cp_injected_buffer_of (DECL_SOURCE_LOCATION
+					 (TYPE_MAIN_DECL (cls)))
+	  && cp_added_tagged_class_p (cls))
+	{
+	  f.cls = cls;
+	  f.active = true;
+	}
+    }
+  added_frames.safe_push (f);
+}
+
+/* finish_member_declaration, cp_parser_save_member_function_body: the
+   member-declaration being parsed declared DECL.  */
+
+void
+cp_added_note_decl (tree decl)
+{
+  if (!added_frames.is_empty () && added_frames.last ().active
+      && decl && decl != error_mark_node)
+    vec_safe_push (added_noted, decl);
+}
+
+/* The class or enumeration TYPE has been defined, its closing brace is
+   CLOSE: if an added member-declaration being parsed declared it, its tag
+   now (before finish_struct names its virtual table), from the tokens up
+   to the brace.  */
+
+static void
+cp_added_type_defined (tree type, cp_token *close)
+{
+  if (!close || type == error_mark_node || added_frames.is_empty ()
+      || !added_frames.last ().active)
+    return;
+  added_frame &f = added_frames.last ();
+  tree tdecl = TYPE_MAIN_DECL (type);
+  for (unsigned i = f.start; i < vec_safe_length (added_noted); ++i)
+    if (STRIP_TEMPLATE ((*added_noted)[i]) == tdecl)
+      {
+	if (tree t = cp_added_tag_target (tdecl, f.cls))
+	  cp_added_attach (t, cp_added_tag_for (f.first, close + 1));
+	return;
+      }
+}
+
+/* The member-declaration that started at the token FIRST of the innermost
+   frame ends before the token LAST: tag what it declared.  */
+
+static void
+cp_added_frame_end (cp_token *last)
+{
+  added_frame f = added_frames.pop ();
+  if (!f.active)
+    return;
+  tree tag = NULL_TREE;
+  for (unsigned i = f.start; i < vec_safe_length (added_noted); ++i)
+    if (tree t = cp_added_tag_target ((*added_noted)[i], f.cls))
+      {
+	if (!tag)
+	  tag = cp_added_tag_for (f.first, last);
+	cp_added_attach (t, tag);
+      }
+  vec_safe_truncate (added_noted, f.start);
+}
+
+/* finish_struct_1 (T): an added member function that turned out to be
+   virtual (an overrider) has no content tag.  */
+
+void
+cp_added_tags_check_virtual (tree t)
+{
+  for (tree d = TYPE_FIELDS (t); d; d = DECL_CHAIN (d))
+    if (TREE_CODE (d) == FUNCTION_DECL
+	&& DECL_VIRTUAL_P (d)
+	&& cp_added_tag_in (DECL_ATTRIBUTES (d)))
+      DECL_ATTRIBUTES (d) = cp_added_attrs_with (DECL_ATTRIBUTES (d),
+						 NULL_TREE);
+}
+
 /* finish_member_declaration: DECL is a member of current_class_type,
    declared by the member-declaration being parsed (if any).  */
 
@@ -16659,9 +17120,8 @@ cp_dump_print_member (pretty_printer *pp, tree decl, dump_member *m,
       notes = std::string (pp_formatted_text (&np))
 	      + (notes.empty () ? "" : "; ") + notes;
     }
-  if (TREE_CODE (e) == FUNCTION_DECL && DECL_LANG_SPECIFIC (e)
-      && DECL_ADDED_INTERNAL_P (e))
-    notes += notes.empty () ? "internal linkage" : "; internal linkage";
+  if (const char *tag = cp_added_tag_of (decl))
+    notes += std::string (notes.empty () ? "" : "; ") + "tag " + tag;
   while (!text.empty () && text.back () == '\n')
     text.pop_back ();
   for (size_t s = 0; s <= text.size (); )
@@ -36936,7 +37396,10 @@ cp_parser_enum_specifier (cp_parser* parser)
 	}
 
       /* Consume the final '}'.  */
-      braces.require_close (parser);
+      cp_token *enum_close = braces.require_close (parser);
+      /* An added enumeration: its content tag.  */
+      if (flag_token_injection)
+	cp_added_type_defined (type, enum_close);
 
       if (scoped_enum_p)
 	finish_scope ();
@@ -47099,146 +47562,6 @@ cp_finish_complete_class_addition (tree cls, tree saved_fields,
     }
 }
 
-/* Linkage of added member functions (user decision of 2026-12-02; see
-   "Linkage of added member functions" in IMPLEMENTATION_NOTES.md).  A
-   non-virtual member function that metaprogramming adds to a class (its
-   declaration comes from injected tokens other than those that define the
-   class) is modelled on a free function declared next to the class: if
-   the class has external linkage and is attached to the global module, the
-   added function has internal linkage, so translation units may add
-   different ones; in the purview of a named module nothing changes.  */
-
-/* The functions given internal linkage, for
-   cp_check_added_functions_defined.  */
-static GTY(()) vec<tree, va_gc> *added_internal_fns;
-
-/* The index in INJECTED_BUFFERS of the injection the location LOC is in,
-   or -1 for a location of the translation unit as written.  */
-
-static int
-cp_injected_buffer_of (location_t loc)
-{
-  int d = get_discriminator_from_loc (loc);
-  if (d <= 0 || (unsigned) d > vec_safe_length (injected_buffers))
-    return -1;
-  return d - 1;
-}
-
-/* Whether the member (or friend) DECL of CLS was added to it: declared by
-   injected tokens other than those that define CLS (as -fdump-lang-
-   class-final tells added members apart).  */
-
-static bool
-cp_added_to_class_p (tree decl, tree cls)
-{
-  int b = cp_injected_buffer_of (DECL_SOURCE_LOCATION (decl));
-  return (b >= 0
-	  && b != cp_injected_buffer_of (DECL_SOURCE_LOCATION
-					 (TYPE_MAIN_DECL (cls))));
-}
-
-/* Give the added function FN (a FUNCTION_DECL, or the TEMPLATE_DECL of a
-   member function template) internal linkage, as grokfndecl does for the
-   members of a class without linkage: what it declares inline is then not
-   COMDAT, its static local variables and local classes are local too.  */
-
-static void
-cp_make_added_internal (tree fn)
-{
-  if (TREE_CODE (fn) == TEMPLATE_DECL)
-    {
-      TREE_PUBLIC (fn) = 0;
-      fn = DECL_TEMPLATE_RESULT (fn);
-    }
-  DECL_ADDED_INTERNAL_P (fn) = 1;
-  TREE_PUBLIC (fn) = 0;
-  DECL_COMDAT (fn) = 0;
-  DECL_WEAK (fn) = 0;
-  DECL_INTERFACE_KNOWN (fn) = 1;
-  DECL_NOT_REALLY_EXTERN (fn) = 1;
-  vec_safe_push (added_internal_fns, fn);
-}
-
-/* Whether the function FN, added to a class, gets internal linkage: not a
-   virtual function (also an overrider), not a constructor, destructor or
-   copy or move assignment operator (special member functions decide the
-   class's properties and keep its linkage), not compiler-generated.  */
-
-static bool
-cp_added_internal_candidate_p (tree fn)
-{
-  return (TREE_CODE (fn) == FUNCTION_DECL
-	  && DECL_LANG_SPECIFIC (fn)
-	  && !DECL_ADDED_INTERNAL_P (fn)
-	  && TREE_PUBLIC (fn)
-	  && !DECL_ARTIFICIAL (fn)
-	  && !DECL_VIRTUAL_P (fn)
-	  && !DECL_CONSTRUCTOR_P (fn)
-	  && !DECL_DESTRUCTOR_P (fn)
-	  && !DECL_CLONED_FUNCTION_P (fn)
-	  && !(DECL_OVERLOADED_OPERATOR_IS (fn, NOP_EXPR)
-	       && (copy_fn_p (fn) || move_fn_p (fn))));
-}
-
-/* The class CLS is complete (finish_struct_1), or members have just been
-   added to the complete class CLS: give the functions added to it
-   internal linkage if CLS has external linkage and is attached to the
-   global module.  Hidden friends defined in the added tokens too.  */
-
-void
-cp_added_member_linkage (tree cls)
-{
-  if (!flag_token_injection || vec_safe_is_empty (injected_buffers))
-    return;
-  cls = TYPE_MAIN_VARIANT (cls);
-  tree cdecl = TYPE_MAIN_DECL (cls);
-  if (!CLASS_TYPE_P (cls)
-      || decl_linkage (cdecl) != lk_external
-      || (DECL_LANG_SPECIFIC (cdecl) && DECL_MODULE_ATTACH_P (cdecl)))
-    return;
-  for (tree d = TYPE_FIELDS (cls); d; d = DECL_CHAIN (d))
-    if (cp_added_internal_candidate_p (STRIP_TEMPLATE (d))
-	&& cp_added_to_class_p (d, cls))
-      cp_make_added_internal (d);
-  for (tree l = DECL_FRIENDLIST (cdecl); l; l = TREE_CHAIN (l))
-    for (tree f = FRIEND_DECLS (l); f; f = TREE_CHAIN (f))
-      {
-	tree d = TREE_VALUE (f);
-	tree fn = STRIP_TEMPLATE (d);
-	/* Defined in the class: a declaration of the friend before the
-	   class keeps the location (and the linkage) of that one.  */
-	if (cp_added_internal_candidate_p (fn)
-	    && (DECL_PENDING_INLINE_P (fn) || DECL_INITIAL (fn))
-	    && cp_added_to_class_p (d, cls))
-	  cp_make_added_internal (d);
-      }
-}
-
-/* At the end of the translation unit: an added function with internal
-   linkage that is odr-used must be defined here.  */
-
-void
-cp_check_added_functions_defined (void)
-{
-  for (tree fn : added_internal_fns)
-    if (DECL_ODR_USED (fn)
-	&& !DECL_INITIAL (fn)
-	&& !DECL_PENDING_INLINE_P (fn)
-	&& !DECL_DELETED_FN (fn)
-	&& !DECL_DEFAULTED_FN (fn)
-	&& !warning_suppressed_p (fn, OPT_Wunused))
-      {
-	auto_diagnostic_group d;
-	if (pedwarn (DECL_SOURCE_LOCATION (fn), 0,
-		     "%q#D used but never defined", fn))
-	  inform (DECL_SOURCE_LOCATION (fn), "a member function added to a "
-		  "class by metaprogramming has internal linkage: it must be "
-		  "defined in each translation unit that uses it");
-	/* Not again in check_global_declaration.  */
-	suppress_warning (fn, OPT_Wunused);
-      }
-}
-
 /* queue_injection (^^CLS, SEQ) from a consteval block (LOC: the call), or
    add_members / queue_injection (cls, ...) from a metafunction run on the
    complete class CLS: parse SEQ as members added to CLS
@@ -47289,8 +47612,6 @@ cp_inject_into_named_class (tree cls, tree seq, location_t loc)
       cp_parser_require_end_of_injection (p);
       complete_addition_target = saved_target;
       cp_finish_complete_class_addition (cls, saved_fields, saved_last);
-      /* The functions it added: internal linkage.  */
-      cp_added_member_linkage (cls);
     }
 
   TYPE_BEING_DEFINED (cls) = 0;
@@ -47482,6 +47803,9 @@ cp_parser_class_specifier (cp_parser* parser)
   /* Look for trailing attributes to apply to this class.  */
   if (cp_parser_allow_gnu_extensions_p (parser))
     attributes = cp_parser_gnu_attributes_opt (parser);
+  /* An added class: its content tag.  */
+  if (flag_token_injection)
+    cp_added_type_defined (type, closing_brace);
   if (type != error_mark_node)
     {
       type = finish_struct (type, attributes);
@@ -48674,19 +48998,26 @@ static void cp_parser_member_declaration_1 (cp_parser *);
 static void
 cp_parser_member_declaration (cp_parser* parser)
 {
-  if (!cp_class_final_dump_p)
+  if (!cp_class_final_dump_p && !flag_token_injection)
     {
       cp_parser_member_declaration_1 (parser);
       return;
     }
   /* -fdump-lang-class-final: the members declared get the tokens of the
      member-declaration.  */
-  dump_frames.safe_push ({ parser->lexer->next_token,
-			   current_class_type
-			   ? TYPE_MAIN_VARIANT (current_class_type)
-			   : NULL_TREE });
+  if (cp_class_final_dump_p)
+    dump_frames.safe_push ({ parser->lexer->next_token,
+			     current_class_type
+			     ? TYPE_MAIN_VARIANT (current_class_type)
+			     : NULL_TREE });
+  /* Added members: the content tags of their symbol names.  */
+  if (flag_token_injection)
+    cp_added_frame_push (parser->lexer->next_token);
   cp_parser_member_declaration_1 (parser);
-  cp_dump_frame_end (parser->lexer->next_token);
+  if (flag_token_injection)
+    cp_added_frame_end (parser->lexer->next_token);
+  if (cp_class_final_dump_p)
+    cp_dump_frame_end (parser->lexer->next_token);
 }
 
 static void
@@ -54815,6 +55146,9 @@ cp_parser_save_member_function_body (cp_parser* parser,
   fn = grokmethod (decl_specifiers, declarator, attributes);
   cp_finalize_omp_declare_simd (parser, fn);
   cp_finalize_oacc_routine (parser, fn, true);
+  /* A hidden friend defined in an added member-declaration.  */
+  if (flag_token_injection)
+    cp_added_note_decl (fn);
   /* If something went badly wrong, bail out now.  */
   if (fn == error_mark_node)
     {

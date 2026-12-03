@@ -4340,6 +4340,9 @@ finish_member_declaration (tree decl)
 
   if (cp_class_final_dump_p)
     cp_dump_class_member (decl);
+  /* Symbol names of added members (parser.cc).  */
+  if (flag_token_injection)
+    cp_added_note_decl (decl);
 
   /* Don't add decls after definition.  */
   gcc_assert (TYPE_BEING_DEFINED (current_class_type)

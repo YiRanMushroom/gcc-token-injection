@@ -188,11 +188,6 @@ cxx_warn_unused_global_decl (const_tree decl)
 {
   if (TREE_CODE (decl) == FUNCTION_DECL && DECL_DECLARED_INLINE_P (decl))
     return false;
-  /* A member function added by metaprogramming has internal linkage only
-     so that translation units may differ; it is not "static".  */
-  if (TREE_CODE (decl) == FUNCTION_DECL && DECL_LANG_SPECIFIC (decl)
-      && DECL_ADDED_INTERNAL_P (decl))
-    return false;
   if (DECL_IN_SYSTEM_HEADER (decl))
     return false;
 

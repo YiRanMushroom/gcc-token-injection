@@ -8223,9 +8223,10 @@ finish_struct_1 (tree t)
   if (flag_token_injection)
     cp_check_added_base_inits (t);
 
-  /* Member functions added by metaprogramming: internal linkage.  */
+  /* Added member functions that turned out to be virtual (overriders)
+     do not keep the content tag of their symbol names.  */
   if (flag_token_injection)
-    cp_added_member_linkage (t);
+    cp_added_tags_check_virtual (t);
 }
 
 /* When T was built up, the member declarations were added in reverse

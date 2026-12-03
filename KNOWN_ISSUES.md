@@ -2466,3 +2466,42 @@ members, specializations, default arguments").
      `initializer_tokens_of` of imported entities throw ("function has no
      body written in this translation unit", "the initializer is not
      recorded"), as 256 says for the X1 tables.
+460. **A tagged nested type inside another class's layout**: an added
+     nested class or enumeration carries its content tag, but a class
+     that has it as a non-static data member (or a base, or a template
+     argument of one) does not inherit the tag, so two translation units
+     whose `S::Node` differ silently disagree on that class: an ODR
+     violation, no diagnostic required (the known hole of ABI tags;
+     `-Wabi-tag` warns about it, off by default). IMPLEMENTATION_NOTES,
+     "Symbol names of added members".
+461. **Content tags that another compiler cannot reproduce**: numeric and
+     character literals are hashed by value and type, not spelling;
+     imaginary and `__float128` literals, GNU keyword spellings, entity
+     tokens with unsettled reflection manglings (annotations, whose index
+     is translation-unit-order dependent, token sequences, data member
+     specifications, structured bindings) and value tokens other than
+     integers, floating values, class values and reflections are hashed
+     in GCC-specific forms. The list is in IMPLEMENTATION_NOTES,
+     "Specification of the hash".
+462. **A member whose symbol name was computed before its
+     member-declaration ended** keeps the untagged name (the tag is
+     attached at the end of the member-declaration, or at the closing
+     brace of a nested class); nothing in the tests does this, and no
+     diagnostic is given if something does.
+463. **Local classes are not tagged**: a class local to an inline
+     function has no linkage, but its member functions are emitted
+     COMDAT under names that contain the function; members added to it
+     differently in two translation units are an ODR violation as before.
+464. **Explicit instantiation does not emit members injected while the
+     specialization is instantiated** (a consteval block of a class
+     template): they are not template instantiations
+     (`do_type_instantiation` skips them); a use emits them. Found while
+     testing the content tags; not caused by them.
+465. **`static inline` data members injected while a class template is
+     instantiated** are rejected ("'inline' specifier invalid for variable
+     'count' declared at block scope"): the tokens are parsed in the
+     context of the consteval block. Found while testing the content tags;
+     not caused by them.
+466. **One tag per member-declaration**: `static int a = 1, b = 2;` added
+     gives `a` and `b` the tag of the whole member-declaration, so changing
+     `b`'s initializer changes `a`'s symbol name too.
