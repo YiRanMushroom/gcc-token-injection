@@ -41,7 +41,7 @@ consteval decorator_result sees_two(info p) {
   if (count(p) != 2) throw "annotate is not visible to the next decorator";
   return keep();
 }
-@sees_two @add_b [[=A{4}]] int h();
+@add_b @sees_two [[=A{4}]] int h();
 static_assert(count(^^h) == 2);
 
 // On a class, with members added.

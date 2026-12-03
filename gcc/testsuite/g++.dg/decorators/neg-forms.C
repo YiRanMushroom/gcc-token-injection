@@ -41,14 +41,14 @@ static_assert(sizeof(Tmpl<int>) == 2 * sizeof(int));
 @one_int template <class T> struct Whole { };
 static_assert(sizeof(Whole<int>) == sizeof(int));
 
-// Explicit and partial specializations are class definitions too.
+// Explicit specializations are class definitions too; decorators on a
+// partial specialization are not supported yet (partial-spec-neg.C).
 template <class T> struct Primary { };
 template <>
 @one_int struct Primary<int> { };
 template <class T>
-@one_int struct Primary<T*> { };
+@one_int struct Primary<T*> { };		// { dg-error "decorators on a partial specialization are not supported yet" }
 static_assert(sizeof(Primary<int>) == sizeof(int));
-static_assert(sizeof(Primary<int*>) == sizeof(int));
 
 // Variables, function and variable templates with the decorator after the
 // template-head (exit-variable.C, exit-fn-template.C, exit-var-template.C),

@@ -2635,6 +2635,34 @@ the lookup mark, also through other expansions), 186 (resolved in blocks).
      a template that is not instantiated gets none, also for errors that
      do not depend on a template argument (a misspelled macro name).
 
+## Specializations of decorated templates (2026-12-02)
+
+520. **An explicit specialization of a member of a class template**
+     (`template <> int S<char>::m() { ... }`) is not an independent entity:
+     the decorators written on the member in the class template run on
+     `S<char>::m` when `S<char>` is implicitly instantiated (which declaring
+     the specialization requires); the explicit specialization only gives
+     the definition. The independence rule (user decision 续三十一) is
+     implemented for explicit specializations of class, function and
+     variable templates, and of member templates
+     (`template <> template <> int Q<int>::h<char>(char)`: h's decorators
+     do not run for it).
+521. **replace and discard from the decorators of an explicit
+     specialization** are refused by the existing checks ("cannot replace
+     'A<long>': its declaration cannot be discarded here", "'discard':
+     'A<short>' cannot be unbound from its scope"); an ordinary class or
+     function could be replaced or discarded.
+522. **A class template decorated only before its template-head, imported
+     from a module**: whether it was decorated is not streamed (only its
+     on_instantiation metafunctions and its decorators after the
+     template-head are), so a partial specialization of it in the importer
+     is not refused.
+523. **A range-for over `annotations_of(^^X)` in a consteval function**
+     sees the annotations X had when the function was defined, not those
+     added since (an indexed loop over a local copy,
+     `auto v = annotations_of(^^X);`, sees the current ones). Found while
+     writing `decorators/explicit-spec.C`; not investigated.
+
 ## Replace at instantiation (2026-12-02)
 
 Rules: IMPLEMENTATION_NOTES "Replace at instantiation". Item 445 is

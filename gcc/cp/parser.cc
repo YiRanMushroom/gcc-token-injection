@@ -43621,8 +43621,8 @@ pop_injected_parms (void)
    @E1 ... @En declaration: each Ei is called with a reflection of the
    entity that the declaration declares and returns a
    std::meta::decorator_result.  There is no prototype: the decorators run
-   on the real entity while it is still open, En first (a(b(decl)), as in
-   Python), and what they do takes effect at once:
+   on the real entity while it is still open, in the order written (E1
+   first), and what they do takes effect at once:
      a class      at the closing brace of its member-specification, before
 		  it is completed (cp_decorated_class_closing), followed by
 		  the work queue of the class (on_class_completing,
@@ -44720,7 +44720,8 @@ cp_parser_decorator (cp_parser *parser)
 }
 
 /* Parse the decorators @E ... before a declaration.  Returns them in the
-   order of application (the last one written first).  */
+   order of application, which is the order in which they are written
+   (user decision: `@a @b @c D' runs a, then b, then c).  */
 
 static tree
 cp_parser_decorators (cp_parser *parser)
@@ -44730,7 +44731,7 @@ cp_parser_decorators (cp_parser *parser)
     vec_safe_push (v, cp_parser_decorator (parser));
   tree r = make_tree_vec (v->length ());
   for (unsigned i = 0; i < v->length (); ++i)
-    TREE_VEC_ELT (r, i) = (*v)[v->length () - 1 - i];
+    TREE_VEC_ELT (r, i) = (*v)[i];
   return r;
 }
 
@@ -45679,6 +45680,93 @@ static GTY(()) hash_set<tree> *decorated_class_templates;
    is an ordinary class template).  Value: TREE_LIST (decorators,
    location).  */
 static GTY(()) hash_map<tree, tree> *decorated_class_specs;
+
+/* Specializations and decorators (user decision 续三十一): an explicit
+   specialization of a decorated template is an entity of its own, which
+   none of the template's decorators and hooks reach; partial
+   specializations of a decorated class template, and decorators written
+   on a partial specialization, are not supported yet.  */
+
+/* Class templates (most general) whose decorators before the
+   template-head have run.  */
+static GTY(()) hash_set<tree> *decorated_whole_templates;
+/* Partial specializations (their types) already reported.  */
+static GTY(()) hash_set<tree> *decorated_partials_reported;
+
+/* Whether T is the class of a partial specialization.  */
+
+static bool
+cp_partial_spec_type_p (tree t)
+{
+  return (t && TYPE_P (t) && CLASS_TYPE_P (t)
+	  && CLASSTYPE_TEMPLATE_INFO (t)
+	  && CLASSTYPE_TEMPLATE_SPECIALIZATION (t)
+	  && uses_template_parms (CLASSTYPE_TI_ARGS (t)));
+}
+
+/* Whether the class template TMPL (most general) is decorated: decorators
+   before or after its template-head, on_instantiation metafunctions.  */
+
+static bool
+cp_decorated_class_template_decorated_p (tree tmpl)
+{
+  return ((decorated_whole_templates
+	   && decorated_whole_templates->contains (tmpl))
+	  || (decorated_on_instantiation
+	      && decorated_on_instantiation->get (tmpl))
+	  || (decorated_class_specs
+	      && decorated_class_specs->get (TYPE_MAIN_VARIANT
+					     (TREE_TYPE (tmpl)))));
+}
+
+/* TYPE, a partial specialization, of the decorated template TMPL: an
+   error at it (LOC, once), a note at NOTE_LOC (where TMPL was decorated)
+   or at TMPL.  */
+
+static void
+cp_decorated_partial_error (tree type, tree tmpl, location_t loc,
+			    location_t note_loc = UNKNOWN_LOCATION)
+{
+  if (!decorated_partials_reported)
+    decorated_partials_reported = hash_set<tree>::create_ggc (8);
+  if (decorated_partials_reported->add (TYPE_MAIN_VARIANT (type)))
+    return;
+  auto_diagnostic_group d;
+  error_at (loc, "partial specializations of a decorated template are not "
+	    "supported yet");
+  inform (note_loc != UNKNOWN_LOCATION ? note_loc
+	  : DECL_SOURCE_LOCATION (tmpl), "%qD is decorated", tmpl);
+}
+
+/* TYPE (declared at LOC) is the class of a declaration after a
+   template-head: an error if it is a partial specialization of a
+   decorated class template.  */
+
+static void
+cp_decorated_check_partial (tree type, location_t loc)
+{
+  if (!cp_partial_spec_type_p (type)
+      || TREE_CODE (CLASSTYPE_TI_TEMPLATE (type)) != TEMPLATE_DECL)
+    return;
+  tree tmpl = most_general_template (CLASSTYPE_TI_TEMPLATE (type));
+  if (tmpl && cp_decorated_class_template_decorated_p (tmpl))
+    cp_decorated_partial_error (type, tmpl, loc);
+}
+
+/* The class template TMPL (most general) has just been decorated (at
+   LOC): an error at each of its partial specializations declared
+   before.  */
+
+static void
+cp_decorated_check_partials (tree tmpl, location_t loc)
+{
+  for (tree t = DECL_TEMPLATE_SPECIALIZATIONS (tmpl); t; t = TREE_CHAIN (t))
+    if (tree type = TREE_TYPE (t))
+      if (cp_partial_spec_type_p (type))
+	cp_decorated_partial_error (type, tmpl,
+				    DECL_SOURCE_LOCATION
+				      (TYPE_MAIN_DECL (type)), loc);
+}
 /* Complete the class type T (a main variant) if it is an implicit
    specialization of a class template with void decorators that is not
    complete yet, so that its decorators have run (and what they inject is
@@ -46860,7 +46948,9 @@ cp_decorated_class_instantiated (tree type)
    macros of EXPRS are expanded on TARGET, their attributes applied to it
    and their queue_injection calls applied (cp_decorator_apply_open, what
    waits into *THENS); returns the metafunction decorators of EXPRS and of
-   the expansions, in the order of application.  */
+   the expansions, in the order of application (written order, an
+   expansion in place of its macro).  The macros are expanded first, in
+   written order, before any metafunction decorator runs.  */
 
 static void cp_decorator_expand (cp_parser *, tree, tree, location_t, int,
 				 bool, vec<tree, va_gc> **,
@@ -46880,12 +46970,12 @@ cp_decorators_expand_macros (cp_parser *parser, int where, tree exprs,
   vec<cp_token, va_gc> *attrs = NULL;
   auto_vec<decorator_op> mops;
   temp_override<vec<decorator_op> *> om (decorator_macro_ops, &mops);
-  for (int i = TREE_VEC_LENGTH (exprs); i-- > 0;)
+  for (int i = 0; i < TREE_VEC_LENGTH (exprs); ++i)
     cp_decorator_expand (parser, TREE_VEC_ELT (exprs, i), target, loc, 0,
 			 false, &final, &attrs);
   tree fexprs = make_tree_vec (vec_safe_length (final));
   for (unsigned i = 0; i < vec_safe_length (final); ++i)
-    TREE_VEC_ELT (fexprs, i) = (*final)[vec_safe_length (final) - 1 - i];
+    TREE_VEC_ELT (fexprs, i) = (*final)[i];
   vec_safe_push (decorator_roots, fexprs);
   if (attrs)
     {
@@ -46934,6 +47024,20 @@ cp_decorators_run (cp_parser *parser, decorator_pending *p, tree entity)
   tree target = cp_decorated_target (entity);
   p->entity = target;
   location_t loc = p->loc;
+  if (cp_partial_spec_type_p (target))
+    {
+      error_at (loc, "decorators on a partial specialization are not "
+		"supported yet");
+      return;
+    }
+  if (TREE_CODE (target) == TEMPLATE_DECL && DECL_CLASS_TEMPLATE_P (target)
+      && PRIMARY_TEMPLATE_P (target))
+    {
+      if (!decorated_whole_templates)
+	decorated_whole_templates = hash_set<tree>::create_ggc (16);
+      decorated_whole_templates->add (target);
+      cp_decorated_check_partials (target, loc);
+    }
   location_t saved_loc = input_location;
   temp_override<decorator_pending *> running (decorators_running, p);
   ++function_depth;
@@ -48468,7 +48572,8 @@ cp_parse_replacement (cp_parser *parser, decorator_pending *p)
     cp_dump_record ("replace", "replace", old, loc,
 		    TOKEN_SEQ_TOKENS (p->replace_tokens), NULL, NULL);
   /* Decorators written on the first declaration of the replacement come
-     first (they are the nearest), then those that had not run.  */
+     first, in written order, then those of the replaced declaration that
+     had not run (written after the replacing one).  */
   tree exprs = p->replace_rest;
   if (cp_parser_decorator_next_p (parser))
     {
@@ -56178,6 +56283,7 @@ cp_parser_single_declaration (cp_parser* parser,
   /* X2: the decorators of an explicit specialization of a class template,
      which is a class like any other.  */
   decorator_pending spec_decorators = {};
+  bool spec_class = false;
   decorator_pending *saved_pending = decorator_pending_decl;
   location_t tmpl_loc = UNKNOWN_LOCATION;
 
@@ -56205,11 +56311,15 @@ cp_parser_single_declaration (cp_parser* parser,
 		      "implemented yet");
 	    TREE_VEC_ELT (exprs, i) = error_mark_node;
 	  }
-      if (cp_parser_next_is_class_key (parser)
-	  && explicit_specialization_p && TREE_VEC_LENGTH (exprs))
+      if (explicit_specialization_p && TREE_VEC_LENGTH (exprs))
 	{
-	  /* Its decorators run on it at its closing brace
-	     (cp_decorated_class_closing).  */
+	  /* An explicit specialization is an entity of its own: its
+	     decorators run on it as on a class, function or variable that
+	     is not a template, a class at its closing brace
+	     (cp_decorated_class_closing), a function or variable where
+	     cp_parser_init_declarator or the function definition takes
+	     them.  */
+	  spec_class = cp_parser_next_is_class_key (parser);
 	  vec_safe_push (decorator_roots, exprs);
 	  spec_decorators.exprs = exprs;
 	  spec_decorators.loc = loc;
@@ -56249,7 +56359,7 @@ cp_parser_single_declaration (cp_parser* parser,
 				 | CP_PARSER_FLAGS_TYPENAME_OPTIONAL),
 				&decl_specifiers,
 				&declares_class_or_enum);
-  if (spec_decorators.exprs)
+  if (spec_decorators.exprs && spec_class)
     {
       decorator_pending_decl = saved_pending;
       if (!spec_decorators.entity)
@@ -56265,7 +56375,10 @@ cp_parser_single_declaration (cp_parser* parser,
 	 -fdecorator-eager-instantiation, specializations are completed
 	 where they are named (cp_decorated_complete_args).  */
       tree type = decl_specifiers.type;
-      if (type && CLASS_TYPE_P (type)
+      if (cp_partial_spec_type_p (type))
+	error_at (tmpl_loc, "decorators on a partial specialization are not "
+		  "supported yet");
+      else if (type && CLASS_TYPE_P (type)
 	  && CLASSTYPE_TEMPLATE_INFO (type)
 	  && TREE_CODE (CLASSTYPE_TI_TEMPLATE (type)) == TEMPLATE_DECL)
 	{
@@ -56279,6 +56392,9 @@ cp_parser_single_declaration (cp_parser* parser,
 				      build_tree_list (tmpl_class_specs,
 						       size_int (tmpl_loc)));
 	  cp_template_mark_note (type);
+	  cp_decorated_check_partials (most_general_template
+				       (CLASSTYPE_TI_TEMPLATE (type)),
+				       tmpl_loc);
 	}
       decorator_roots->pop ();
     }
@@ -56355,6 +56471,10 @@ cp_parser_single_declaration (cp_parser* parser,
 	}
     }
 
+  if (declares_class_or_enum && !explicit_specialization_p)
+    cp_decorated_check_partial (decl_specifiers.type,
+				decl_spec_token_start->location);
+
   /* Complain about missing 'typename' or other invalid type names.  */
   if (!decl_specifiers.any_type_specifiers_p
       && cp_parser_parse_and_diagnose_invalid_type_name (parser))
@@ -56424,6 +56544,17 @@ cp_parser_single_declaration (cp_parser* parser,
   parser->object_scope = NULL_TREE;
 
   cp_finalize_omp_declare_simd (parser, &odsd);
+
+  if (spec_decorators.exprs && !spec_class)
+    {
+      decorator_pending_decl = saved_pending;
+      if (!spec_decorators.entity)
+	error_at (spec_decorators.loc, "a decorated explicit specialization "
+		  "must declare a class, a function or a variable");
+      --decorator_fin_hold;
+      cp_fin_drain (parser);
+      decorator_roots->pop ();
+    }
 
   if (tmpl_decorators)
     {

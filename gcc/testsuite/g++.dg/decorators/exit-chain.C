@@ -1,4 +1,4 @@
-// @value_check @value: value runs first and replaces the class
+// @value @value_check: value runs first and replaces the class
 // (std::meta::replace); value_check, which has not run yet, runs on the new
 // class at its closing brace, checks it and keeps it.
 // { dg-do run }
@@ -52,7 +52,7 @@ consteval std::meta::decorator_result value_check(std::meta::info proto) {
   return std::meta::keep();
 }
 
-@value_check @value struct Money {
+@value @value_check struct Money {
   long cents;
   int currency;
 };

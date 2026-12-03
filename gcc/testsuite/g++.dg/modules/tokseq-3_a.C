@@ -53,7 +53,7 @@ export consteval seq value_is(seq args, info target) {
 
 // A class decorated / modified in the exporting module.
 export struct Extra { int e = 5; virtual int ev() const { return e; } };
-export @count @add_z struct Mod {
+export @add_z @count struct Mod {
   int x = 1;
   @dropped int gone = 2;
   consteval {
