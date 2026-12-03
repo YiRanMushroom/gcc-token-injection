@@ -9890,6 +9890,21 @@ extern struct tinst_level *cp_lookup_mark_level;
 extern bool cp_lookup_mark_active_p ();
 extern void cp_lookup_mark_now (unsigned *, unsigned *);
 extern void cp_note_revealed_decl (tree);
+/* A lookup mark: what the namespaces contained at one point of the
+   translation unit.  Take one with cp_lookup_mark_take where code is
+   written; later (at an instantiation), while a cp_lookup_mark_scope made
+   from it lives, unqualified and namespace-qualified lookups made at the
+   then current instantiation level see only what was declared before the
+   mark (argument-dependent lookup is not limited).  A mark with uid 0
+   limits nothing.  Any parse of tokens can be wrapped in such a scope.  */
+struct cp_lookup_mark { unsigned uid, modules; };
+inline cp_lookup_mark
+cp_lookup_mark_take ()
+{
+  cp_lookup_mark m;
+  cp_lookup_mark_now (&m.uid, &m.modules);
+  return m;
+}
 /* Sets the lookup mark for its lifetime (none if UID is 0).  */
 struct cp_lookup_mark_scope
 {
@@ -9903,6 +9918,8 @@ struct cp_lookup_mark_scope
     cp_lookup_mark_modules = modules;
     cp_lookup_mark_level = current_instantiation ();
   }
+  cp_lookup_mark_scope (cp_lookup_mark m)
+    : cp_lookup_mark_scope (m.uid, m.modules) { }
   ~cp_lookup_mark_scope ()
   {
     cp_lookup_mark_uid = saved_uid;
