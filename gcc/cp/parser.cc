@@ -47295,11 +47295,11 @@ cp_decorators_expand_macros (cp_parser *parser, int where, tree exprs,
 static tree cp_replace_name (tree);
 
 /* Whether the declaration of TARGET (cp_decorated_target form) whose
-   decorators run is its definition, for replace (rule 6 of adversarial
-   round 1): not a function declared without a body at namespace or block
-   scope, a variable declared `extern' without an initializer there, a
-   class or an enumeration that is only declared.  Members are declared
-   once, in their class.  */
+   decorators run is its definition (rule 6 of adversarial round 1; used
+   by set_initializer, KNOWN_ISSUES 560): not a function declared without a
+   body at namespace or block scope, a variable declared `extern' without
+   an initializer there, a class or an enumeration that is only declared.
+   Members are declared once, in their class.  */
 
 static bool
 cp_decorated_defining_p (tree target)
@@ -47382,18 +47382,6 @@ cp_discard_allowed_p (tree target, location_t loc, int uid_mark)
       return false;
     }
   return true;
-}
-
-/* Rule 6 of adversarial round 1: whether the declaration whose decorators
-   run now is a redeclaration of the entity KEY (own_key form), which they
-   may not change.  */
-
-bool
-cp_decorated_redeclaration_p (tree key)
-{
-  decorator_pending *p = decorators_running;
-  return (p && p->uid_mark && key && DECL_P (key)
-	  && (int) DECL_UID (key) < p->uid_mark);
 }
 
 /* Run the decorators of P on ENTITY, the entity that the decorated
@@ -47494,14 +47482,9 @@ cp_decorators_run (cp_parser *parser, decorator_pending *p, tree entity)
 	      break;
 	    }
 	  queued = cp_ops_to_list (ops, queued);
-	  /* Only at the first declaration that is also the definition
-	     (rule 6); cp_replace_discard checks the first.  */
-	  if (!cp_decorated_defining_p (target))
-	    {
-	      error_at (loc, "cannot replace %qE: this declaration is not its "
-			"definition", cp_replace_name (target));
-	      break;
-	    }
+	  /* Only at the first declaration (cp_replace_discard).  Rule 6 of
+	     adversarial round 1 would also require the definition; that
+	     conflicts with tested uses (KNOWN_ISSUES 560).  */
 	  if (!cp_replace_discard (target, loc, p->uid_mark))
 	    break;
 	  tree rest = make_tree_vec (TREE_VEC_LENGTH (exprs) - i - 1);

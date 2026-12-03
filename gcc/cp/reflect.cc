@@ -4533,17 +4533,11 @@ bool
 cp_check_own_change (location_t loc, tree target, const char *op)
 {
   tree k = own_key (target);
+  /* (Rule 6 of adversarial round 1 would also refuse the decorators of
+     a declaration that is not the first one here; that conflicts with
+     tested uses, see KNOWN_ISSUES 560.)  */
   if (k && k == own_key (cp_decorator_owner))
-    {
-      /* Only the decorators of its first declaration (rule 6 of
-	 adversarial round 1); annotations stay unrestricted.  */
-      if (strcmp (op, "remove") != 0 && cp_decorated_redeclaration_p (k))
-	{
-	  cp_error_not_first_declaration (loc, k, op);
-	  return false;
-	}
-      return true;
-    }
+    return true;
   auto_diagnostic_group d;
   if (k)
     {

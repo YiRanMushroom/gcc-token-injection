@@ -9838,7 +9838,6 @@ extern GTY(()) tree cp_decorator_owner;
 extern bool cp_discarded_p			(tree);
 extern bool cp_check_replaced_query		(tree, location_t, const char *);
 extern void cp_error_not_first_declaration	(location_t, tree, const char *);
-extern bool cp_decorated_redeclaration_p	(tree);
 extern void cp_discard_symbols			(tree);
 extern tree cp_discard_abi_tag			(tree);
 extern void cp_discarded_vars_finish		(void);
