@@ -3349,6 +3349,8 @@ check_extern_c_conflict (tree decl)
    (a hidden type).  When the name is also bound by imported modules, the
    declaration is taken out of this translation unit's slot.  */
 
+static void unlink_unbound_decl (tree, tree, tree);
+
 bool
 cp_unbind_namespace_function (tree decl)
 {
@@ -3369,6 +3371,16 @@ cp_unbind_namespace_function (tree decl)
   if (!slot || !*slot)
     return false;
   bool stat = STAT_HACK_P (*slot);
+  if (stat && STAT_TYPE (*slot) == decl)
+    {
+      /* A class (or alias) whose name is also bound to a function or
+	 variable.  */
+      STAT_TYPE (*slot) = NULL_TREE;
+      if (!STAT_DECL_HIDDEN_P (*slot))
+	*slot = STAT_DECL (*slot);
+      unlink_unbound_decl (ns, name, decl);
+      return true;
+    }
   if (stat && (STAT_TYPE_HIDDEN_P (*slot) || STAT_DECL_HIDDEN_P (*slot)))
     return false;
   tree *dslot = stat ? &STAT_DECL (*slot) : slot;
@@ -3398,7 +3410,16 @@ cp_unbind_namespace_function (tree decl)
     *slot = NULL_TREE;
   else
     DECL_NAMESPACE_BINDINGS (ns)->clear_slot (slot);
+  unlink_unbound_decl (ns, name, decl);
+  return true;
+}
 
+/* The rest of cp_unbind_namespace_function: DECL, no longer bound to
+   NAME in NS, is taken out of the other lists of declarations.  */
+
+static void
+unlink_unbound_decl (tree ns, tree name, tree decl)
+{
   /* The declarations of the level (debug info, -Wunused).  */
   if (cp_binding_level *b = NAMESPACE_LEVEL (ns))
     for (tree *p = &b->names; *p; p = &TREE_CHAIN (*p))
@@ -3417,7 +3438,24 @@ cp_unbind_namespace_function (tree decl)
 	  (name, IDENTIFIER_HASH_VALUE (name), NO_INSERT))
       if (*cslot == decl)
 	extern_c_decls->clear_slot (cslot);
-  return true;
+}
+
+/* Whether the function DECL is bound in its namespace only as a hidden
+   declaration (a friend first declared in a class).  */
+
+bool
+cp_hidden_in_namespace_p (tree decl)
+{
+  tree ns = CP_DECL_CONTEXT (decl);
+  if (TREE_CODE (ns) != NAMESPACE_DECL || !DECL_NAME (decl))
+    return false;
+  tree *slot = find_namespace_slot (ns, DECL_NAME (decl), false);
+  if (!slot || !*slot || TREE_CODE (*slot) == BINDING_VECTOR)
+    return false;
+  for (ovl_iterator iter (MAYBE_STAT_DECL (*slot)); iter; ++iter)
+    if (*iter == decl)
+      return iter.hidden_p ();
+  return false;
 }
 
 tree
@@ -7232,6 +7270,76 @@ finish_nonmember_using_decl (tree scope, tree name, bool typename_p/*=false*/)
 	lookup.value = using_decl;
       push_using_decl_bindings (&lookup, name, NULL_TREE);
     }
+}
+
+/* std::meta::add_module_export (reflect.cc; IMPLEMENTATION_NOTES "Module
+   reflection and add_module_export").  */
+
+/* Export the namespace NS and the namespaces that enclose it from the
+   module interface being compiled, as 'export namespace NS { }' does: the
+   name only, not the members.  */
+
+void
+module_export_namespace (tree ns)
+{
+  for (; ns && ns != global_namespace; ns = CP_DECL_CONTEXT (ns))
+    {
+      expose_existing_namespace (ns);
+      DECL_MODULE_PURVIEW_P (ns) = true;
+      DECL_MODULE_EXPORT_P (ns) = true;
+    }
+}
+
+/* Export DECL, a namespace-scope entity (or alias) that is not declared in
+   the purview of this module unit, by putting it in the binding of its
+   name in the namespace NS of this module unit as an exported
+   using-declaration does: 'export using ::q::name;' written in NS, except
+   that only DECL is exported, not every function of the same name.  A
+   namespace alias put into another namespace is declared there anew
+   ('export namespace A = B;').  Returns false if the module machinery
+   rejected it (a diagnostic has been given).  */
+
+bool
+module_export_using_decl (tree ns, tree decl)
+{
+  tree name = DECL_NAME (decl);
+  module_export_namespace (ns);
+  push_nested_namespace (ns);
+  unsigned saved_kind = module_kind;
+  module_kind |= MK_PURVIEW | MK_EXPORTING;
+  bool failed = false;
+  if (TREE_CODE (decl) == NAMESPACE_DECL && CP_DECL_CONTEXT (decl) != ns)
+    do_namespace_alias (DECL_SOURCE_LOCATION (decl), name,
+			DECL_NAMESPACE_ALIAS (decl));
+  else
+    {
+      name_lookup lookup (name);
+      if (DECL_DECLARES_FUNCTION_P (decl))
+	lookup.value = ovl_make (decl);
+      else
+	lookup.value = decl;
+      tree *slot = find_namespace_slot (current_namespace, name, true);
+      tree *mslot = get_fixed_binding_slot (slot, name,
+					    BINDING_SLOT_CURRENT, true);
+      tree value = MAYBE_STAT_DECL (*mslot);
+      tree type = MAYBE_STAT_TYPE (*mslot);
+      failed = do_nonmember_using_decl (lookup, false, true, &value, &type);
+      if (!failed)
+	{
+	  if (STAT_HACK_P (*mslot))
+	    {
+	      STAT_DECL (*mslot) = value;
+	      STAT_TYPE (*mslot) = type;
+	    }
+	  else if (type)
+	    *mslot = stat_hack (value, type);
+	  else
+	    *mslot = value;
+	}
+    }
+  module_kind = saved_kind;
+  pop_nested_namespace (ns);
+  return !failed;
 }
 
 /* Return the declarations that are members of the namespace NS.  */

@@ -1,8 +1,7 @@
 // Errors for function and variable templates whose decorators replace them
-// (ported from the prototype model's transformed forms): a decorator before
-// the template-head removes the template at its first declaration and
-// declares another one with define_outside; uses that only the old one
-// matched fail.  A specialization cannot be removed; a decorator that
+// (std::meta::replace from a decorator before the template-head): uses that
+// only the old template matched fail; a replacement of another name or
+// kind is an error; a specialization cannot be replaced; a decorator that
 // throws is reported at the decorator.
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
@@ -13,8 +12,7 @@ using namespace std::meta;
 
 struct no_match { };
 consteval decorator_result unusable(info f) {
-  remove(f);
-  return define_outside(^^{ void \id(identifier_of(f))(no_match); });
+  return replace(^^{ void \id(identifier_of(f))(no_match); });
 }
 
 // The only candidate left does not take an int.
@@ -23,8 +21,7 @@ int a = only(1);                                // { dg-error "could not convert
 
 // Address of a specialization of a replacement with another type.
 consteval decorator_result by_ref(info f) {
-  remove(f);
-  return define_outside(^^{
+  return replace(^^{
     template <class T> T \id(identifier_of(f))(const T& x) { return x; }
   });
 }
@@ -33,21 +30,17 @@ int ok = ident(2);
 int (*p)(int) = &ident<int>;                    // { dg-error "no matches converting function" }
 template long ident<long>(long);                // { dg-error "does not match any template declaration" }
 
-// A variable template replaced by a function.
+// A variable template replaced by a function: another kind.
 consteval decorator_result to_function(info v) {
-  remove(v);
-  return define_outside(^^{ int \id(identifier_of(v))(); });
+  return replace(^^{ int \id(identifier_of(v))(); });
 }
-@to_function template <class T> constexpr T value = T();
-int b = value<int>;                             // { dg-error "expected '\\(' after template-argument-list" }
-// { dg-error "invalid conversion from 'int \\(\\*\\)\\(\\)' to 'int'" "" { target *-*-* } .-1 }
+@to_function template <class T> constexpr T value = T();	// { dg-error "the tokens of 'replace' must begin with a declaration of 'value' of the same kind" }
 
-// The replacement declares another name: the old one is gone.
+// The replacement declares another name.
 consteval decorator_result other_name(info f) {
-  remove(f);
-  return define_outside(^^{ int unrelated(int); });
+  return replace(^^{ int unrelated(int); });
 }
-@other_name template <class T> T named(T x) { return x; }
+@other_name template <class T> T named(T x) { return x; }	// { dg-error "the tokens of 'replace' must begin with a declaration of 'named' of the same kind" }
 int c = named(1);                               // { dg-error "'named' was not declared in this scope" }
 
 // A decorator before the template-head gets the template itself:
@@ -59,13 +52,12 @@ consteval decorator_result ret(info f) {
 @ret template <class T> T whole(T x) { return x; }   // { dg-error "uncaught exception" }
 
 // After the template-head the decorators run on each specialization when
-// it is first used: a specialization cannot be removed.
+// it is first used: a specialization cannot be replaced.
 consteval decorator_result drop(info f) {
-  remove(f);                                    // { dg-error "cannot remove 'T spec\\(T\\) \\\[with T = int\\\]': a template specialization cannot be removed" }
-  return keep();
+  return replace(^^{ int spec(int); });
 }
 template <class T>
-@drop T spec(T x) { return x; }
+@drop T spec(T x) { return x; }			// { dg-error "'replace' is only a result of a decorator of the declaration itself" }
 int d = spec(1);
 
 // A decorator metafunction that throws: reported at the decorator.
@@ -73,3 +65,4 @@ consteval void refuse_fin(info) { throw "refused"; }
 consteval decorator_result refuse(info) { return on_finalize(^^refuse_fin); }
 @refuse int refused_variable = 1;               // { dg-error "uncaught exception" }
 // { dg-prune-output "in token sequence injected here" }
+// { dg-prune-output "was removed here" }

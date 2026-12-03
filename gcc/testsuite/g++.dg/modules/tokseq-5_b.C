@@ -17,7 +17,10 @@ static_assert(B{}.z == 3);
 static_assert(HZ{}.z == 3);
 struct D : HRoot {};
 static_assert(D::derived_from_root == 1);
-static_assert(sizeof(HMod) == sizeof(int));
+// gone was discarded after completion: its name is unbound, its place in
+// the layout stays.
+static_assert(sizeof(HMod) == 2 * sizeof(int));
+// (An importer still finds the name gone: KNOWN_ISSUES 452.)
 static_assert(std::meta::annotations_of(^^HMod).size() == 1);
 static_assert(HT<int>{}.z == 3);
 int main() { return sq!(2) - 4; }

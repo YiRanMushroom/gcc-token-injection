@@ -1235,6 +1235,11 @@ lookup_member (tree xbasetype, tree name, int protect, bool want_type,
   rval_binfo = lfi.rval_binfo;
   if (rval_binfo)
     type = BINFO_TYPE (rval_binfo);
+  /* A member of a complete class discarded by its decorator
+     (std::meta::discard) is found by nobody (in a class without a member
+     vector the fields are searched directly).  */
+  if (flag_metaclass && rval && DECL_P (rval) && cp_removed_member_p (rval))
+    return NULL_TREE;
 
   if (lfi.ambiguous)
     {

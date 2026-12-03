@@ -2466,6 +2466,104 @@ members, specializations, default arguments").
      `initializer_tokens_of` of imported entities throw ("function has no
      body written in this translation unit", "the initializer is not
      recorded"), as 256 says for the X1 tables.
+
+## Who may change a declaration: own-decorator rule, replace, discard (2026-12-02)
+
+Branch `own-decorator`; IMPLEMENTATION_NOTES "Who may change a
+declaration".
+
+445. **No replace or discard per specialization**: decorators after a
+     template-head and member decorators of a class template run on each
+     specialization while it is instantiated; `replace` and `discard` there
+     are errors ("is only a result of a decorator of the declaration
+     itself, not of a hook or of a decorator that runs on a
+     specialization"). Per-specialization differences are written in the
+     replacement of the template (a decorator before the template-head),
+     e.g. as an explicit specialization.
+446. **Hooks of decorator macros are not transferred by replace**: the
+     `define_outside`, `on_finalize` and `on_definition` that a decorator
+     macro queued before a function decorator returned `replace` are
+     dropped with the old declaration; only those of function decorators
+     go to the new entity.
+447. **ICE after a rejected addition of a constructor or destructor to a
+     complete class**: the error is given, but defining the implicit
+     default constructor of that class afterwards (`C c;`) ends in an ICE
+     in `adjust_clone_args`: `cp_finish_complete_class_addition` reverses
+     the chain of what was added, which separates a constructor declared
+     lazily during the addition from its clones. Only after an error. Not
+     fixed on this branch because that function is being changed by the
+     content-hash ABI tag work; the fix is to move a function and the
+     clones that follow it as one unit.
+448. **No round limit for discard**: a discard whose chained
+     `define_outside` declares the entity again with the same discarding
+     decorator loops in `cp_fin_drain` (replace has the 256 limit).
+449. **A discarded member of a complete class is still listed by
+     `members_of`** (it stays in `TYPE_FIELDS`, the layout being done);
+     only its name is unbound. A splice of its reflection is an error.
+450. **Initializers of replaced variables**: a replaced static data
+     member's in-class initializer is skipped without being parsed; a
+     replaced namespace-scope variable's initializer is parsed (and errors
+     in it are reported) but not run.
+451. **Reflections of a discarded entity**: what was generated while the
+     entity was processed keeps referring to it; a reflection kept and
+     spliced (or used as an entity token) after the last step is an error
+     ("'X' was removed"), although the entity still exists. Queries on such
+     a reflection still answer.
+452. **Modules: a discarded member of a class is found again by importers**:
+     the discard of a member of a complete class takes it out of the
+     class's member vector only (it stays in `TYPE_FIELDS`), and the
+     importer rebuilds the member vector from the fields, so `t.gone` in an
+     importer finds it (`modules/tokseq-3`, `tokseq-5`). Namespace-scope
+     discards are not affected (`tokseq-7`, `tokseq-8`). Fix: stream the
+     unbinding (a flag on the member, skipped when the member vector is
+     built).
+
+## Module reflection and add_module_export (2026-12-02)
+
+480. **A module reflection has a name, nothing else**: the first version
+     offers the name, `is_module_partition` and equality. `members_of` of a
+     module, the imports of a module, the module of an entity, and
+     `parent_of` (partition to primary) throw. The handle is the flat name,
+     so a reflection made in one translation unit and read from a CMI in
+     another means "the module of that name" there.
+481. **Exposure is not checked by add_module_export**: it checks linkage
+     only (internal, none). An exported entity whose declaration exposes a
+     TU-local entity is diagnosed, if at all, by the module writer at the
+     end of the translation unit, not as an exception.
+482. **Instantiations made before add_module_export** of a template keep
+     the `DECL_MODULE_EXPORT_P` they copied from the template when they
+     were made (pt.cc). Specializations are not in namespace bindings, so
+     no effect was seen (`Box<int>` used in the importer works), but it was
+     not looked into further.
+483. **An entity attached to this module cannot be exported into another
+     namespace** (no source spelling: `export using` of a module-linkage
+     entity is ill-formed); it throws. A module-linkage entity declared in
+     another unit of the module (a partition imported here) throws as well.
+484. **The check against imported bindings** that
+     `finish_nonmember_using_decl` makes before inserting (a conflicting
+     declaration of the same name bound by an imported module) is not made
+     by `module_export_using_decl`; a conflict in the current slot is still
+     diagnosed (as an error, not an exception).
+485. **Decorators on namespaces**: only results that make sense for a
+     namespace were tried (`keep`); `add_members`, `on_class_completing`
+     and the like on a namespace are not diagnosed specially. A reopened
+     namespace is found by looking up the written name after the
+     definition.
+486. **add_module_export of a module reflection obtained from a CMI** for
+     a module that this translation unit does not import directly throws
+     "not imported directly"; one that names a partition of another module
+     throws "is a partition of another module", decided by the name's
+     prefix when the partition is not loaded.
+487. **reflect_module! spells the name through display_string_of and
+     tokenize**: a component that is an alternative token (`not`, `and`,
+     ...) or a keyword is "not a module name" (they cannot be module-name
+     components in an import-declaration either).
+488. **Header units**: `reflect_module` refuses a header unit, so `export
+     import "h.h";` cannot be written with add_module_export; in a header
+     unit itself add_module_export throws (not a module interface unit).
+489. **The private module fragment** is not implemented upstream ("sorry");
+     add_module_export there was not considered.
+
 460. **A tagged nested type inside another class's layout**: an added
      nested class or enumeration carries its content tag, but a class
      that has it as a non-static data member (or a base, or a template

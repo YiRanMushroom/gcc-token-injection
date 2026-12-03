@@ -1,7 +1,5 @@
-// @m using T = ...; at namespace scope: the alias's own decorators may
-// remove it at its first declaration and declare another alias of the same
-// name with define_outside (ported from the prototype model, where the
-// decorator re-emitted the alias).
+// @m using T = ...; at namespace scope: the alias's own decorator replaces
+// it (std::meta::replace) with another alias of the same name.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -14,8 +12,7 @@ using namespace std::meta;
 consteval decorator_result widen(info a) {
   if (dealias(a) != ^^int)
     return keep();
-  remove(a);
-  return define_outside(^^{ using \id(identifier_of(a)) = long; });
+  return replace(^^{ using \id(identifier_of(a)) = long; });
 }
 @widen using Count = int;
 @widen using Ratio = double;

@@ -25,11 +25,11 @@ consteval seq zmacro(seq, info) { return ^^{ @add_z }; }
 
 @add_z struct HZ { int a; };
 @registry_root struct HRoot { int r; };
+consteval std::meta::decorator_result dis(info) { return std::meta::discard(); }
 struct HMod {
   int x = 1;
-  int gone = 2;
+  @dis int gone = 2;
   consteval {
-    std::meta::remove(^^HMod::gone);
     std::meta::annotate(^^HMod, std::meta::reflect_constant(42));
   }
 };

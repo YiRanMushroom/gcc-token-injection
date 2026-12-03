@@ -35,7 +35,7 @@ struct St {
   @bad_expr static const int c = 3;
   static const int d = 4;		// { dg-message "'St::d' declared here" }
   consteval {
-    set_initializer(^^d, ^^{ = 5 });	// { dg-error "the initializer of 'St::d' has already been parsed" }
+    set_initializer(^^d, ^^{ = 5 });	// { dg-error "'set_initializer' can change only the declaration being decorated" }
   }
 };
 
@@ -43,7 +43,7 @@ struct St {
 struct Late;
 template <class C>
 consteval void late(info) {
-  set_initializer(^^C::n, ^^{ = 2 });	// { dg-error "the initializer of 'Late::n' has already been parsed" }
+  set_initializer(^^C::n, ^^{ = 2 });	// { dg-error "'set_initializer' can change only the declaration being decorated" }
 }
 consteval decorator_result late_hook(info) {
   return on_class_completing(^^late<Late>);
@@ -69,10 +69,10 @@ struct Box {
 };
 static_assert(Box<int>::s == 2);
 consteval {
-  set_initializer(^^Box<int>::m, ^^{ = 2 });	// { dg-error "the default member initializer of 'Box<int>::m' has already been parsed" }
+  set_initializer(^^Box<int>::m, ^^{ = 2 });	// { dg-error "'set_initializer' can change only the declaration being decorated" }
 }
 consteval {
-  set_initializer(^^Box<int>::s, ^^{ = 3 });	// { dg-error "the initializer of 'Box<int>::s' has already been parsed" }
+  set_initializer(^^Box<int>::s, ^^{ = 3 });	// { dg-error "'set_initializer' can change only the declaration being decorated" }
 }
 
 // Default arguments.
@@ -107,7 +107,7 @@ int f4(int a = 1);
 @bad_arg void f5(int a);
 void f6(int a);					// { dg-message "'void f6\\(int\\)' declared here" }
 consteval {
-  set_initializer(parameters_of(^^f6)[0], ^^{ = 1 });	// { dg-error "the default arguments of 'void f6\\(int\\)' have already been parsed" }
+  set_initializer(parameters_of(^^f6)[0], ^^{ = 1 });	// { dg-error "'set_initializer' can change only the declaration being decorated" }
 }
 
 struct M {
@@ -115,7 +115,7 @@ struct M {
   void m2(int a);			// { dg-message "declared here" }
 };
 consteval {
-  set_initializer(parameters_of(^^M::m2)[0], ^^{ = 1 });	// { dg-error "the default arguments of 'void M::m2\\(int\\)' have already been parsed" }
+  set_initializer(parameters_of(^^M::m2)[0], ^^{ = 1 });	// { dg-error "'set_initializer' can change only the declaration being decorated" }
 }
 
 // Per-specialization default arguments: not supported.

@@ -349,6 +349,36 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     consteval info current_class();
     consteval info current_namespace();
 
+    // Module reflections (project extension; IMPLEMENTATION_NOTES "Module
+    // reflection and add_module_export").  A reflection of a module or
+    // module partition compares equal to another reflection of the same
+    // module; the other predicates are false for it and the other queries
+    // throw (identifier_of too: a module name is not an identifier).
+    consteval bool is_module(info);
+    consteval bool is_module_partition(info);
+    /// The name of a module as written in an import-declaration: "a.b",
+    /// "a.b:part" (display_string_of gives the same).
+    consteval string_view module_name_of(info);
+    /// The module of this translation unit (the partition in a partition
+    /// unit); the null reflection outside the purview of a named module
+    /// unit (a non-module unit, a header unit, a global module fragment).
+    consteval info current_module();
+    /// About this translation unit, in the purview of a named module unit;
+    /// all false elsewhere (in a global module fragment too).
+    consteval bool is_module_interface_unit();
+    consteval bool is_module_implementation_unit();
+    consteval bool is_module_partition_unit();
+    /// Export __what from the module interface unit (or interface
+    /// partition) being compiled, from a consteval block, a decorator, a
+    /// macro or a hook that runs in its purview.  An entity attached to
+    /// this module is exported as if its first declaration had been; an
+    /// entity of the global module or of another module is exported as by
+    /// 'export using' in the namespace __ns (default: its own); a namespace
+    /// as by 'export namespace N { }' (the name only); a namespace alias
+    /// as by 'export namespace A = B;' in __ns; a module as by 'export
+    /// import M;'.  Throws std::meta::exception when that is not possible.
+    consteval void add_module_export(info __what, info __ns = {});
+
     // [meta.reflection.member.queries], reflection member queries
     consteval vector<info> members_of(info, access_context);
     consteval vector<info> bases_of(info, access_context);
@@ -1013,6 +1043,10 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       return string_view(__p);
     }
 
+    // The module named by the tokens of the reflected token sequence,
+    // which the translation unit imports directly or belongs to.
+    consteval info __reflect_module(info);
+
     /// What a native function returns: ok and the text of the tokens, or
     /// not ok and a message.  The text is NUL-terminated and owned by the
     /// library; the compiler copies it before anything else is called.
@@ -1496,6 +1530,21 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     queue_injection(info __ns, token_sequence __seq)
     { __builtin_queue_injection_ns(__ns, __seq._M_info()); }
 
+    /// The module named by the string __name, as written in an
+    /// import-declaration: reflect_module("a.b:part").
+    consteval info
+    reflect_module(string_view __name)
+    { return __reflect_module(tokenize(__name)._M_info()); }
+
+    /// std::meta::reflect_module!(a.b), reflect_module!(a.b:part),
+    /// reflect_module!(:part): the reflection of a module that this
+    /// translation unit imports directly, or of its own module or one of
+    /// its partitions; throws std::meta::exception naming the module
+    /// otherwise (when the expansion is evaluated, so it can be caught).
+    consteval token_sequence
+    reflect_module(token_sequence, token_sequence __name)
+    { return ^^{ ::std::meta::reflect_module(\(display_string_of(__name))) }; }
+
     // X2: add the annotation __value (a reflection of a value, as
     // reflect_constant gives) to __entity, as if [[=v]] had been written on
     // its declaration; nothing if an equal annotation is already there.
@@ -1634,13 +1683,30 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     /// constant decorator_result, null at the end).  Structural, so that
     /// the chain can be made with reflect_constant.  Decorators run on the
     /// entity while it is open and every operation takes effect at once.
-    /// KIND: 0 keep, 2 add_members, 3 define_outside, 4 on_finalize,
-    /// 5 on_instantiation, 6 on_class_completing, 7 on_definition,
-    /// 8 on_derived.
+    /// KIND is the operation (decorator_action, below); the compiler
+    /// reads it as an integer.
+
+    /// The operations of a decorator result.  The values are part of the
+    /// protocol with the compiler (1 is not used; 9 is internal, the
+    /// queue_injection of a metafunction).
+    enum class decorator_action : int
+    {
+      keep = 0,
+      add_members = 2,
+      define_outside = 3,
+      on_finalize = 4,
+      on_instantiation = 5,
+      on_class_completing = 6,
+      on_definition = 7,
+      on_derived = 8,
+      replace = 10,
+      discard = 11
+    };
+
     struct decorator_result
     {
-      int kind = 0;
-      info tokens = {};		// add_members, define_outside
+      decorator_action kind = decorator_action::keep;
+      info tokens = {};		// add_members, define_outside, replace
       info metafn = {};		// on_finalize, on_instantiation, ...
       info next = {};
       info ns = {};		// define_outside: the namespace, or null
@@ -1668,14 +1734,14 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     /// complete.
     consteval decorator_result
     add_members(token_sequence __ts)
-    { return decorator_result{2, __ts._M_info(), {}, {}}; }
+    { return decorator_result{decorator_action::add_members, __ts._M_info(), {}, {}}; }
 
     /// The tokens are injected right after the declaration, into the
     /// namespace NS or, if it is null, into the namespace that encloses
     /// the declaration (the outermost class).
     consteval decorator_result
     define_outside(token_sequence __ts, info __ns = {})
-    { return decorator_result{3, __ts._M_info(), {}, {}, __ns}; }
+    { return decorator_result{decorator_action::define_outside, __ts._M_info(), {}, {}, __ns}; }
 
     /// The metafunction runs on the entity once it is final: after the
     /// declaration (for a member: when the outermost enclosing class is
@@ -1683,14 +1749,14 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     /// return void.
     consteval decorator_result
     on_finalize(info __metafn)
-    { return decorator_result{4, {}, __metafn, {}}; }
+    { return decorator_result{decorator_action::on_finalize, {}, __metafn, {}}; }
 
     /// For a class template (a decorator before the template-head): the
     /// metafunction runs on each specialization while it is open, as a
     /// decorator written after the template-head would.
     consteval decorator_result
     on_instantiation(info __metafn)
-    { return decorator_result{5, {}, __metafn, {}}; }
+    { return decorator_result{decorator_action::on_instantiation, {}, __metafn, {}}; }
 
     /// For a decorator of a class definition or of a member: the
     /// metafunction runs in the work queue of the class, after the
@@ -1700,14 +1766,14 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     /// on_derived.
     consteval decorator_result
     on_class_completing(info __metafn)
-    { return decorator_result{6, {}, __metafn, {}}; }
+    { return decorator_result{decorator_action::on_class_completing, {}, __metafn, {}}; }
 
     /// The metafunction runs on the final entity when it gets its
     /// definition (at once if it already has it): a function body parsed,
     /// a class completed.  Never if no definition appears.
     consteval decorator_result
     on_definition(info __metafn)
-    { return decorator_result{7, {}, __metafn, {}}; }
+    { return decorator_result{decorator_action::on_definition, {}, __metafn, {}}; }
 
     /// For a class: every class defined afterwards that has it as a base
     /// (direct or indirect) runs the metafunction with a reflection of the
@@ -1715,7 +1781,27 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     /// on_class_completing).
     consteval decorator_result
     on_derived(info __metafn)
-    { return decorator_result{8, {}, __metafn, {}}; }
+    { return decorator_result{decorator_action::on_derived, {}, __metafn, {}}; }
+
+    /// Only as the result of a decorator of the declaration itself: the
+    /// decorated declaration is discarded (a class's member function
+    /// bodies are not parsed, friends declared in it go with it) and the
+    /// tokens are parsed in its place; they must begin with the
+    /// declaration of an entity of the same name and kind, which receives
+    /// the decorators that have not run yet and the operations queued by
+    /// those that have.
+    consteval decorator_result
+    replace(token_sequence __ts)
+    { return decorator_result{decorator_action::replace, __ts._M_info(),
+			      {}, {}}; }
+
+    /// The decorated entity is processed completely (all its decorators,
+    /// work queue, on_definition, on_finalize); then its name is unbound
+    /// from its scope.  What was generated meanwhile stays; a variable is
+    /// neither emitted nor initialized.
+    consteval decorator_result
+    discard()
+    { return decorator_result{decorator_action::discard, {}, {}, {}}; }
 
     /// Whether the macro call being evaluated was written expr->name!(...)
     /// (false for expr.name!(...) and for name!(...)).

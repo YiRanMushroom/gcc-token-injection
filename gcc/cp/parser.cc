@@ -896,7 +896,44 @@ struct decorator_pending
      greater one was first declared by this declaration (std::meta::remove
      of a namespace-scope function).  */
   int uid_mark;
+  /* replace: the tokens parsed in place of the declaration, the decorators
+     that had not run (a TREE_VEC) and the operations queued by those that
+     had (a TREE_LIST, cp_ops_to_list), for the new entity; where the
+     replacing decorator ran.  */
+  tree replace_tokens;
+  tree replace_rest;
+  tree replace_hooks;
+  location_t replace_loc;
+  /* Operations inherited from the declaration this one replaces: applied
+     before the decorators run.  */
+  tree inherited;
 };
+
+/* For the declaration parsed next from the tokens of a replace: the
+   operations it inherits, and whether it goes through the decorated path
+   even without decorators (cp_parse_replacement).  */
+static GTY(()) tree replace_inherited;
+static bool replace_parse;
+/* The nesting of replacements (a replacement whose tokens are replaced
+   again), limited to DECORATOR_QUEUE_ROUNDS.  */
+static int replace_depth;
+/* The entity the last decorated declaration ran its decorators on.  */
+static GTY(()) tree last_decorated_entity;
+/* Keeps the trees of pending replacements alive.  */
+static GTY(()) vec<tree, va_gc> *replace_roots;
+/* discard: TREE_VEC (entity, location of the decorator, the
+   define_outside operations of the discarding result: TREE_LIST of
+   namespace and tokens), for the end of cp_fin_drain.  */
+static GTY(()) vec<tree, va_gc> *pending_discards;
+
+/* Who may change a declaration (IMPLEMENTATION_NOTES): while a decorator
+   or decorator macro of a declaration is evaluated, the entity it runs on
+   (cp_decorated_target: the class type, the function, the variable, the
+   member, the TEMPLATE_DECL of a template decorated before its
+   template-head, a specialization); null everywhere else (hooks,
+   consteval blocks, later code).  std::meta::remove, set_body and
+   set_initializer may change only this entity (cp_check_own_change).  */
+tree cp_decorator_owner;
 
 /* The decorators that are running (cp_decorators_run), or null.  */
 static decorator_pending *decorators_running;
@@ -982,6 +1019,8 @@ static GTY(()) hash_map<tree, tree> *metaclass_decl_tokens;
 static void cp_parser_decorated_declaration (cp_parser *, int);
 static void cp_parser_decorated_declaration_1 (cp_parser *, int, tree,
 					       location_t);
+struct decorator_pending;
+static void cp_parse_replacement (cp_parser *, decorator_pending *);
 static bool cp_parser_decorator_next_p (cp_parser *);
 static void cp_decorated_register (tree, tree, tree, location_t);
 static tree cp_metaclass_written (cp_token *, cp_token *, location_t);
@@ -4367,6 +4406,9 @@ cp_parser_diagnose_invalid_type_name (cp_parser *parser, tree id,
 	}
       else
 	error_at (location, "%qE does not name a type", id);
+      /* An entity removed by std::meta (discard, replace).  */
+      if (TREE_CODE (id) == IDENTIFIER_NODE)
+	cp_note_removed_name (NULL_TREE, id);
       /* If we're in a template class, it's possible that the user was
 	 referring to a type from a base class.  For example:
 
@@ -6358,7 +6400,8 @@ cp_class_injection_error (location_t loc, tree cls)
    just been evaluated queued, as if they followed the block.  MEMBER_P is
    true if the block is a member-declaration.  */
 
-static void cp_inject_into_named_class (tree, tree, location_t);
+static void cp_inject_into_named_class (tree, tree, location_t,
+					bool = false);
 
 static void
 cp_parser_drain_injections (cp_parser *parser, tree queue, bool member_p)
@@ -30911,6 +30954,8 @@ cp_parser_consteval_block (cp_parser *parser, bool member_p)
 	   member_p ? 0 : (parser->in_statement
 			   | (parser->in_switch_statement_p ? 256 : 0)));
 	temp_override<consteval_block_frame> ovr (cur_consteval_block, frame);
+	/* A consteval block changes nothing that exists.  */
+	temp_override<tree> own (cp_decorator_owner, NULL_TREE);
 	finish_static_assert (call, build_empty_string (), loc, member_p,
 			      /*show_expr_p=*/false,
 			      /*consteval_block_p=*/true);
@@ -43471,9 +43516,9 @@ cp_decorator_result_ops (tree v, vec<decorator_op> *ops, location_t loc)
 	  error_at (loc, "%<define_outside%>: not a namespace");
 	  return false;
 	}
-      if (op.kind < 0 || op.kind > 8 || op.kind == 1
-	  || (op.kind >= 2 && op.kind <= 3 && !op.tokens)
-	  || (op.kind >= 4 && !op.metafn))
+      if (op.kind < 0 || op.kind > 11 || op.kind == 1 || op.kind == 9
+	  || ((op.kind == 2 || op.kind == 3 || op.kind == 10) && !op.tokens)
+	  || (op.kind >= 4 && op.kind <= 8 && !op.metafn))
 	{
 	  error_at (loc, "malformed %<std::meta::decorator_result%>");
 	  return false;
@@ -43528,6 +43573,17 @@ cp_injections_to_ops (tree queue, tree target, int mode,
 	continue;
       if (ns && TYPE_P (ns))
 	{
+	  /* An on_finalize metafunction of a member's decorator adds to
+	     the member's class.  */
+	  if (mode == 1 && target && DECL_P (target)
+	      && DECL_CLASS_SCOPE_P (target)
+	      && TYPE_MAIN_VARIANT (DECL_CONTEXT (target))
+		 == TYPE_MAIN_VARIANT (ns))
+	    {
+	      ops->safe_push ({ 9, seq, NULL_TREE, NULL_TREE,
+				EXPR_LOCATION (e) });
+	      continue;
+	    }
 	  if (!target || !TYPE_P (target) || !CLASS_TYPE_P (target)
 	      || TYPE_MAIN_VARIANT (target) != TYPE_MAIN_VARIANT (ns))
 	    {
@@ -43565,8 +43621,9 @@ cp_dump_op (const decorator_op &op, const char *by, tree entity,
   static const char *const kinds[]
     = { "op:keep", NULL, "op:add_members", "op:define_outside",
 	"op:on_finalize", "op:on_instantiation", "op:on_class_completing",
-	"op:on_definition", "op:on_derived", "op:queue_injection" };
-  if (op.kind < 0 || op.kind > 9 || !kinds[op.kind])
+	"op:on_definition", "op:on_derived", "op:queue_injection",
+	"op:replace", "op:discard" };
+  if (op.kind < 0 || op.kind > 11 || !kinds[op.kind])
     return;
   cp_dump_record (kinds[op.kind], op.metafn ? cp_dump_fn_name (op.metafn)
 		  : by, op.kind == 3 && op.ns ? op.ns : entity,
@@ -43618,6 +43675,9 @@ cp_metaclass_apply_ops_1 (tree fn, tree entity, location_t loc,
 {
   tree result = error_mark_node;
   tree target = entity;
+  /* A decorator (mode 0) may change its own entity; a hook nothing.  */
+  temp_override<tree> own (cp_decorator_owner,
+			   mode == 0 ? entity : NULL_TREE);
   auto injections = [&] ()
     {
       if (tree q = cxx_take_pending_injections ())
@@ -44449,6 +44509,33 @@ cp_fin_push (unsigned at, tree entity, tree ops, location_t loc)
 
 static void cp_metaclass_run_thens (cp_parser *, int, tree, tree,
 				    location_t, bool = false);
+static tree cp_define_outside_ns (tree);
+
+/* discard, the last step for each entity in PENDING_DISCARDS, after all
+   the work queued for it has run: its name is unbound, the define_outside
+   of the discarding result is parsed (it may declare the name again), and
+   later uses of a reflection of it are errors.  */
+
+static void
+cp_run_pending_discards ()
+{
+  /* (New discards are queued only by cp_metaclass_run_thens, which does
+     not run while the fin queue is being drained here.)  */
+  for (unsigned i = 0; i < vec_safe_length (pending_discards); ++i)
+    {
+      tree v = (*pending_discards)[i];
+      tree ent = TREE_VEC_ELT (v, 0);
+      location_t dl = tree_to_uhwi (TREE_VEC_ELT (v, 1));
+      if (!cp_discard_unbind (ent, dl))
+	continue;
+      for (tree o = TREE_VEC_ELT (v, 2); o; o = TREE_CHAIN (o))
+	cp_decorator_define_outside (TREE_PURPOSE (o) ? TREE_PURPOSE (o)
+				     : cp_define_outside_ns (ent),
+				     TREE_VALUE (o), dl);
+      cp_discard_finish (ent, dl);
+    }
+  vec_safe_truncate (pending_discards, 0);
+}
 
 /* Run the queued operations if nothing holds them.  */
 
@@ -44461,16 +44548,32 @@ cp_fin_drain (cp_parser *parser)
     return;
   decorator_fin_draining = true;
   ++function_depth;
-  for (unsigned i = 0; i < vec_safe_length (decorator_fin_queue); ++i)
+  /* What the discards inject may queue more work.  */
+  while (!vec_safe_is_empty (decorator_fin_queue)
+	 || !vec_safe_is_empty (pending_discards))
     {
-      tree v = (*decorator_fin_queue)[i];
-      location_t saved = input_location;
-      cp_metaclass_run_thens (NULL, 1, TREE_VEC_ELT (v, 1),
-			      TREE_VEC_ELT (v, 0),
-			      tree_to_uhwi (TREE_VEC_ELT (v, 2)));
-      input_location = saved;
+      for (unsigned i = 0; i < vec_safe_length (decorator_fin_queue); ++i)
+	{
+	  tree v = (*decorator_fin_queue)[i];
+	  location_t saved = input_location;
+	  /* Work queued for a member of a replaced class (or another entity
+	     discarded by replace) is discarded.  */
+	  if (cp_removed_member_p (TREE_VEC_ELT (v, 0)))
+	    {
+	      if (cp_injection_dump_p)
+		cp_dump_record ("discard", "replace", TREE_VEC_ELT (v, 0),
+				tree_to_uhwi (TREE_VEC_ELT (v, 2)), NULL,
+				"work queued for a discarded declaration", NULL);
+	      continue;
+	    }
+	  cp_metaclass_run_thens (NULL, 1, TREE_VEC_ELT (v, 1),
+				  TREE_VEC_ELT (v, 0),
+				  tree_to_uhwi (TREE_VEC_ELT (v, 2)));
+	  input_location = saved;
+	}
+      vec_safe_truncate (decorator_fin_queue, 0);
+      cp_run_pending_discards ();
     }
-  vec_safe_truncate (decorator_fin_queue, 0);
   --function_depth;
   decorator_fin_draining = false;
 }
@@ -44616,6 +44719,30 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
       else
 	cp_decorated_wait_definition (entity, metafn, loc);
     };
+  /* discard: after everything queued for the entity has run (the end of
+     cp_fin_drain, cp_run_pending_discards); several discarding decorators
+     are one discard, with the define_outside of each.  */
+  tree discard_v = NULL_TREE;
+  for (tree t = thens; t; t = TREE_CHAIN (t))
+    if (TREE_PURPOSE (t) && tree_to_shwi (TREE_PURPOSE (t)) == 11)
+      {
+	location_t dl = tree_to_uhwi (TREE_PURPOSE (TREE_VALUE (t)));
+	if (spec)
+	  {
+	    error_at (dl, "%<discard%> does not apply to a specialization");
+	    break;
+	  }
+	if (!discard_v)
+	  {
+	    discard_v = make_tree_vec (3);
+	    TREE_VEC_ELT (discard_v, 0) = entity;
+	    TREE_VEC_ELT (discard_v, 1) = size_int (dl);
+	    vec_safe_push (pending_discards, discard_v);
+	  }
+	TREE_VEC_ELT (discard_v, 2)
+	  = chainon (TREE_VEC_ELT (discard_v, 2),
+		     copy_list (TREE_VALUE (TREE_VALUE (t))));
+      }
   for (tree t = thens; t; t = TREE_CHAIN (t))
     if (TREE_PURPOSE (t) && tree_to_shwi (TREE_PURPOSE (t)) == 3)
       outside (TREE_PURPOSE (TREE_VALUE (t)), TREE_VALUE (TREE_VALUE (t)));
@@ -44657,13 +44784,20 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 	    break;
 	  case 2:
 	  case 9:
-	    if (!class_p)
-	      goto bad;
-	    /* Members added to the complete class (what may be added:
-	       cp_complete_class_addition_ok).  */
-	    cp_inject_into_named_class (cls, op.tokens,
-					op.where != UNKNOWN_LOCATION
-					? op.where : loc);
+	    {
+	      /* Members added to the complete class (what may be added:
+		 cp_complete_class_addition_ok), by the on_finalize of its
+		 own decorators or of a member's.  */
+	      tree dest = class_p ? cls : NULL_TREE;
+	      if (!dest && entity && DECL_P (entity)
+		  && DECL_CLASS_SCOPE_P (entity))
+		dest = DECL_CONTEXT (entity);
+	      if (!dest)
+		goto bad;
+	      cp_inject_into_named_class (dest, op.tokens,
+					  op.where != UNKNOWN_LOCATION
+					  ? op.where : loc, true);
+	    }
 	    break;
 	  default:
 	  bad:
@@ -44811,10 +44945,50 @@ cp_decorator_apply_open (cp_parser *parser, int where, tree entity,
       case 8:
 	cp_decorated_add_on_derived (entity, op.metafn, loc);
 	break;
+      case 10:
+      case 11:
+	error_at (loc, "%qs is only a result of a decorator of the "
+		  "declaration itself, not of a hook or of a decorator that "
+		  "runs on a specialization",
+		  op.kind == 10 ? "replace" : "discard");
+	break;
       default:
 	error_at (loc, "malformed %<std::meta::decorator_result%>");
 	break;
       }
+}
+
+/* Operations OPS (of the kinds that are queued: define_outside, on_*)
+   prepended, in reverse, to the TREE_LIST L: TREE_PURPOSE the kind,
+   TREE_VALUE the metafunction or, for define_outside, a TREE_LIST of the
+   namespace and the tokens.  */
+
+static tree
+cp_ops_to_list (const vec<decorator_op> &ops, tree l)
+{
+  for (const decorator_op &op : ops)
+    if (op.kind >= 3 && op.kind <= 8)
+      l = tree_cons (build_int_cst (integer_type_node, op.kind),
+		     op.kind == 3 ? build_tree_list (op.ns, op.tokens)
+		     : op.metafn, l);
+  return l;
+}
+
+/* The operations of the TREE_LIST L (cp_ops_to_list, in order) into
+   OPS.  */
+
+static void
+cp_list_to_ops (tree l, vec<decorator_op> *ops)
+{
+  for (; l; l = TREE_CHAIN (l))
+    {
+      decorator_op op;
+      op.kind = tree_to_shwi (TREE_PURPOSE (l));
+      op.tokens = op.kind == 3 ? TREE_VALUE (TREE_VALUE (l)) : NULL_TREE;
+      op.ns = op.kind == 3 ? TREE_PURPOSE (TREE_VALUE (l)) : NULL_TREE;
+      op.metafn = op.kind == 3 ? NULL_TREE : TREE_VALUE (l);
+      ops->safe_push (op);
+    }
 }
 
 /* Run the metafunction METAFN of on_class_completing, on_derived or
@@ -44935,6 +45109,16 @@ cp_decorated_class_closing (cp_parser *parser, tree type,
   location_t saved = input_location;
   if (mine)
     cp_decorators_run (parser, mine, type);
+  if (mine && mine->replace_tokens)
+    {
+      /* Replaced: its work queue is discarded (the hooks the decorators
+	 queued go to the new class).  */
+      if (cp_injection_dump_p)
+	cp_dump_record ("discard", "replace", type, mine->replace_loc, NULL,
+			"the work queue of the replaced class", NULL);
+      input_location = saved;
+      return;
+    }
   tree thens = NULL_TREE;
   cp_class_work_queue (parser, type, false, &thens);
   if (thens)
@@ -45824,6 +46008,16 @@ cp_decorators_run (cp_parser *parser, decorator_pending *p, tree entity)
   tree thens = NULL_TREE;
   vec_safe_push (decorator_roots, NULL_TREE);
   unsigned root = decorator_roots->length () - 1;
+  /* The operations queued for the declaration this one replaces.  */
+  tree queued = NULL_TREE;
+  if (p->inherited)
+    {
+      auto_vec<decorator_op> iops;
+      cp_list_to_ops (p->inherited, &iops);
+      cp_decorator_apply_open (parser, p->where, target, iops, loc, false,
+			       &thens);
+      queued = cp_ops_to_list (iops, NULL_TREE);
+    }
   tree exprs = cp_decorators_expand_macros (parser, p->where, p->exprs,
 					    target, loc, &thens);
   for (int i = 0; i < TREE_VEC_LENGTH (exprs); ++i)
@@ -45834,8 +46028,78 @@ cp_decorators_run (cp_parser *parser, decorator_pending *p, tree entity)
       auto_vec<decorator_op> ops;
       if (!cp_metaclass_apply_ops (fn, target, loc, &ops))
 	break;
+      int nrep = 0, ndis = 0, nadd = 0;
+      tree rep = NULL_TREE;
+      for (decorator_op &op : ops)
+	if (op.kind == 10)
+	  ++nrep, rep = op.tokens;
+	else if (op.kind == 11)
+	  ++ndis;
+	else if (op.kind == 2)
+	  ++nadd;
+      if (nrep)
+	{
+	  /* replace: the declaration is discarded; the tokens are parsed in
+	     its place (cp_parse_replacement) and the new entity gets the
+	     decorators that have not run and the operations queued so
+	     far.  */
+	  if (nrep > 1 || ndis || nadd)
+	    {
+	      error_at (loc, "%<replace%> cannot be combined with %qs in one "
+			"result", nrep > 1 ? "replace"
+			: ndis ? "discard" : "add_members");
+	      break;
+	    }
+	  queued = cp_ops_to_list (ops, queued);
+	  if (!cp_replace_discard (target, loc, p->uid_mark))
+	    break;
+	  tree rest = make_tree_vec (TREE_VEC_LENGTH (exprs) - i - 1);
+	  for (int j = i + 1; j < TREE_VEC_LENGTH (exprs); ++j)
+	    TREE_VEC_ELT (rest, j - i - 1) = TREE_VEC_ELT (exprs, j);
+	  /* A member's on_class_completing joined the queue of its class,
+	     which stays: it runs once, as queued.  */
+	  if (!cp_decorated_class_of (target))
+	    for (tree *l = &queued; *l; )
+	      if (tree_to_shwi (TREE_PURPOSE (*l)) == 6)
+		*l = TREE_CHAIN (*l);
+	      else
+		l = &TREE_CHAIN (*l);
+	  p->replace_tokens = rep;
+	  p->replace_rest = rest;
+	  p->replace_hooks = nreverse (queued);
+	  p->replace_loc = loc;
+	  vec_safe_push (replace_roots, tree_cons (rep, rest,
+						   p->replace_hooks));
+	  thens = NULL_TREE;
+	  break;
+	}
+      if (ndis)
+	{
+	  /* discard: after all the queued work for the entity
+	     (cp_run_pending_discards); the define_outside of this result
+	     with it, after the name is unbound.  For a replace by a later
+	     decorator they are ordinary queued define_outside.  */
+	  tree outside = NULL_TREE;
+	  unsigned k = 0;
+	  for (unsigned j = 0; j < ops.length (); ++j)
+	    if (ops[j].kind == 3)
+	      {
+		outside = tree_cons (ops[j].ns, ops[j].tokens, outside);
+		queued = tree_cons (build_int_cst (integer_type_node, 3),
+				    build_tree_list (ops[j].ns, ops[j].tokens),
+				    queued);
+	      }
+	    else if (ops[j].kind != 11)
+	      ops[k++] = ops[j];
+	  ops.truncate (k);
+	  thens = tree_cons (build_int_cst (integer_type_node, 11),
+			     build_tree_list (size_int (loc),
+					      nreverse (outside)),
+			     thens);
+	}
       cp_decorator_apply_open (parser, p->where, target, ops, loc, false,
 			       &thens);
+      queued = cp_ops_to_list (ops, queued);
       (*decorator_roots)[root] = thens;
     }
   if (thens)
@@ -46171,6 +46435,8 @@ cp_set_body (location_t loc, tree h, tree seq)
     }
   if (DECL_CLONED_FUNCTION_P (fn))
     fn = DECL_CLONED_FUNCTION (fn);
+  if (!cp_check_own_change (loc, fn, "set_body"))
+    return false;
   if (DECL_LANG_SPECIFIC (fn) && (DECL_DELETED_FN (fn)
 				  || DECL_DEFAULTED_FN (fn)))
     {
@@ -46428,6 +46694,8 @@ cp_set_initializer (location_t loc, tree h, tree seq)
 		"non-static data member or a function parameter");
       return false;
     }
+  if (!cp_check_own_change (loc, v, "set_initializer"))
+    return false;
   /* A brace-or-equal-initializer for a member declared in its class.  */
   bool in_class = (TREE_CODE (v) == FIELD_DECL
 		   || (v == open_var_decl && open_var_in_class));
@@ -46596,6 +46864,15 @@ cp_parser_static_member_initializer (cp_parser *parser, tree decl,
 	temp_override<bool> o4 (open_var_in_class, true);
 	cp_decorators_run (parser, p, decl);
       }
+      if (p->replace_tokens)
+	{
+	  /* replace: the declaration is discarded (it is no longer in the
+	     class); its initializer is neither parsed nor run, and it is
+	     not finished, so nothing is emitted for it.  */
+	  while (parser->lexer->next_token < last)
+	    cp_lexer_consume_token (parser->lexer);
+	  return;
+	}
       if (tree *e = set_init_pending ? set_init_pending->get (decl) : NULL)
 	{
 	  tree seq = TREE_VALUE (*e);
@@ -46944,6 +47221,9 @@ static bool
 cp_set_default_argument (location_t loc, tree parm, tree seq)
 {
   tree fn = DECL_CONTEXT (parm);
+  /* The owner of a default argument is its function.  */
+  if (fn && !cp_check_own_change (loc, fn, "set_initializer"))
+    return false;
   int i = cp_parm_index (parm);
   if (i < 0)
     {
@@ -47125,6 +47405,165 @@ cp_decorated_friend_p (cp_parser *parser)
     }
 }
 
+/* For decorators on a namespace (IMPLEMENTATION_NOTES "Module reflection
+   and add_module_export"): if the tokens at the lexer head are a
+   namespace-definition or a namespace-alias-definition, the identifiers of
+   the name it defines (`namespace a::inline b { ... }': a, b), else
+   null.  */
+
+static vec<tree, va_gc> *
+cp_decorated_namespace_name (cp_parser *parser)
+{
+  unsigned n = 1;
+  if (cp_lexer_nth_token_is_keyword (parser->lexer, n, RID_INLINE))
+    ++n;
+  if (!cp_lexer_nth_token_is_keyword (parser->lexer, n, RID_NAMESPACE))
+    return NULL;
+  ++n;
+  n = cp_decorator_skip_attributes (parser, n);
+  vec<tree, va_gc> *ids = NULL;
+  for (;;)
+    {
+      if (cp_lexer_nth_token_is_keyword (parser->lexer, n, RID_INLINE))
+	++n;
+      cp_token *t = cp_lexer_peek_nth_token (parser->lexer, n);
+      if (t->type != CPP_NAME)
+	return NULL;
+      vec_safe_push (ids, t->u.value);
+      ++n;
+      if (!cp_lexer_nth_token_is (parser->lexer, n, CPP_SCOPE))
+	break;
+      ++n;
+    }
+  n = cp_decorator_skip_attributes (parser, n);
+  if (!cp_lexer_nth_token_is (parser->lexer, n, CPP_OPEN_BRACE)
+      && !cp_lexer_nth_token_is (parser->lexer, n, CPP_EQ))
+    return NULL;
+  return ids;
+}
+
+/* The namespace (or namespace alias) that IDS (cp_decorated_namespace_name)
+   name in the current namespace, or null.  */
+
+static tree
+cp_decorated_namespace (vec<tree, va_gc> *ids)
+{
+  tree ns = current_namespace;
+  for (tree id : *ids)
+    {
+      tree d = lookup_qualified_name (ns, id, LOOK_want::NORMAL, false);
+      if (!d || TREE_CODE (d) != NAMESPACE_DECL)
+	return NULL_TREE;
+      ns = d;
+    }
+  return ns;
+}
+
+/* What kind of entity E (a decorated entity, cp_decorated_target form) is,
+   for replace: 'c' a class or class template, 'f' a function or function
+   template, 'v' a variable or variable template, 'm' a non-static data
+   member, 'a' an alias, 0 anything else.  */
+
+static char
+cp_replace_kind (tree e)
+{
+  if (!e)
+    return 0;
+  if (TYPE_P (e))
+    return CLASS_TYPE_P (e) ? 'c' : 0;
+  if (TREE_CODE (e) == TEMPLATE_DECL)
+    return (DECL_CLASS_TEMPLATE_P (e) ? 'c'
+	    : DECL_FUNCTION_TEMPLATE_P (e) ? 'f'
+	    : variable_template_p (e) ? 'v' : 0);
+  switch (TREE_CODE (e))
+    {
+    case FUNCTION_DECL: return 'f';
+    case VAR_DECL: return 'v';
+    case FIELD_DECL: return 'm';
+    case TYPE_DECL: return DECL_IMPLICIT_TYPEDEF_P (e) ? 'c' : 'a';
+    default: return 0;
+    }
+}
+
+/* The name of E (as for cp_replace_kind).  */
+
+static tree
+cp_replace_name (tree e)
+{
+  if (TYPE_P (e))
+    return TYPE_IDENTIFIER (e);
+  return DECL_P (e) ? DECL_NAME (e) : NULL_TREE;
+}
+
+/* The declaration P was replaced (cp_decorators_run): parse the tokens in
+   its place, the first declaration with the decorators that had not run
+   and the operations queued so far, the rest as ordinary declarations of
+   the same scope.  */
+
+static void
+cp_parse_replacement (cp_parser *parser, decorator_pending *p)
+{
+  location_t loc = p->replace_loc;
+  tree old = p->entity;
+  char kind = cp_replace_kind (old);
+  tree name = cp_replace_name (old);
+  if (replace_depth >= DECORATOR_QUEUE_ROUNDS)
+    {
+      error_at (loc, "%<replace%> replaced %qE more than %d times in a row",
+		name, DECORATOR_QUEUE_ROUNDS);
+      return;
+    }
+  cp_token_cache *cache = cp_materialize_injection (p->replace_tokens, loc,
+						    p->where == 1);
+  if (!cache)
+    return;
+  ++replace_depth;
+  injected_buffers->last ().decorator = true;
+  cp_parser_push_lexer_for_tokens (parser, cache);
+  if (cp_injection_dump_p)
+    cp_dump_record ("replace", "replace", old, loc,
+		    TOKEN_SEQ_TOKENS (p->replace_tokens), NULL, NULL);
+  /* Decorators written on the first declaration of the replacement come
+     first (they are the nearest), then those that had not run.  */
+  tree exprs = p->replace_rest;
+  if (cp_parser_decorator_next_p (parser))
+    {
+      tree written = cp_parser_decorators (parser);
+      int nw = TREE_VEC_LENGTH (written), nr = TREE_VEC_LENGTH (exprs);
+      tree all = make_tree_vec (nw + nr);
+      for (int i = 0; i < nw; ++i)
+	TREE_VEC_ELT (all, i) = TREE_VEC_ELT (written, i);
+      for (int i = 0; i < nr; ++i)
+	TREE_VEC_ELT (all, nw + i) = TREE_VEC_ELT (exprs, i);
+      exprs = all;
+      vec_safe_push (replace_roots, exprs);
+    }
+  replace_inherited = p->replace_hooks;
+  replace_parse = true;
+  last_decorated_entity = NULL_TREE;
+  if (!cp_lexer_next_token_is (parser->lexer, CPP_EOF))
+    cp_parser_decorated_declaration_1 (parser, p->where, exprs, loc);
+  replace_parse = false;
+  replace_inherited = NULL_TREE;
+  tree ne = last_decorated_entity;
+  if (!ne || cp_replace_kind (ne) != kind || cp_replace_name (ne) != name)
+    error_at (loc, "the tokens of %<replace%> must begin with a declaration "
+	      "of %qE of the same kind", name);
+  ++function_depth;
+  if (p->where == 1)
+    cp_parser_member_specification_opt (parser);
+  else if (p->where == 2)
+    cp_parser_statement_seq_opt (parser, NULL_TREE);
+  else
+    cp_parser_declaration_seq_opt (parser);
+  --function_depth;
+  cp_parser_require_end_of_injection (parser);
+  cp_parser_pop_lexer (parser);
+  --replace_depth;
+  if (replace_roots && !replace_roots->is_empty ())
+    replace_roots->pop ();
+}
+
 /* Parse @E ... declaration.  WHERE is 0 at namespace scope, 1 at class
    scope, 2 at block scope.  */
 
@@ -47214,7 +47653,11 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
       return;
     }
 
-  if (TREE_VEC_LENGTH (exprs) == 0)
+  bool replacing = replace_parse;
+  replace_parse = false;
+  tree inherited = replace_inherited;
+  replace_inherited = NULL_TREE;
+  if (TREE_VEC_LENGTH (exprs) == 0 && !replacing)
     {
       plain ();
       decorator_roots->truncate (roots);
@@ -47222,6 +47665,9 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
     }
 
   decorator_pending p = {};
+  p.inherited = inherited;
+  if (inherited)
+    vec_safe_push (decorator_roots, inherited);
   p.exprs = exprs;
   p.loc = loc;
   p.where = where;
@@ -47237,6 +47683,8 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
      member: of the outermost class).  */
   ++decorator_fin_hold;
   int errs = errorcount;
+  vec<tree, va_gc> *nsname
+    = where == 0 ? cp_decorated_namespace_name (parser) : NULL;
   plain ();
   decorator_pending_decl = saved;
   if (!p.entity)
@@ -47246,6 +47694,10 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
 	 declared, ...).  */
       const char *other = NULL;
       tree entity = cp_decorated_new_entity (where, mark, &other);
+      /* A namespace (new or reopened) or namespace alias: the decorators
+	 run once its definition has been parsed.  */
+      if (!entity && nsname)
+	entity = cp_decorated_namespace (nsname);
       if (entity)
 	cp_decorators_run (parser, &p, entity);
       else if (other)
@@ -47259,6 +47711,10 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
 			    cp_metaclass_written (p.first,
 						  parser->lexer->next_token,
 						  loc));
+  if (p.replace_tokens)
+    cp_parse_replacement (parser, &p);
+  if (p.entity)
+    last_decorated_entity = p.entity;
   --decorator_fin_hold;
   cp_fin_drain (parser);
   decorator_roots->truncate (roots);
@@ -47285,6 +47741,8 @@ cp_decorator_macro_apply (tree m, tree target, location_t loc)
     temp_override<int> ovd (cxx_decorator_evaluation, 1);
     temp_override<tree> ovn (cxx_at_runtime_namespace,
 			     cp_decorated_runtime_namespace (proto));
+    /* A decorator macro may change its own entity.  */
+    temp_override<tree> own (cp_decorator_owner, target);
     temp_override<int> ovx (cp_dump_extra_depth,
 			    cp_dump_extra_depth + cp_injection_dump_p);
     if (TREE_CODE (proto) == TYPE_DECL)
@@ -47570,9 +48028,21 @@ cp_finish_complete_class_addition (tree cls, tree saved_fields,
    class members may be added to, gets the old error.  */
 
 static void
-cp_inject_into_named_class (tree cls, tree seq, location_t loc)
+cp_inject_into_named_class (tree cls, tree seq, location_t loc, bool own)
 {
   cls = TYPE_MAIN_VARIANT (cls);
+  /* Who may change a declaration: once a class is complete, only the
+     on_finalize metafunctions of its own decorators and of its members'
+     decorators (OWN) still add to it.  */
+  if (!own && COMPLETE_TYPE_P (cls))
+    {
+      auto_diagnostic_group d;
+      error_at (loc, "%qT is complete; only its own decorators can still "
+		"add to it", cls);
+      inform (DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (cls)),
+	      "%qT defined here", cls);
+      return;
+    }
   if (!cp_complete_class_addable_p (cls))
     {
       cp_class_injection_error (loc, cls);

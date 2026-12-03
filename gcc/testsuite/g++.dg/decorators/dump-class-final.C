@@ -4,6 +4,7 @@
 // their tokens (written members as written, added ones with "added by",
 // removed ones as a comment), replaced bodies and initializers in their new
 // form, annotations as [[=...]].  Classes nobody changed are not printed.
+// (A member replaced by its own decorator would be printed as removed.)
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass -fproc-macro -fdump-lang-class-final" }
 
@@ -19,9 +20,9 @@ consteval decorator_result change (info c)
 {
   annotate (c, reflect_constant (7));
   add_base (c, ^^Base);
-  for (info m : members_of (c, access_context::unchecked ()))
-    if (has_identifier (m) && identifier_of (m) == "y")
-      remove (m);
+  /* A class decorator only adds (members are changed by their own
+     decorators: std::meta::replace, discard, set_body,
+     set_initializer).  */
   queue_injection (c, ^^{ double q; });
   return add_members (^^{ private: int z = \(1 + 2); using base_t = \(^^Base); });
 }
@@ -77,8 +78,8 @@ struct E {
 };
 
 // { dg-final { scan-lang-dump {^;; -fdump-lang-class-final, format 1\n} "class-final" } }
-// { dg-final { scan-lang-dump {\nstruct \[\[=7\]\] D : public Base \{  // base Base added by change at [^\n]*:21\n  int x;\n  // removed by change at [^\n]*:24: int y;\n  int get \(\) const \{\n    return x;\n  \}  // added by make_getter at [^\n]*:50; tag inj[0-9a-f]{16}\n  int f \(\) \{\n    return 7;\n  \}  // body set by rebody at [^\n]*:31\n  \[\[=2\]\] \[\[=5\]\] int m = 99;  // initializer set by reinit at [^\n]*:38\n  int n \[\[= 3\]\] = 4;\nprivate:\n  int z = 3 /\*value\*/;  // added by change at [^\n]*:47\n  using base_t = Base /\*entity\*/;  // added by change at [^\n]*:47\n  double q;  // added by change at [^\n]*:47\n\};\n} "class-final" } }
+// { dg-final { scan-lang-dump {\nstruct \[\[=7\]\] D : public Base \{  // base Base added by change at [^\n]*:22\n  int x;\n  int y;\n  int get \(\) const \{\n    return x;\n  \}  // added by make_getter at [^\n]*:51; tag inj[0-9a-f]{16}\n  int f \(\) \{\n    return 7;\n  \}  // body set by rebody at [^\n]*:32\n  \[\[=2\]\] \[\[=5\]\] int m = 99;  // initializer set by reinit at [^\n]*:39\n  int n \[\[= 3\]\] = 4;\nprivate:\n  int z = 3 /\*value\*/;  // added by change at [^\n]*:48\n  using base_t = Base /\*entity\*/;  // added by change at [^\n]*:48\n  double q;  // added by change at [^\n]*:48\n\};\n} "class-final" } }
 // { dg-final { scan-lang-dump-not {struct Plain} "class-final" } }
-// { dg-final { scan-lang-dump {\ntemplate<> struct Box<int> \{\n  int w;\n  int extra = 5;  // added by extra at [^\n]*:66\n\};\n} "class-final" } }
-// { dg-final { scan-lang-dump {\ntemplate<> struct Wrap<long int> \{\n  long int t;\n  void f\(\);\n  int extra = 5;  // added by extra at [^\n]*:69\n\};\n} "class-final" } }
-// { dg-final { scan-lang-dump {\nstruct E \{\n  int a;\n  int from_block;  // added by <consteval-block> at [^\n]*:76\n\};\n} "class-final" } }
+// { dg-final { scan-lang-dump {\ntemplate<> struct Box<int> \{\n  int w;\n  int extra = 5;  // added by extra at [^\n]*:67\n\};\n} "class-final" } }
+// { dg-final { scan-lang-dump {\ntemplate<> struct Wrap<long int> \{\n  long int t;\n  void f\(\);\n  int extra = 5;  // added by extra at [^\n]*:70\n\};\n} "class-final" } }
+// { dg-final { scan-lang-dump {\nstruct E \{\n  int a;\n  int from_block;  // added by <consteval-block> at [^\n]*:77\n\};\n} "class-final" } }
