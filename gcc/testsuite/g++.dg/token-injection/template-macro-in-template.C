@@ -121,16 +121,16 @@ static_assert(uses_helper<void>() == 1);         // round 3: as of the definitio
 constexpr auto lam = [](auto v) { return size_of_type!(decltype(v)); };
 static_assert(lam('c') == 1);
 
-// DECISION NEEDED: a macro whose callee is dependent — `T::m!(x)` in a template
-// A raw-token macro is found by ordinary name lookup at the definition;
-namespace Lib_macros { consteval auto one(seq, seq) -> seq { return ^^{ 1 }; } } // `T::one` cannot be looked up there.  Assumed: an error at the definition
-// (it cannot be a `macro_expr` call either: those are selected from
-// declarations that lookup found, and none was found).
+// Round 3 (decided): a macro whose callee is dependent — `T::m!(x)` in a template
+// means the macros that T declares as friends under the name m, found at
+// the instantiation (as obj.T::m!(x) does, without a receiver).
+namespace Lib_macros { consteval auto one(seq, seq) -> seq { return ^^{ 1 }; } }
 struct Lib {
     friend consteval auto Lib_macros::one(seq, seq) -> seq;
 };
 template <class T>
-constexpr int dependent_callee() { return T::one!(); }        // round 3: waits; not instantiated here
+constexpr int dependent_callee() { return T::one!(); }        // round 3: the friend macros of T
+static_assert(dependent_callee<Lib>() == 1);
 template <class T>
 constexpr int nondependent_callee() { return Lib_macros::one!(); }
 static_assert(nondependent_callee<void>() == 1);
