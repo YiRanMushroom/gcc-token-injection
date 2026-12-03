@@ -9864,6 +9864,10 @@ Expectations changed in token-injection: `complete-class-add-neg.C` (the
 first conversion function may be added), `remove-use-neg.C` (rewritten:
 splices of discarded members work, a non-static data member cannot be
 discarded), `remove-visibility.C` (members_of no longer lists a discarded
-member; a static data member instead of a non-static one).
+member; a static data member instead of a non-static one); in modules
+`tokseq-3_a.C`, `tokseq-3_b.C`, `tokseq-5_a.H`, `tokseq-5_b.C` (rule 7: the
+discarded member `gone` is a member function instead of a data member).
+`decorators/adv-spec-members.C`: rules 7 and 13 for members replaced or
+discarded per specialization.
 
 KNOWN_ISSUES 560-564; 448 and 449 fixed, 451 changed, 520 fixed.

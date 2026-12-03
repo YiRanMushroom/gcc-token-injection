@@ -27,12 +27,13 @@ static_assert(DM_out == 11);
 static_assert(DM{}.z == 3);
 
 // the class modified in the module
-// (gone was discarded after completion: it keeps its place in the layout,
-// its name is unbound)
-static_assert(Mod::n == 3);
+// (gone, a member function since adversarial round 1 (rule 7: a
+// non-static data member cannot be discarded), was discarded after
+// completion: its name is unbound)
+static_assert(Mod::n == 2);	// x and z (gone is a member function)
 static_assert(sizeof(Mod) >= sizeof(Extra) + 2 * sizeof(int));
 static_assert(is_base_of_type(^^Extra, ^^Mod));
-static_assert(nonstatic_data_members_of(^^Mod, access_context::unchecked()).size() == 3);
+static_assert(nonstatic_data_members_of(^^Mod, access_context::unchecked()).size() == 2);
 // (An importer still finds the name gone: KNOWN_ISSUES 452.)
 static_assert(annotations_of(^^Mod).size() == 1);
 static_assert([: constant_of(annotations_of(^^Mod)[0]) :] == 42);

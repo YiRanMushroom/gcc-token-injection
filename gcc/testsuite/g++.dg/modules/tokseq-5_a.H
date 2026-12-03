@@ -28,7 +28,7 @@ consteval seq zmacro(seq, info) { return ^^{ @add_z }; }
 consteval std::meta::decorator_result dis(info) { return std::meta::discard(); }
 struct HMod {
   int x = 1;
-  @dis int gone = 2;
+  @dis int gone() const { return 2; }	// not a data member: adversarial round 1, rule 7
   consteval {
     std::meta::annotate(^^HMod, std::meta::reflect_constant(42));
   }
