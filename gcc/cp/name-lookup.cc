@@ -3348,6 +3348,8 @@ check_extern_c_conflict (tree decl)
    Returns false (and changes nothing) for a binding this cannot undo
    (an imported or exported binding, a hidden type).  */
 
+static void unlink_unbound_decl (tree, tree, tree);
+
 bool
 cp_unbind_namespace_function (tree decl)
 {
@@ -3359,6 +3361,16 @@ cp_unbind_namespace_function (tree decl)
   if (!slot || !*slot || TREE_CODE (*slot) == BINDING_VECTOR)
     return false;
   bool stat = STAT_HACK_P (*slot);
+  if (stat && STAT_TYPE (*slot) == decl)
+    {
+      /* A class (or alias) whose name is also bound to a function or
+	 variable.  */
+      STAT_TYPE (*slot) = NULL_TREE;
+      if (!STAT_DECL_HIDDEN_P (*slot))
+	*slot = STAT_DECL (*slot);
+      unlink_unbound_decl (ns, name, decl);
+      return true;
+    }
   if (stat && (STAT_TYPE_HIDDEN_P (*slot) || STAT_DECL_HIDDEN_P (*slot)))
     return false;
   tree *dslot = stat ? &STAT_DECL (*slot) : slot;
@@ -3386,7 +3398,16 @@ cp_unbind_namespace_function (tree decl)
     *slot = STAT_TYPE (*slot);
   else
     DECL_NAMESPACE_BINDINGS (ns)->clear_slot (slot);
+  unlink_unbound_decl (ns, name, decl);
+  return true;
+}
 
+/* The rest of cp_unbind_namespace_function: DECL, no longer bound to
+   NAME in NS, is taken out of the other lists of declarations.  */
+
+static void
+unlink_unbound_decl (tree ns, tree name, tree decl)
+{
   /* The declarations of the level (debug info, -Wunused).  */
   if (cp_binding_level *b = NAMESPACE_LEVEL (ns))
     for (tree *p = &b->names; *p; p = &TREE_CHAIN (*p))
@@ -3405,7 +3426,24 @@ cp_unbind_namespace_function (tree decl)
 	  (name, IDENTIFIER_HASH_VALUE (name), NO_INSERT))
       if (*cslot == decl)
 	extern_c_decls->clear_slot (cslot);
-  return true;
+}
+
+/* Whether the function DECL is bound in its namespace only as a hidden
+   declaration (a friend first declared in a class).  */
+
+bool
+cp_hidden_in_namespace_p (tree decl)
+{
+  tree ns = CP_DECL_CONTEXT (decl);
+  if (TREE_CODE (ns) != NAMESPACE_DECL || !DECL_NAME (decl))
+    return false;
+  tree *slot = find_namespace_slot (ns, DECL_NAME (decl), false);
+  if (!slot || !*slot || TREE_CODE (*slot) == BINDING_VECTOR)
+    return false;
+  for (ovl_iterator iter (MAYBE_STAT_DECL (*slot)); iter; ++iter)
+    if (*iter == decl)
+      return iter.hidden_p ();
+  return false;
 }
 
 tree

@@ -98,6 +98,14 @@ T g2(T a, int b);
 template <class T>
 T g2(T a, int b) { return a * 100 + b; }
 
+// The function's own decorator (a member function: its default arguments
+// are parsed after the class, so the new one may name a later member).
+consteval decorator_result times_c(info f) {
+  if (!is_open(parameters_of(f)[0])) throw "m6 closed";
+  set_initializer(parameters_of(f)[0], ^^{ = c * 10 });
+  return keep();
+}
+
 struct S {
   @numbered int m1(int a, int b) { return a * 100 + b; }
   @doubled int m2(int a = 1, int b = c) const { return a * 100 + b; }
@@ -105,12 +113,7 @@ struct S {
   @drop_first static int m3(int a = 1, int b = 2) { return a + b; }
   int m4(int a, int b);
   @numbered template <class T> T m5(T a, int b) { return a * 100 + b; }
-  int m6(int a, int b = 4) { return a + b; }
-  consteval {
-    // Until the end of the class: from a consteval block.
-    if (!is_open(parameters_of(^^m6)[0])) throw "m6 closed";
-    set_initializer(parameters_of(^^m6)[0], ^^{ = c * 10 });
-  }
+  @times_c int m6(int a, int b = 4) { return a + b; }
   S(int x = 0) : v(x) { }
   int v;
 };

@@ -1,8 +1,9 @@
-// Replacing and observing decorators together (ported from the prototype
-// model): value replaces the data members of the open class (remove +
-// add_members); describe (on_finalize) sees the final class whether it is
-// written above or below value; on a class template it runs once per
-// specialization; on a function it registers the function in a table.
+// Replacing and observing decorators together: value replaces the class
+// (std::meta::replace); describe (on_finalize) sees the new class whether
+// it is written above value (it has not run yet and runs on the new class)
+// or below it (its queued on_finalize is transferred to the new class); on
+// a class template it runs once per specialization; on a function it
+// registers the function in a table.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass -fdecorator-eager-instantiation" }
 
@@ -20,9 +21,9 @@ consteval std::meta::decorator_result value(std::meta::info cls) {
     auto id = std::meta::id(identifier_of(m));
     auto member = std::meta::id(identifier_of(m), "_");
     body += ^^{ private: \(type_of(m)) \(member) = 0; public: constexpr \(type_of(m)) \(id)() const { return \(member); } };
-    std::meta::remove(m);
   }
-  return std::meta::add_members(body);
+  auto name = std::meta::id(identifier_of(cls));
+  return std::meta::replace(^^{ struct \(name) { \(body) }; });
 }
 
 // Void: records the data member names of the class it is given.

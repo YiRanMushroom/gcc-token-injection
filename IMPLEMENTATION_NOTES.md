@@ -7485,6 +7485,13 @@ KNOWN_ISSUES 379.
 
 ## std::meta::remove and std::meta::is_open
 
+**Superseded** (branch `own-decorator`, "Who may change a declaration" at
+the end): `remove` now removes only annotations, and only from a decorator
+of the annotated entity; members and other declarations are changed with
+the decorator results `replace` and `discard`. What follows describes the
+member removal machinery, which `replace` and `discard` reuse
+(`remove_class_member`, the late-parsing skip, the "was removed" checks).
+
 Branch `meta-remove` on `cf2879792a2`. Tests:
 `token-injection/remove-members.C`, `remove-visibility.C`,
 `remove-template.C`, `remove-hook.C`, `remove-annotation.C`,
@@ -7682,6 +7689,11 @@ Changed: `class-head-extras.C` (two declarators after a decorated class),
 `token-reflections/has-definition.C` (in-class bodies are available).
 
 ## remove-2: namespace-scope remove, deannotate dropped, ported tests, decorator macro attributes
+
+**Superseded** for the removal of declarations (branch `own-decorator`):
+`remove (r)` of a function, variable or alias is an error that points to
+`discard` / `replace`; the binding surgery (`cp_unbind_namespace_function`)
+is used by them. The `*-remove.C` tests were rewritten as `*-replace.C`.
 
 Branch `remove-2` on `6347b267d49`. Tests: `decorators/remove-function.C`,
 `remove-function-neg.C`, `remove-annotation-value.C`,
@@ -8133,6 +8145,12 @@ KNOWN_ISSUES 370-377.
 
 ## Additions to a complete class
 
+**Changed** (branch `own-decorator`): only the `on_finalize` /
+`on_definition` metafunctions of the class's own decorators (and of its
+members' decorators) may still add to a complete class; a consteval block
+or another entity's decorator gets "'C' is complete; only its own
+decorators can still add to it".
+
 Branch `lazy-complete` (user decisions of 2026-12-02: "members can be
 added to a completed class"; deferred completion dropped, see the end of
 this section). Tests: `token-injection/complete-class-add-*.C` (members,
@@ -8232,3 +8250,208 @@ explicit specialization declared after `}` and before the first use was
 accepted instead of "specialization after instantiation".
 
 KNOWN_ISSUES 394-395.
+
+## Who may change a declaration: the own-decorator rule, replace, discard
+
+Branch `own-decorator` on `7842c6df94e` (user decisions of 2026-12-02,
+milestones 续十八 to 续二十一; they replace the "found by lookup" tracking
+of 续十五 and 续十七, which was dropped). Tests:
+`decorators/own-decorator-neg.C`, `replace-chain.C`, `replace-neg.C`,
+`replace-discard.C`, `discard-class.C`, `discard-class-neg.C`,
+`complete-class-add-own.C`, the rewritten tests listed under "Tests" below.
+
+### The rules
+
+| Operation | Accepted from |
+|---|---|
+| `set_body (f, ...)`, `set_initializer (v, ...)` (also of a parameter: its function) | a decorator (or decorator macro) of `f` / `v` itself, while it runs: a variable before its initializer, a function before its body, a member at its own declaration, a class at `}`; directly or through any function it calls |
+| `remove (a)`, `a` an annotation | a decorator of the annotated entity |
+| `remove (r)`, `r` anything else | never: "'std::meta::remove' removes only annotations; to remove 'X' use 'return discard();' or 'replace' in a decorator of its declaration" (also from X's own decorator) |
+| `add_members`, `queue_injection`, `add_base`, `annotate` on an open class | as before: its decorators, its members' decorators, its work queue (`on_class_completing`, `on_derived`), consteval blocks in its body. Class-level work only adds |
+| additions to a complete class | only `on_finalize` / `on_definition` metafunctions of the class's own decorators or of its members' decorators; anything else: "'C' is complete; only its own decorators can still add to it" |
+| `replace (tokens)`, `discard ()` | only as the result of a decorator of the declaration itself (not of a hook, not of a decorator that runs on a specialization) |
+
+Implementation of the check: `cp_decorator_owner` (parser.cc, GC root) is
+the entity a decorator runs on while it is evaluated, null everywhere
+else. `cp_metaclass_apply_ops_1` sets it for mode 0 (a decorator) and
+clears it for the hook modes; `cp_decorator_macro_apply` sets it to the
+macro's target; `cp_parser_consteval_block` clears it. Nested evaluations
+(helper functions, lambdas) see the same value, so "directly or through
+functions it calls" needs nothing more. `cp_check_own_change` (reflect.cc)
+compares `own_key (target)` with `own_key (cp_decorator_owner)`; `own_key`
+maps a class or enumeration type to its TYPE_DECL, the pattern of a
+template (class, function, variable) to its TEMPLATE_DECL, a parameter to
+its function, an implicit typedef to its type's TYPE_DECL. Callers:
+`cp_set_body`, `cp_set_initializer` (after the kind checks, so a reflection
+of the wrong kind still gets the kind error), `cp_set_default_argument`
+(owner: the function), `remove_annotation` (owner: the annotated entity).
+A specialization obtained with `substitute` is not its template; a
+reflection kept in a variable is not the decorated entity.
+
+Rule 3: `cp_inject_into_named_class` takes `own`; only
+`cp_metaclass_run_thens` (kinds 2 and 9, the results of `on_finalize` and
+`on_definition` metafunctions of a class's own decorators) passes true.
+`queue_injection (parent_of (m), ...)` from the `on_finalize` of a
+member's decorator is turned into kind 9 for that class by
+`cp_injections_to_ops` and injected into `DECL_CONTEXT (m)`.
+
+### replace
+
+`decorator_action::replace` (10). Detected in `cp_decorators_run` after a
+decorator returned: with `add_members`, `discard` or a second `replace` in
+the same result it is an error. Then:
+
+1. `cp_replace_discard` (reflect.cc) discards the declaration: only at its
+   first declaration (`DECL_UID` below the mark taken when the decorated
+   declaration began: "cannot replace 'X': it was declared before this
+   declaration"); `unbind_entity` takes the name out of its scope
+   (namespace: `cp_unbind_namespace_function`, now also for a class name
+   that shares its slot with a function or variable, `STAT_TYPE`; class
+   being defined: `remove_class_member`, which also recomputes the special
+   member flags; complete class: `unbind_complete_member`, the member
+   vector only). A class (or class template) takes its members along
+   (`discard_members`: recorded as removed, so member function bodies,
+   default arguments and NSDMIs are not late-parsed, work queued by
+   member decorators is dropped in `cp_fin_drain`, static data members are
+   neither initialized nor emitted) and the friend functions first
+   declared in it (`discard_friends`: hidden in their namespace, unbound
+   with `cp_unbind_namespace_function`, not emitted). A variable or
+   function is forgotten (`cp_forget_removed_decl`). A static data member
+   with an in-class initializer: the initializer is skipped, not parsed,
+   and the declaration is not finished (`cp_parser_static_member_initializer`).
+2. What the new entity inherits (`replace_hooks`, `cp_ops_to_list`): the
+   operations queued by the decorators that ran before (nearer to the
+   declaration) and the rest of the replacing result: `define_outside`,
+   `on_finalize`, `on_instantiation`, `on_class_completing`,
+   `on_definition`, `on_derived`. A member's `on_class_completing` is not
+   inherited: it joined the queue of the enclosing class, which stays, and
+   runs once. The decorators that had not run (`replace_rest`) go to the
+   new declaration. `thens` of the old entity is cleared.
+3. At the end of the decorated declaration (`cp_parser_decorated_declaration_1`
+   calls `cp_parse_replacement`): the tokens are materialized at the
+   decorator's location and parsed in the same scope (namespace,
+   member-specification, block). The first declaration goes through the
+   decorated path (`replace_parse`) even without decorators, with
+   `replace_inherited` applied before its own decorators run (they are
+   applied with `cp_decorator_apply_open` at the start of
+   `cp_decorators_run`); decorators written in the replacement come first
+   (they are nearest), then those that had not run. It must declare an
+   entity of the same name and kind (`cp_replace_kind`: class or class
+   template, function or function template, variable or variable template,
+   non-static data member, alias): "the tokens of 'replace' must begin with
+   a declaration of 'X' of the same kind". The rest of the tokens are
+   ordinary declarations of that scope.
+4. A class replaced at `}`: `cp_decorated_class_closing` returns before its
+   work queue (the hooks went to the new class).
+5. Recursion (a replacement that is replaced again, directly or by the
+   decorators it carries): `replace_depth`, limit `DECORATOR_QUEUE_ROUNDS`
+   (256): "'replace' replaced 'X' more than 256 times in a row".
+
+Order of decorators: they apply from the nearest to the declaration
+outwards, so in the brief's model `@a @b @c D` with b replacing D by D',
+c has run (its hooks go to D') and a has not (it runs on D'): the same as
+`@a D'` with c's hooks. (The decision text wrote the model as if a ran
+first; the meaning, "what already ran hands over its hooks, what has not
+run applies to D'", is what is implemented.)
+
+Dump (`-fdump-lang-injection`): `op:replace` at the result, `replace` when
+the tokens are parsed, `discard` records for the work queue of a replaced
+class and for work queued for discarded members.
+
+### discard
+
+`decorator_action::discard` (11). In `cp_decorators_run` it becomes a
+`thens` entry (kind 11, the decorator's location, and the `define_outside`
+operations of the same result, taken out of the ordinary ones). The
+entity is processed completely: the remaining decorators, the work queue,
+completion, `on_definition`, `on_finalize` of it and of its members, all
+`define_outside` of the other decorators, and what they inject. In
+`cp_metaclass_run_thens` the entry is moved to `pending_discards`; at the
+end of each round of `cp_fin_drain` `cp_run_pending_discards` does the
+last step for each:
+
+1. `cp_discard_unbind`: the name is unbound (`unbind_entity`; friend
+   functions first declared in a class go with it, unbound from their
+   namespace); a variable is not emitted and its initializer does not run
+   (`cp_forget_removed_decl`, which drops the dynamic initialization).
+2. The `define_outside` chained to the discard are parsed: they may
+   declare the name again (`define_outside(^^{ using S = Impl; })
+   .with_next(discard())`).
+3. `cp_discard_finish` records the entity as removed: later splices of a
+   reflection of it, entity tokens and odr-uses give "'X' was removed"
+   with a note; ordinary name lookup finds nothing (`lookup_member`
+   ignores removed members of a class without a member vector), and the
+   lookup errors get the "was removed here" note
+   (`cp_parser_diagnose_invalid_type_name` now calls
+   `cp_note_removed_name` too).
+
+`cp_fin_drain` loops until neither the fin queue nor `pending_discards`
+has entries, since step 2 may queue more work.
+
+Bodies are parsed as usual (a discarded function's body, the member
+function bodies of a discarded class). A discarded member of a complete
+class stays in `TYPE_FIELDS` (the layout is done): `members_of` still
+lists it; only its name is unbound. The same name may be declared again,
+with no restriction (user decision); conflicts with uses of the old entity
+are the author's responsibility.
+
+A class template decorated before its head, a function template, a
+variable template: as for the other entities. Per specialization (a
+decorator after the template-head, a member decorator of a class
+template): an error, like replace.
+
+### decorator_action
+
+`decorator_result::kind` is `std::meta::decorator_action` (`<meta>`), a
+scoped enumeration with `int` as underlying type, keeping the old values
+(keep 0, add_members 2, define_outside 3, on_finalize 4,
+on_instantiation 5, on_class_completing 6, on_definition 7, on_derived 8)
+plus replace 10 and discard 11; 1 is unused, 9 is the compiler-internal
+kind of a metafunction's `queue_injection`. The compiler reads the field
+as an integer (`cp_decorator_result_ops`), so nothing else changed;
+`cp_dump_op` knows the two new kinds. Factories `replace (token_sequence)`
+and `discard ()`.
+
+### Decisions taken where the brief was silent
+
+| Point | Choice |
+|---|---|
+| Replace at a redeclaration | only at the first declaration (an earlier declaration could have been used) |
+| What replace transfers | queued define_outside and on_* operations of the decorators that ran, and of the replacing result; not a member's on_class_completing (already in the enclosing class's queue); not the hooks of decorator macros (KNOWN_ISSUES) |
+| replace combined in one result | with add_members, discard or another replace: an error (they would act on the discarded entity); with define_outside and on_* operations: they go to the new entity |
+| When discard unbinds | after all queued work of the entity and what it injected; the define_outside chained to discard (the same result) after the unbinding, the other decorators' define_outside before, so that both "declare the name again" and "other work names the entity" work |
+| discard twice (`@dis @dis`) | the same as once |
+| A replace by a later decorator after an earlier discard | the discard is dropped (it asked to discard the old entity), its define_outside go to the new entity as ordinary ones |
+| `members_of` after discard of a member of a complete class | still lists it (only the name is unbound) |
+| Member decorators of class templates | run per specialization: replace and discard are errors there |
+| set_body / set_initializer of the wrong kind of entity from a consteval block | the kind error comes first, then the owner check |
+| Additions after completion by a member's decorator | allowed (on_finalize of a member's decorator adds to its class): the member is part of the class's own declaration, and member decorators already add to the open class |
+| `remove (r)` of a declaration by its own decorator | an error that points to discard / replace (the immediate form would have meant "the body is not parsed, the initializer does not run"; replace covers that) |
+| A static data member with an in-class initializer that is replaced | its initializer is not parsed |
+
+### Tests
+
+Rewritten (they relied on class-level `remove`, `set_body`,
+`set_initializer` or on additions to a complete class from a consteval
+block): decorators `basic-replace.C`, `chain-replace.C`,
+`decorator-result-replace.C`, `decorator-result-templates-replace.C`,
+`exit-alias-replace.C`, `exit-value-replace.C`, `exit-variable-replace.C`,
+`exit-void-order-replace.C`, `neg-templates-replace.C`,
+`nested-copy-replace.C`, `replace-function.C` (renamed from the `*-remove`
+versions), `exit-chain.C`, `exit-interface.C` (`@interface` builds the
+pure virtual members and returns `replace`), `has-definition-together.C`,
+`remove-annotation-value.C`, `remove-annotation-neg.C`,
+`annotate-inject-neg.C`, `dump-class-final.C`,
+`dump-injection-decorator.C`, `scopes-set-body.C`, `set-body-errors.C`,
+`set-body-replace.C`, `set-default-argument.C`, `set-initializer.C`,
+`set-initializer-neg2.C`; token-injection `remove-members.C` (replace of
+each kind of member), `remove-hook.C`, `remove-template.C`,
+`remove-visibility.C` (replace visible at once, discard after completion),
+`remove-use-neg.C` (uses after discard), `remove-neg.C`,
+`remove-annotation.C`, `complete-class-add-members.C`,
+`complete-class-add-friends.C`, `complete-class-add-neg.C`,
+`inject-queue-ns-neg.C`. Deleted: `exit-template-remove.C`,
+`remove-function-neg.C` (their cases are in `replace-neg.C`,
+`own-decorator-neg.C`).
+
+KNOWN_ISSUES 445-451.

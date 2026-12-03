@@ -1,10 +1,9 @@
-// Decorators on variables (ported from the prototype model): @registered
-// keeps the variable and defines a registration entry for it; @widened
-// removes the variable at its first declaration and declares another one of
-// the same name with define_outside (namespace scope; a static data member
-// with remove + add_members).  A removed variable is neither initialized nor
-// emitted.  (The original's block-scope variable is not ported: block-scope
-// variables cannot be removed.)
+// Decorators on variables: @registered keeps the variable and defines a
+// registration entry for it; @widened replaces the variable
+// (std::meta::replace) by another one of the same name (namespace scope, a
+// static data member, a variable template decorated before its
+// template-head).  A replaced variable is neither initialized nor emitted.
+// (Block-scope variables are not decorated with replacements here.)
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass -save-temps" }
 
@@ -35,40 +34,24 @@ int counted() { return ++initializations; }
 @registered int verbose = 1;
 @registered int level = counted() + 2;      // counted() runs once
 
-// A static data member is replaced from its class's work queue: the
-// member's decorator marks it, the class's queue replaces what is marked.
-struct widen_tag { };
-consteval decorator_result widen_marked(info cls) {
-  token_sequence ts;
-  for (info m : static_data_members_of(cls, access_context::unchecked()))
-    if (!annotations_of_with_type(m, ^^widen_tag).empty()) {
-      remove(m);
-      ts += ^^{ static long \id(identifier_of(m)); };
-    }
-  return add_members(ts);
-}
-
 // The decorator sees the variable's type and name.
 consteval decorator_result widened(info v) {
   if (type_of(v) != ^^int) throw "not an int";
-  if (is_static_member(v)) {
-    annotate(v, reflect_constant(widen_tag{}));
-    return on_class_completing(^^widen_marked);
-  }
-  remove(v);
-  return define_outside(^^{ long \id(identifier_of(v)) = 1L << 40; });
+  // A static data member is replaced by a member declaration.
+  if (is_static_member(v))
+    return replace(^^{ static long \id(identifier_of(v)); });
+  return replace(^^{ long \id(identifier_of(v)) = 1L << 40; });
 }
 @widened int big = 0;
 static_assert(sizeof(big) == sizeof(long));
-@widened int big2 = counted();	// the removed variable's initializer does not run
+@widened int big2 = counted();	// the replaced variable's initializer does not run
 
 namespace ns { @widened int nsv = 1; }
 static_assert(sizeof(ns::nsv) == sizeof(long));
 
 // A variable template (decorator before the template-head).
 consteval decorator_result to_long(info t) {
-  remove(t);
-  return define_outside(^^{ template <class T> constexpr long \id(identifier_of(t)) = sizeof(T) * 100; });
+  return replace(^^{ template <class T> constexpr long \id(identifier_of(t)) = sizeof(T) * 100; });
 }
 @to_long template <class T> constexpr int vt = 1;
 static_assert(vt<int> == 400);

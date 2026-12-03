@@ -27,9 +27,9 @@ consteval decorator_result change (info c)
   annotate (c, reflect_constant (7));
   ;
   add_base (c, ^^Base);
-  for (info m : members_of (c, access_context::unchecked ()))
-    if (has_identifier (m) && identifier_of (m) == "y")
-      remove (m);
+  /* A class decorator only adds (members are changed by their own
+     decorators).  */
+  ;
   queue_injection (c, ^^{ double q; });
   return add_members (^^{ int z = \(1 + 2); })
 	 .with_next (define_outside (^^{ int outside () { return 1; } }))
@@ -72,7 +72,7 @@ W<int> w;
 // { dg-final { scan-lang-dump {\n#[0-9]+ decorator rebody -> D::f at [^\n]*:60:3\n  #[0-9]+ set_body rebody -> D::f at [^\n]*:42:12\n    \| \{\n    \|   return 7;\n    \| \}\n  #[0-9]+ op:keep rebody -> D::f at [^\n]*:60:3\n} "injection" } }
 // { dg-final { scan-lang-dump {\n#[0-9]+ decorator reinit -> D::m at [^\n]*:61:3\n  #[0-9]+ set_initializer reinit -> D::m at [^\n]*:48:19\n    \| = 99\n} "injection" } }
 // { dg-final { scan-lang-dump {\n#[0-9]+ macro:decorator tagged -> D at [^\n]*:57:10\n  \| \[\[maybe_unused\]\]\n} "injection" } }
-// { dg-final { scan-lang-dump {\n#[0-9]+ decorator change -> D at [^\n]*:57:1\n  #[0-9]+ annotate change -> D at [^\n]*:27:12\n    \| \[\[=7\]\]\n  #[0-9]+ add_base change -> D at [^\n]*:29:12\n    \| public Base\n  #[0-9]+ remove change -> D::y at [^\n]*:32:14\n    \| int D::y\n  #[0-9]+ queue_injection change -> D at [^\n]*:33:19\n    \| double q;\n  #[0-9]+ op:add_members change -> D at [^\n]*:57:1\n    \| int z = 3 /\*value\*/;\n  #[0-9]+ op:define_outside change -> D at [^\n]*:57:1\n    \| int outside \(\) \{\n    \|   return 1;\n    \| \}\n  #[0-9]+ op:on_finalize fin -> D at [^\n]*:57:1\n  #[0-9]+ op:on_class_completing check -> D at [^\n]*:57:1\n} "injection" } }
+// { dg-final { scan-lang-dump {\n#[0-9]+ decorator change -> D at [^\n]*:57:1\n  #[0-9]+ annotate change -> D at [^\n]*:27:12\n    \| \[\[=7\]\]\n  #[0-9]+ add_base change -> D at [^\n]*:29:12\n    \| public Base\n  #[0-9]+ queue_injection change -> D at [^\n]*:33:19\n    \| double q;\n  #[0-9]+ op:add_members change -> D at [^\n]*:57:1\n    \| int z = 3 /\*value\*/;\n  #[0-9]+ op:define_outside change -> D at [^\n]*:57:1\n    \| int outside \(\) \{\n    \|   return 1;\n    \| \}\n  #[0-9]+ op:on_finalize fin -> D at [^\n]*:57:1\n  #[0-9]+ op:on_class_completing check -> D at [^\n]*:57:1\n} "injection" } }
 // The work queue: on_class_completing, on_derived of the base, round 1.
 // { dg-final { scan-lang-dump {\n#[0-9]+ hook:on_class_completing check -> D at [^\n]*:57:1 round 1\n} "injection" } }
 // { dg-final { scan-lang-dump {\n#[0-9]+ hook:on_derived derived_hook -> D at [^\n]*:23:1 round 1\n} "injection" } }

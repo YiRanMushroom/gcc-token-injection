@@ -1,7 +1,7 @@
-// Structured decorator results on the open class (ported from the prototype
-// model's deferred redefine): redef replaces the body with remove +
-// add_members; operations take effect at once and the next decorator sees
-// them.
+// Structured decorator results: redef replaces the class
+// (std::meta::replace); operations take effect at once and the next
+// decorator sees them: one that ran before has its additions in the class
+// redef reads, one that has not run yet runs on the new class.
 // { dg-do run }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -13,11 +13,9 @@ consteval std::size_t fields(info c) {
   return nonstatic_data_members_of(c, access_context::unchecked()).size();
 }
 
-// Replaces every data member with { int z = 3; }.
+// Replaces the class with { int z = 3; }.
 consteval decorator_result redef(info c) {
-  for (info m : nonstatic_data_members_of(c, access_context::unchecked()))
-    remove(m);
-  return add_members(^^{ int z = 3; });
+  return replace(^^{ struct \id(identifier_of(c)) { int z = 3; }; });
 }
 consteval decorator_result addm(info) { return add_members(^^{ int y = 4; }); }
 @redef @addm struct X { int x; };	// y added, then all replaced: { z }

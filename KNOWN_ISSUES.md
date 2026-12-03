@@ -2377,3 +2377,46 @@ members, specializations, default arguments").
      the class's own decorators, its work queue and consteval blocks in its
      body; afterwards they are errors (deferred completion, which allowed
      more until the first use, was dropped; branch `lazy-complete-full`).
+
+## Who may change a declaration: own-decorator rule, replace, discard (2026-12-02)
+
+Branch `own-decorator`; IMPLEMENTATION_NOTES "Who may change a
+declaration".
+
+445. **No replace or discard per specialization**: decorators after a
+     template-head and member decorators of a class template run on each
+     specialization while it is instantiated; `replace` and `discard` there
+     are errors ("is only a result of a decorator of the declaration
+     itself, not of a hook or of a decorator that runs on a
+     specialization"). Per-specialization differences are written in the
+     replacement of the template (a decorator before the template-head),
+     e.g. as an explicit specialization.
+446. **Hooks of decorator macros are not transferred by replace**: the
+     `define_outside`, `on_finalize` and `on_definition` that a decorator
+     macro queued before a function decorator returned `replace` are
+     dropped with the old declaration; only those of function decorators
+     go to the new entity.
+447. **ICE after a rejected addition of a constructor or destructor to a
+     complete class**: the error is given, but defining the implicit
+     default constructor of that class afterwards (`C c;`) ends in an ICE
+     in `adjust_clone_args`: `cp_finish_complete_class_addition` reverses
+     the chain of what was added, which separates a constructor declared
+     lazily during the addition from its clones. Only after an error. Not
+     fixed on this branch because that function is being changed by the
+     content-hash ABI tag work; the fix is to move a function and the
+     clones that follow it as one unit.
+448. **No round limit for discard**: a discard whose chained
+     `define_outside` declares the entity again with the same discarding
+     decorator loops in `cp_fin_drain` (replace has the 256 limit).
+449. **A discarded member of a complete class is still listed by
+     `members_of`** (it stays in `TYPE_FIELDS`, the layout being done);
+     only its name is unbound. A splice of its reflection is an error.
+450. **Initializers of replaced variables**: a replaced static data
+     member's in-class initializer is skipped without being parsed; a
+     replaced namespace-scope variable's initializer is parsed (and errors
+     in it are reported) but not run.
+451. **Reflections of a discarded entity**: what was generated while the
+     entity was processed keeps referring to it; a reflection kept and
+     spliced (or used as an entity token) after the last step is an error
+     ("'X' was removed"), although the entity still exists. Queries on such
+     a reflection still answer.

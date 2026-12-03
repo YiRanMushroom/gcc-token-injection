@@ -27,8 +27,9 @@ consteval void other_fin(info cls) {
 consteval std::meta::decorator_result other(std::meta::info) { return std::meta::on_finalize(^^other_fin); }
 @other struct C { };
 
-// Deferred class completion: a consteval block may add a friend to a complete class.
-consteval { queue_injection(^^Other, ^^{ friend void g(Other); }); }
+// A consteval block may not add to a complete class (only the class's own
+// decorators may, from on_finalize).
+consteval { queue_injection(^^Other, ^^{ friend void g(Other); }); }	// { dg-error "'Other' is complete; only its own decorators can still add to it" }
 
 // { dg-prune-output "injects into the class" }
 // { dg-prune-output "in token sequence injected here" }
