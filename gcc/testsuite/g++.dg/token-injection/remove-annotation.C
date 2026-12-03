@@ -18,7 +18,7 @@ consteval decorator_result rm (info e)
   return keep ();
 }
 
-@rm<1> @rm<0> struct [[=tag{1}, =tag{2}, =tag{1}]] A { };
+@rm<0> @rm<1> struct [[=tag{1}, =tag{2}, =tag{1}]] A { };
 static_assert (annotations_of (^^A).size () == 1);
 static_assert (value (annotations_of (^^A)[0]) == 2);
 
@@ -45,7 +45,7 @@ consteval int threes (info r)
 }
 @rm<2> [[=3, =4, =3]] int var;
 static_assert (annotations_of (^^var).size () == 2 && threes (^^var) == 1);
-@rm<1> @rm<2> [[=13, =14, =13]] int var2;   // (values not used elsewhere)
+@rm<2> @rm<1> [[=13, =14, =13]] int var2;   // (values not used elsewhere)
 static_assert (annotations_of (^^var2).size () == 1);
 
 @rm<0> [[=tag{7}]] void fn ();

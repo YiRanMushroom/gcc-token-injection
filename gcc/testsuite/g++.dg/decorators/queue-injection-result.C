@@ -44,7 +44,7 @@ consteval token_sequence noted(token_sequence, info target) {
 namespace lib {
   @twice int f() { return 21; }
   @counted int v = 7;
-  @sees_size @with_size struct S { int a; };
+  @with_size @sees_size struct S { int a; };
   @noted!() int w;
 }
 

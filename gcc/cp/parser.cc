@@ -43852,7 +43852,8 @@ cp_parser_decorator (cp_parser *parser)
 }
 
 /* Parse the decorators @E ... before a declaration.  Returns them in the
-   order of application (the last one written first).  */
+   order of application, which is the order in which they are written
+   (user decision: `@a @b @c D' runs a, then b, then c).  */
 
 static tree
 cp_parser_decorators (cp_parser *parser)
@@ -43862,7 +43863,7 @@ cp_parser_decorators (cp_parser *parser)
     vec_safe_push (v, cp_parser_decorator (parser));
   tree r = make_tree_vec (v->length ());
   for (unsigned i = 0; i < v->length (); ++i)
-    TREE_VEC_ELT (r, i) = (*v)[v->length () - 1 - i];
+    TREE_VEC_ELT (r, i) = (*v)[i];
   return r;
 }
 
@@ -45450,7 +45451,9 @@ cp_decorated_class_instantiated (tree type)
    macros of EXPRS are expanded on TARGET, their attributes applied to it
    and their queue_injection calls applied (cp_decorator_apply_open, what
    waits into *THENS); returns the metafunction decorators of EXPRS and of
-   the expansions, in the order of application.  */
+   the expansions, in the order of application (written order, an
+   expansion in place of its macro).  The macros are expanded first, in
+   written order, before any metafunction decorator runs.  */
 
 static void cp_decorator_expand (cp_parser *, tree, tree, location_t, int,
 				 bool, vec<tree, va_gc> **,
@@ -45470,12 +45473,12 @@ cp_decorators_expand_macros (cp_parser *parser, int where, tree exprs,
   vec<cp_token, va_gc> *attrs = NULL;
   auto_vec<decorator_op> mops;
   temp_override<vec<decorator_op> *> om (decorator_macro_ops, &mops);
-  for (int i = TREE_VEC_LENGTH (exprs); i-- > 0;)
+  for (int i = 0; i < TREE_VEC_LENGTH (exprs); ++i)
     cp_decorator_expand (parser, TREE_VEC_ELT (exprs, i), target, loc, 0,
 			 false, &final, &attrs);
   tree fexprs = make_tree_vec (vec_safe_length (final));
   for (unsigned i = 0; i < vec_safe_length (final); ++i)
-    TREE_VEC_ELT (fexprs, i) = (*final)[vec_safe_length (final) - 1 - i];
+    TREE_VEC_ELT (fexprs, i) = (*final)[i];
   vec_safe_push (decorator_roots, fexprs);
   if (attrs)
     {
@@ -47004,7 +47007,8 @@ cp_parse_replacement (cp_parser *parser, decorator_pending *p)
     cp_dump_record ("replace", "replace", old, loc,
 		    TOKEN_SEQ_TOKENS (p->replace_tokens), NULL, NULL);
   /* Decorators written on the first declaration of the replacement come
-     first (they are the nearest), then those that had not run.  */
+     first, in written order, then those of the replaced declaration that
+     had not run (written after the replacing one).  */
   tree exprs = p->replace_rest;
   if (cp_parser_decorator_next_p (parser))
     {

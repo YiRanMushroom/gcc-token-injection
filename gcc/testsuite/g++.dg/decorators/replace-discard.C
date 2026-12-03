@@ -1,5 +1,5 @@
 // std::meta::replace followed by discard, and what a replacement inherits.
-// - `@dis @rep D': rep replaces D by D'; dis had not run and runs on D',
+// - `@rep @dis D': rep replaces D by D'; dis had not run and runs on D',
 //   which is then processed completely and unbound at the end.
 // - A replacement that carries its own discard.
 // - on_derived and on_definition queued before the replace go to the new
@@ -43,7 +43,7 @@ consteval decorator_result dis(info) {
 consteval decorator_result rep(info cls) {
   return replace(^^{ struct \id(identifier_of(cls)) { int a, b, c; }; });
 }
-@dis @rep struct D { int only; };
+@rep @dis struct D { int only; };
 static_assert(D_fields == 3);			// record ran on D'
 static_assert(sizeof(D_t) == 3 * sizeof(int));
 struct D { char again; };			// the name is free again
@@ -71,7 +71,7 @@ consteval decorator_result watch_derived(info) { return on_derived(^^derived_hoo
 consteval decorator_result rebase(info cls) {
   return replace(^^{ struct \id(identifier_of(cls)) { virtual ~\id(identifier_of(cls))() = default; }; });
 }
-@rebase @watch_derived struct Base { };
+@watch_derived @rebase struct Base { };
 struct Derived : Base { };
 static_assert(Derived::derived_seen);
 static_assert(std::has_virtual_destructor_v<Base>);
@@ -83,7 +83,7 @@ consteval decorator_result at_definition(info) { return on_definition(^^defined)
 consteval decorator_result widen(info fn) {
   return replace(^^{ long \id(identifier_of(fn))(long v) { return v + 1; } });
 }
-@widen @at_definition int inc(int v) { return v + 1; }
+@at_definition @widen int inc(int v) { return v + 1; }
 static_assert(inc_defined);
 
 // Friends of the replaced class go with it.

@@ -18,8 +18,8 @@ consteval decorator_result redef(info c) {
   return replace(^^{ struct \id(identifier_of(c)) { int z = 3; }; });
 }
 consteval decorator_result addm(info) { return add_members(^^{ int y = 4; }); }
-@redef @addm struct X { int x; };	// y added, then all replaced: { z }
-@addm @redef struct Y { int x; };	// replaced: { z }, then y added
+@addm @redef struct X { int x; };	// y added, then all replaced: { z }
+@redef @addm struct Y { int x; };	// replaced: { z }, then y added
 static_assert(fields(^^X) == 1);
 static_assert(fields(^^Y) == 2);
 

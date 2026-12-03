@@ -1,4 +1,4 @@
-// X2 decorators — @a @b decl = a(b(decl)): the decorator nearest the declaration runs first; all run on the real class while it is open, and each sees what the previous ones added (open-entity design; the constify cases are in chain-needs-remove.C)
+// X2 decorators — @a @b decl: the decorators run in the order written (a, then b); all run on the real class while it is open, and each sees what the previous ones added (open-entity design; the constify cases are in chain-needs-remove.C)
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -17,12 +17,12 @@ consteval decorator_result count(info cls) {
   return add_members(^^{ static constexpr int seen = \(n); });
 }
 
-// Order matters: the lower decorator runs first, the next one sees its
-// members.
+// Order matters: the decorator written first runs first, the next one sees
+// its members.
 @add_extra @count struct C { int a; int b; };
 @count @add_extra struct D { int a; int b; };
-static_assert(C::seen == 2 and std::is_same_v<decltype(C::extra), int>);
-static_assert(D::seen == 3);
+static_assert(C::seen == 3 and std::is_same_v<decltype(C::extra), int>);
+static_assert(D::seen == 2);
 @add_extra @add_extra struct E { int a; };     // { dg-message "in token sequence injected here" }  the second one declares `extra` again
 
 // The decorators see the real class: a member naming it names the class
@@ -30,7 +30,7 @@ static_assert(D::seen == 3);
 consteval decorator_result self_ptr(info cls) {
   return add_members(^^{ \(cls)* self {}; });
 }
-@count @self_ptr @add_extra struct F { int a; };
+@add_extra @self_ptr @count struct F { int a; };
 static_assert(F::seen == 3);
 static_assert(std::is_same_v<decltype(F::self), F*>);
 static_assert(type_of(^^F::self) == ^^F*);
@@ -45,7 +45,7 @@ consteval decorator_result name_is_h(info cls) {
 // A failing decorator stops the chain; the error is reported at the
 // decorators; what the decorators before it did stays.
 consteval decorator_result refuse(info) { throw "refused"; }
-@count @refuse @add_extra struct I { int a; };       // { dg-error "uncaught exception" }
+@add_extra @refuse @count struct I { int a; };       // { dg-error "uncaught exception" }
 template <class T> concept has_seen = requires { T::seen; };
 static_assert(std::is_same_v<decltype(I::extra), int> and not has_seen<I>);
 
