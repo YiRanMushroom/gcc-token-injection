@@ -4418,6 +4418,13 @@ write_reflection (tree refl)
 	maybe_write_module (arg);
       write_source_name (DECL_NAME (arg));
       tree template_info = maybe_template_info (arg);
+      /* A specialization of an alias template: its template arguments
+	 (maybe_template_info finds them only for classes).  */
+      if (!template_info
+	  && DECL_LANG_SPECIFIC (arg)
+	  && DECL_TEMPLATE_INFO (arg)
+	  && PRIMARY_TEMPLATE_P (DECL_TI_TEMPLATE (arg)))
+	template_info = DECL_TEMPLATE_INFO (arg);
       if (template_info)
 	write_template_args (TI_ARGS (template_info));
       write_char ('_');
