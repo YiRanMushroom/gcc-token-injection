@@ -3237,6 +3237,8 @@ static cp_cv_quals cp_parser_cv_qualifier_seq_opt
   (cp_parser *);
 static cp_virt_specifiers cp_parser_virt_specifier_seq_opt
   (cp_parser *);
+static cp_virt_specifiers cp_parser_class_property_specifier_seq_opt
+  (cp_parser *);
 static cp_ref_qualifier cp_parser_ref_qualifier_opt
   (cp_parser *);
 static tree cp_parser_tx_qualifier_opt
@@ -6741,6 +6743,14 @@ cp_maybe_parse_injected_body (tree decl)
   location_t saved_loc = input_location;
   if (!push_tinst_level (decl))
     return;
+  /* Names as of the definition of a decorated class template whose hook
+     added the function (Replace at instantiation); 0 limits nothing.  */
+  cp_lookup_mark_scope ms (TREE_CHAIN (info)
+			   ? tree_to_uhwi (TREE_PURPOSE (TREE_CHAIN (info)))
+			   : 0,
+			   TREE_CHAIN (info)
+			   ? tree_to_uhwi (TREE_VALUE (TREE_CHAIN (info)))
+			   : 0);
   push_to_top_level ();
   /* No garbage collection under our callers.  */
   ++function_depth;
@@ -6804,8 +6814,13 @@ cp_defer_injected_bodies (injection_parser_frame *f)
 	{
 	  if (!lazy_injected_bodies)
 	    lazy_injected_bodies = hash_map<tree, tree>::create_ggc (37);
-	  lazy_injected_bodies->put (fn, build_tree_list (f->tparms,
-							  f->targs));
+	  tree info = build_tree_list (f->tparms, f->targs);
+	  /* The lookup mark of a decorated class template (Replace at
+	     instantiation).  */
+	  if (f->mark_uid)
+	    TREE_CHAIN (info) = build_tree_list (size_int (f->mark_uid),
+						 size_int (f->mark_modules));
+	  lazy_injected_bodies->put (fn, info);
 	}
       else
 	(*v)[n++] = fn;
@@ -6832,7 +6847,10 @@ cp_end_class_instantiation_injection (void)
   ++function_depth;
   p->num_classes_being_defined = 0;
   cp_defer_injected_bodies (f);
-  cp_parser_late_parse_class_members (p);
+  {
+    cp_lookup_mark_scope ms (f->mark_uid, f->mark_modules);
+    cp_parser_late_parse_class_members (p);
+  }
   --function_depth;
 
   pop_unparsed_function_queues (p);
@@ -43894,7 +43912,8 @@ static tree
 cp_decorator_result_type (void)
 {
   tree t = lookup_qualified_name (std_meta_node, "decorator_result",
-				  LOOK_want::TYPE, /*complain=*/false);
+				  LOOK_want::TYPE | LOOK_want::ANY_REACHABLE,
+				  /*complain=*/false);
   return t && TREE_CODE (t) == TYPE_DECL ? TREE_TYPE (t) : NULL_TREE;
 }
 
@@ -44111,6 +44130,25 @@ cp_metaclass_apply_ops_1 (tree fn, tree entity, location_t loc,
       return true;
     };
   tree drt = cp_decorator_result_type ();
+  /* An importer that does not include <meta> runs the decorators and hooks
+     of a module's class template: the type is the return type of the
+     metafunction (std::meta::decorator_result is only reachable).  */
+  if (!drt)
+    {
+      tree f = fn;
+      STRIP_ANY_LOCATION_WRAPPER (f);
+      f = MAYBE_BASELINK_FUNCTIONS (f);
+      if (TREE_CODE (f) == OVERLOAD && !OVL_CHAIN (f))
+	f = OVL_FIRST (f);
+      if (TREE_CODE (f) == FUNCTION_DECL)
+	{
+	  tree rt = TYPE_MAIN_VARIANT (TREE_TYPE (TREE_TYPE (f)));
+	  if (CLASS_TYPE_P (rt) && TYPE_NAME (rt)
+	      && id_equal (TYPE_IDENTIFIER (rt), "decorator_result")
+	      && CP_DECL_CONTEXT (TYPE_NAME (rt)) == std_meta_node)
+	    drt = rt;
+	}
+    }
   if (!drt)
     {
       error_at (loc, "%<std::meta::decorator_result%> has not been "
@@ -44786,6 +44824,8 @@ static void cp_parser_metaclass_final (cp_parser *, int, tree, location_t);
    order.  */
 static GTY(()) hash_map<tree, tree> *decorated_on_instantiation;
 
+static void cp_template_mark_note (tree, bool = false);
+
 static void
 cp_decorated_add_on_instantiation (tree tmpl, tree metafn, location_t loc)
 {
@@ -44803,6 +44843,7 @@ cp_decorated_add_on_instantiation (tree tmpl, tree metafn, location_t loc)
   tree &l = decorated_on_instantiation->get_or_insert (tmpl, &existed);
   tree e = build_tree_list (size_int (loc), metafn);
   l = existed ? chainon (l, e) : e;
+  cp_template_mark_note (tmpl);
 }
 
 /* Parse TOKENS, a define_outside of the declaration just parsed, in the
@@ -45255,7 +45296,9 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
     if (TREE_PURPOSE (t) && tree_to_shwi (TREE_PURPOSE (t)) == 11)
       {
 	location_t dl = tree_to_uhwi (TREE_PURPOSE (TREE_VALUE (t)));
-	if (spec)
+	/* A member of a class template specialization may be discarded by
+	   its decorator (Replace at instantiation); a specialization not.  */
+	if (spec && !(entity && DECL_P (entity) && DECL_CLASS_SCOPE_P (entity)))
 	  {
 	    error_at (dl, "%<discard%> does not apply to a specialization");
 	    break;
@@ -45357,6 +45400,10 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 	       : UNKNOWN_LOCATION);
     }
   --function_depth;
+  /* The lookup mark of a decorated class template: after what its own
+     decorators defined outside (Replace at instantiation).  */
+  if (!spec)
+    cp_template_mark_note (entity, true);
 }
 
 /* on_class_completing metafunctions waiting for classes that are being
@@ -45498,10 +45545,28 @@ cp_decorator_apply_open (cp_parser *parser, int where, tree entity,
 	break;
       case 10:
       case 11:
-	error_at (loc, "%qs is only a result of a decorator of the "
-		  "declaration itself, not of a hook or of a decorator that "
-		  "runs on a specialization",
-		  op.kind == 10 ? "replace" : "discard");
+	{
+	  tree d = STRIP_TEMPLATE (entity);
+	  if (VAR_OR_FUNCTION_DECL_P (d) && cp_decorated_spec_p (d))
+	    {
+	      /* A decorator after the template-head of a function or
+		 variable template runs on each specialization.  */
+	      bool fn_p = TREE_CODE (d) == FUNCTION_DECL;
+	      error_at (loc, "%qs does not apply to %qD, a specialization of "
+			"a %s template: at its instantiation only its %s can "
+			"change (%qs); to replace the template itself, return "
+			"%<replace%> from a decorator before its "
+			"template-head", op.kind == 10 ? "replace" : "discard",
+			d, fn_p ? "function" : "variable",
+			fn_p ? "body" : "initializer",
+			fn_p ? "set_body" : "set_initializer");
+	    }
+	  else
+	    error_at (loc, "%qs is only a result of a decorator of the "
+		      "declaration itself, not of a hook or of a decorator "
+		      "that runs on a specialization",
+		      op.kind == 10 ? "replace" : "discard");
+	}
 	break;
       default:
 	error_at (loc, "malformed %<std::meta::decorator_result%>");
@@ -46023,6 +46088,7 @@ cp_decorated_register_template_member (tree cls, tree member, tree voids,
   tree &slot = decorated_template_members->get_or_insert
 		 (TYPE_MAIN_VARIANT (cls));
   slot = tree_cons (NULL_TREE, v, slot);
+  cp_template_mark_note (cls);
 }
 
 /* The member of TYPE, an instantiation, instantiated from the member PM
@@ -46056,10 +46122,17 @@ cp_decorated_instantiated_member (tree type, tree pm)
   return NULL_TREE;
 }
 
+static tree cp_replace_template_member (tree, tree, location_t);
+static bool cp_discard_allowed_p (tree, location_t, int);
+
 /* Run the decorators EXPRS of the member MEMBER of a specialization of a
    class template, substituted with ARGS, on it (per instantiation, the
    class open).  What waits for the complete class is added to *FINS
-   (TREE_LIST, reversed, of TREE_VEC (member, operations, location)).  */
+   (TREE_LIST, reversed, of TREE_VEC (member, operations, location)).
+   replace puts the member its tokens declare in place of MEMBER (the
+   decorators that have not run go to it); discard unbinds the name of
+   MEMBER when the specialization is complete (Replace at
+   instantiation).  */
 
 static void
 cp_run_template_member_decorators (tree exprs, tree member, tree args,
@@ -46079,6 +46152,61 @@ cp_run_template_member_decorators (tree exprs, tree member, tree args,
       auto_vec<decorator_op> ops;
       if (!cp_metaclass_apply_ops (fn, member, loc, &ops))
 	break;
+      int nrep = 0, ndis = 0, nadd = 0;
+      tree rep = NULL_TREE;
+      for (decorator_op &op : ops)
+	if (op.kind == 10)
+	  ++nrep, rep = op.tokens;
+	else if (op.kind == 11)
+	  ++ndis;
+	else if (op.kind == 2)
+	  ++nadd;
+      if (nrep)
+	{
+	  if (nrep > 1 || ndis || nadd)
+	    {
+	      error_at (loc, "%<replace%> cannot be combined with %qs in one "
+			"result", nrep > 1 ? "replace"
+			: ndis ? "discard" : "add_members");
+	      break;
+	    }
+	  tree nm = cp_replace_template_member (member, rep, loc);
+	  if (!nm)
+	    break;
+	  member = nm;
+	  unsigned k = 0;
+	  for (unsigned j = 0; j < ops.length (); ++j)
+	    if (ops[j].kind != 10)
+	      ops[k++] = ops[j];
+	  ops.truncate (k);
+	}
+      else if (ndis)
+	{
+	  /* As cp_decorators_run: the last step after the work queued for
+	     the member, with the define_outside of this result.  */
+	  tree outside = NULL_TREE;
+	  unsigned k = 0;
+	  for (unsigned j = 0; j < ops.length (); ++j)
+	    if (ops[j].kind == 3)
+	      {
+		if (cp_spec_define_outside_ok (ops[j].where != UNKNOWN_LOCATION
+					       ? ops[j].where : loc))
+		  outside = tree_cons (ops[j].ns, ops[j].tokens, outside);
+	      }
+	    else if (ops[j].kind != 11)
+	      ops[k++] = ops[j];
+	  ops.truncate (k);
+	  /* What cannot be discarded (rule 7 of adversarial round 1).  */
+	  if (cp_discard_allowed_p (member, loc, 0))
+	    {
+	      if (VAR_P (STRIP_TEMPLATE (member)))
+		cp_discard_var_requested (STRIP_TEMPLATE (member));
+	      mine = tree_cons (build_int_cst (integer_type_node, 11),
+				build_tree_list (size_int (loc),
+						 nreverse (outside)),
+				mine);
+	    }
+	}
       cp_decorator_apply_open (NULL, 1, member, ops, loc, true, &mine);
     }
   if (mine)
@@ -46490,12 +46618,358 @@ cp_run_deferred_member_decorators (unsigned from)
   --function_depth;
   vec_free (mine);
 }
+static int cp_replace_kind (tree);
+static tree cp_replace_name (tree);
+static const char *cp_replace_kind_name (int);
 
 /* What waits for the completion of specializations of class templates:
    type -> TREE_VEC (operations of the class in the form of
    cp_metaclass_run_thens, TREE_LIST of TREE_VEC (member, operations,
    location) of its members, location).  */
 static GTY(()) hash_map<tree, tree> *decorated_spec_later;
+
+/* Replace at instantiation (IMPLEMENTATION_NOTES, "Replace at
+   instantiation").  */
+
+/* The lookup marks of decorated class templates: most general template
+   -> TREE_LIST (decl uid, module count) (cp_lookup_mark).  The tokens that
+   the decorators and hooks of the template give for a specialization
+   (add_members, replace, a member's replace, define_outside) look up
+   unqualified and namespace-qualified names as of that point.  */
+static GTY(()) hash_map<tree, tree> *decorated_template_marks;
+
+/* The most general class template that E (a class template, its pattern
+   or the pattern's TYPE_DECL) is, or null.  */
+
+static tree
+cp_mark_template (tree e)
+{
+  if (!e)
+    return NULL_TREE;
+  if (TREE_CODE (e) == TYPE_DECL)
+    e = TREE_TYPE (e);
+  if (TYPE_P (e))
+    {
+      if (!CLASS_TYPE_P (e) || !CLASSTYPE_TEMPLATE_INFO (e)
+	  || TREE_CODE (CLASSTYPE_TI_TEMPLATE (e)) != TEMPLATE_DECL
+	  || TREE_TYPE (CLASSTYPE_TI_TEMPLATE (e)) != TYPE_MAIN_VARIANT (e))
+	return NULL_TREE;
+      e = CLASSTYPE_TI_TEMPLATE (e);
+    }
+  if (TREE_CODE (e) != TEMPLATE_DECL || !DECL_CLASS_TEMPLATE_P (e))
+    return NULL_TREE;
+  return most_general_template (e);
+}
+
+/* The class template of E (cp_mark_template) registers work for its
+   specializations here: its lookup mark is taken now.  The latest such
+   point counts; the last is the end of its declaration, after the
+   define_outside of its own decorators (cp_metaclass_run_thens).  With
+   ONLY_IF_KNOWN, only for a template that has a mark already.  */
+
+static void
+cp_template_mark_note (tree e, bool only_if_known)
+{
+  tree tmpl = cp_mark_template (e);
+  if (!tmpl)
+    return;
+  if (only_if_known
+      && (!decorated_template_marks || !decorated_template_marks->get (tmpl)))
+    return;
+  if (!decorated_template_marks)
+    decorated_template_marks = hash_map<tree, tree>::create_ggc (8);
+  cp_lookup_mark m = cp_lookup_mark_take ();
+  decorated_template_marks->put (tmpl, build_tree_list (size_int (m.uid),
+							 size_int (m.modules)));
+}
+
+/* The lookup mark for the tokens given for the specialization TYPE by the
+   decorators and hooks of its template; uid 0 (no limit) if there is none
+   (an imported template: the mark is not streamed).  */
+
+static cp_lookup_mark
+cp_spec_mark (tree type)
+{
+  cp_lookup_mark m = { 0, 0 };
+  tree tmpl = (CLASSTYPE_TEMPLATE_INFO (type)
+	       && TREE_CODE (CLASSTYPE_TI_TEMPLATE (type)) == TEMPLATE_DECL
+	       ? most_general_template (CLASSTYPE_TI_TEMPLATE (type))
+	       : NULL_TREE);
+  if (tree *p = (tmpl && decorated_template_marks
+		 ? decorated_template_marks->get (tmpl) : NULL))
+    {
+      m.uid = tree_to_uhwi (TREE_PURPOSE (*p));
+      m.modules = tree_to_uhwi (TREE_VALUE (*p));
+    }
+  return m;
+}
+
+/* Specializations being instantiated whose template has decorators ->
+   a copy (copy_type) made before instantiate_class_template set them up
+   from the pattern: what a replace puts them back to.  */
+static GTY(()) hash_map<tree, tree> *decorated_spec_snapshots;
+
+/* instantiate_class_template begins to set up TYPE, a specialization of a
+   decorated class template, from its pattern.  */
+
+void
+cp_decorated_spec_snapshot (tree type)
+{
+  if (!decorated_spec_snapshots)
+    decorated_spec_snapshots = hash_map<tree, tree>::create_ggc (8);
+  decorated_spec_snapshots->put (TYPE_MAIN_VARIANT (type), copy_type (type));
+}
+
+/* Put the open specialization TYPE, whose members have been taken out,
+   back into the state of its snapshot: the flags of a class whose
+   definition has just begun, no bases, no attributes but the annotations
+   it has now (they survive replacement).  Returns false if there is no
+   snapshot.  */
+
+static bool
+cp_restore_spec_snapshot (tree type)
+{
+  tree *p = (decorated_spec_snapshots
+	     ? decorated_spec_snapshots->get (type) : NULL);
+  if (!p)
+    return false;
+  tree snap = *p;
+  /* Classes that made TYPE a friend meanwhile still do.  */
+  tree befriending = CLASSTYPE_BEFRIENDING_CLASSES (type);
+  size_t sz = (c_dialect_objc () ? sizeof (struct lang_type)
+	       : offsetof (struct lang_type, info));
+  memcpy (TYPE_LANG_SPECIFIC (type), TYPE_LANG_SPECIFIC (snap), sz);
+  CLASSTYPE_BEFRIENDING_CLASSES (type) = befriending;
+  TYPE_BEING_DEFINED (type) = 1;
+  /* As instantiate_class_template set it after the snapshot.  */
+  SET_CLASSTYPE_INTERFACE_UNKNOWN (type);
+  TREE_LANG_FLAG_0 (type) = TREE_LANG_FLAG_0 (snap);
+  TREE_LANG_FLAG_1 (type) = TREE_LANG_FLAG_1 (snap);
+  TREE_LANG_FLAG_2 (type) = TREE_LANG_FLAG_2 (snap);
+  TREE_LANG_FLAG_3 (type) = TREE_LANG_FLAG_3 (snap);
+  TREE_LANG_FLAG_4 (type) = TREE_LANG_FLAG_4 (snap);
+  TREE_LANG_FLAG_5 (type) = TREE_LANG_FLAG_5 (snap);
+  TREE_LANG_FLAG_6 (type) = TREE_LANG_FLAG_6 (snap);
+  TYPE_LANG_FLAG_1 (type) = TYPE_LANG_FLAG_1 (snap);
+  TYPE_LANG_FLAG_4 (type) = TYPE_LANG_FLAG_4 (snap);
+  TYPE_NEEDS_CONSTRUCTING (type) = TYPE_NEEDS_CONSTRUCTING (snap);
+  TYPE_FINAL_P (type) = TYPE_FINAL_P (snap);
+  TYPE_PACKED (type) = TYPE_PACKED (snap);
+  SET_TYPE_ALIGN (type, TYPE_ALIGN (snap));
+  TYPE_USER_ALIGN (type) = TYPE_USER_ALIGN (snap);
+  TYPE_BINFO (type) = NULL_TREE;
+  tree annots = NULL_TREE;
+  for (tree a = TYPE_ATTRIBUTES (type); (a = lookup_annotation (a));
+       a = TREE_CHAIN (a))
+    annots = tree_cons (TREE_PURPOSE (a), TREE_VALUE (a), annots);
+  TYPE_ATTRIBUTES (type) = nreverse (annots);
+  for (tree v = TYPE_NEXT_VARIANT (type); v; v = TYPE_NEXT_VARIANT (v))
+    {
+      TYPE_FIELDS (v) = TYPE_FIELDS (type);
+      TYPE_BINFO (v) = NULL_TREE;
+    }
+  fixup_attribute_variants (type);
+  return true;
+}
+
+/* The specialization TYPE, open in instantiate_class_template with its
+   class scope pushed (cp_decorated_class_open), is defined by TOKENS, the
+   result of a replace at LOC, instead of by the class of its template:
+   what the instantiation made is discarded and the tokens, a class
+   definition named like the template, are parsed as the definition of
+   TYPE (the injected-class-name names TYPE, the template parameters name
+   the arguments).  Returns the decorators written before the class-key
+   (to run on TYPE), or null.  The class scope of TYPE is pushed again in
+   any case.  */
+
+static tree
+cp_replace_specialization (tree type, tree tokens, location_t loc)
+{
+  tree tmpl = most_general_template (CLASSTYPE_TI_TEMPLATE (type));
+  tree name = DECL_NAME (tmpl);
+  cp_discard_specialization_members (type, loc);
+  popclass ();
+  /* The class level cached for TYPE has the old members' bindings.  */
+  if (previous_class_level && previous_class_level->this_entity == type)
+    invalidate_class_lookup_cache ();
+  cp_restore_spec_snapshot (type);
+  if (cp_injection_dump_p)
+    cp_dump_record ("replace", "replace", type, loc,
+		    TOKEN_SEQ_TOKENS (tokens), NULL, "specialization");
+  cp_token_cache *cache = cp_materialize_injection (tokens, loc, false);
+  if (!cache)
+    {
+      pushclass (type);
+      return NULL_TREE;
+    }
+  injected_buffers->last ().decorator = true;
+  cp_parser *parser = injection_parser_frames->parser;
+  location_t saved_loc = input_location;
+  ++function_depth;
+  cp_parser_push_lexer_for_tokens (parser, cache);
+  tree decos = NULL_TREE;
+  bool pushed = false;
+  if (cp_parser_decorator_next_p (parser))
+    decos = cp_parser_decorators (parser);
+  cp_token *key = cp_lexer_peek_token (parser->lexer);
+  enum rid k = key->type == CPP_KEYWORD ? key->keyword : RID_MAX;
+  if (k != RID_STRUCT && k != RID_CLASS && k != RID_UNION)
+    error_at (key->location, "the tokens of %<replace%> for %qT must be a "
+	      "class definition %<struct %E { ... };%>", type, name);
+  else if ((k == RID_UNION) != (TREE_CODE (type) == UNION_TYPE))
+    error_at (key->location, "the tokens of %<replace%> for %qT must "
+	      "define a %s, as %qD does", type,
+	      TREE_CODE (type) == UNION_TYPE ? "union" : "class", tmpl);
+  else
+    {
+      cp_lexer_consume_token (parser->lexer);
+      tree attrs = cp_parser_attributes_opt (parser);
+      cp_token *n = cp_lexer_peek_token (parser->lexer);
+      if (n->type != CPP_NAME || n->u.value != name)
+	error_at (n->location, "the class defined by the tokens of "
+		  "%<replace%> for %qT must be named %qE", type, name);
+      else
+	{
+	  cp_lexer_consume_token (parser->lexer);
+	  cp_virt_specifiers vs
+	    = cp_parser_class_property_specifier_seq_opt (parser);
+	  CLASSTYPE_DECLARED_CLASS (type) = k == RID_CLASS;
+	  CLASSTYPE_FINAL (type) = (vs & VIRT_SPEC_FINAL) != 0;
+	  tree bases = NULL_TREE;
+	  if (cp_lexer_next_token_is (parser->lexer, CPP_COLON))
+	    bases = cp_parser_base_clause (parser);
+	  xref_basetypes (type, bases);
+	  if (attrs)
+	    {
+	      cplus_decl_attributes (&type, attrs,
+				     (int) ATTR_FLAG_TYPE_IN_PLACE);
+	      fixup_attribute_variants (type);
+	    }
+	  pushclass (type);
+	  pushed = true;
+	  if (cp_parser_require (parser, CPP_OPEN_BRACE, RT_OPEN_BRACE))
+	    {
+	      cp_parser_member_specification_opt (parser);
+	      if (cp_parser_require (parser, CPP_CLOSE_BRACE, RT_CLOSE_BRACE)
+		  && cp_parser_require (parser, CPP_SEMICOLON, RT_SEMICOLON)
+		  && cp_lexer_next_token_is_not (parser->lexer, CPP_EOF))
+		error_at (cp_lexer_peek_token (parser->lexer)->location,
+			  "the tokens of %<replace%> for %qT continue after "
+			  "the class definition; other declarations belong in "
+			  "%<define_outside%>", type);
+	    }
+	}
+    }
+  if (!pushed)
+    {
+      /* No usable class-head: TYPE stays an empty class.  */
+      xref_basetypes (type, NULL_TREE);
+      pushclass (type);
+    }
+  while (cp_lexer_next_token_is_not (parser->lexer, CPP_EOF))
+    cp_lexer_consume_token (parser->lexer);
+  cp_parser_pop_lexer (parser);
+  --function_depth;
+  input_location = saved_loc;
+  return decos;
+}
+
+/* The member MEMBER of a specialization of a class template, which is
+   being instantiated (open), is replaced by the member that TOKENS (a
+   replace returned at LOC by a decorator of MEMBER's declaration in the
+   template) declare first: MEMBER is discarded and the tokens are parsed
+   as member declarations of the specialization, with MEMBER's access.
+   Returns the new member, or null after an error.  */
+
+static tree
+cp_replace_template_member (tree member, tree tokens, location_t loc)
+{
+  tree type = DECL_CONTEXT (member);
+  int kind = cp_replace_kind (member);
+  tree name = cp_replace_name (member);
+  tree access = (TREE_PRIVATE (member) ? access_private_node
+		 : TREE_PROTECTED (member) ? access_protected_node
+		 : access_public_node);
+  if (!type || !CLASS_TYPE_P (type))
+    return NULL_TREE;
+  /* Where MEMBER is (TYPE_FIELDS is in reverse order while the class is
+     open): the member declared after it, null if it is the last.  */
+  tree later = NULL_TREE;
+  for (tree f = TYPE_FIELDS (type); f && DECL_CHAIN (f); f = DECL_CHAIN (f))
+    if (DECL_CHAIN (f) == member
+	|| (TREE_CODE (DECL_CHAIN (f)) == TEMPLATE_DECL
+	    && DECL_TEMPLATE_RESULT (DECL_CHAIN (f)) == member))
+      {
+	later = f;
+	break;
+      }
+  tree earlier = NULL_TREE;
+  for (tree f = TYPE_FIELDS (type); f; f = DECL_CHAIN (f))
+    if (f == member
+	|| (TREE_CODE (f) == TEMPLATE_DECL && DECL_TEMPLATE_RESULT (f) == member))
+      {
+	earlier = DECL_CHAIN (f);
+	break;
+      }
+  if (!cp_replace_discard (member, loc, 0))
+    return NULL_TREE;
+  if (cp_injection_dump_p)
+    cp_dump_record ("replace", "replace", member, loc,
+		    TOKEN_SEQ_TOKENS (tokens), NULL, NULL);
+  cp_token_cache *cache = cp_materialize_injection (tokens, loc, true);
+  if (!cache)
+    return NULL_TREE;
+  injected_buffers->last ().decorator = true;
+  tree head = TYPE_FIELDS (type);
+  {
+    temp_override<tree> oa (current_access_specifier, access);
+    cp_inject_into_class_instantiation (cache);
+  }
+  /* The members are prepended while the class is open: the first one
+     declared is the last before HEAD.  */
+  tree first = NULL_TREE;
+  for (tree f = TYPE_FIELDS (type); f && f != head; f = DECL_CHAIN (f))
+    first = f;
+  int fkind = first ? cp_replace_kind (first) : 0;
+  if (!first || fkind != kind || cp_replace_name (first) != name)
+    {
+      auto_diagnostic_group d;
+      error_at (loc, "the tokens of %<replace%> must begin with a "
+		"declaration of %qE of the same kind", name);
+      if (first && fkind && cp_replace_name (first) == name)
+	inform (loc, "%qE is %s; the replacement declares %s", name,
+		_(cp_replace_kind_name (kind)), _(cp_replace_kind_name (fkind)));
+      return NULL_TREE;
+    }
+  /* In the place of MEMBER: between the members declared before and
+     after it (so that a data member keeps its position in the layout).  */
+  if (later && DECL_CHAIN (later) == earlier)
+    {
+      tree newest = TYPE_FIELDS (type);
+      TYPE_FIELDS (type) = head;
+      DECL_CHAIN (first) = earlier;
+      DECL_CHAIN (later) = newest;
+      for (tree v = TYPE_NEXT_VARIANT (type); v; v = TYPE_NEXT_VARIANT (v))
+	TYPE_FIELDS (v) = TYPE_FIELDS (type);
+    }
+  return first;
+}
+
+/* Drop the on_class_completing metafunctions queued for the open class
+   TYPE (its definition is replaced).  */
+
+static void
+cp_drop_class_completing (tree type)
+{
+  unsigned k = 0;
+  for (unsigned i = 0; i < vec_safe_length (decorator_class_complete); ++i)
+    {
+      tree v = (*decorator_class_complete)[i];
+      if (TREE_VEC_ELT (v, 0) != type)
+	(*decorator_class_complete)[k++] = v;
+    }
+  vec_safe_truncate (decorator_class_complete, k);
+}
 
 /* instantiate_class_template has made the members of TYPE, a
    specialization of the class template whose pattern is PATTERN, with
@@ -46505,14 +46979,29 @@ static GTY(()) hash_map<tree, tree> *decorated_spec_later;
    template-head), the on_instantiation metafunctions of its template, its
    work queue (on_class_completing, the on_derived metafunctions of its
    bases).  add_members is parsed into the specialization at once.  What
-   waits for the complete class is run by cp_decorated_class_instantiated.  */
+   waits for the complete class is run by cp_decorated_class_instantiated.
+   A decorator after the template-head or an on_instantiation
+   metafunction may return replace (cp_replace_specialization); the
+   decorators written in the replacement run next, then those that had not
+   run.  Returns true if TYPE was replaced.  */
 
-void
+bool
 cp_decorated_class_open (tree pattern, tree type, tree args)
 {
   location_t saved_loc = input_location;
   pattern = TYPE_MAIN_VARIANT (pattern);
   tree thens = NULL_TREE, fins = NULL_TREE;
+  bool replaced = false;
+  /* Tokens given for the specialization: names as of the definition of
+     its template; also for what the parser of the instantiation parses
+     later.  */
+  cp_lookup_mark mark = cp_spec_mark (type);
+  cp_lookup_mark_scope ms (mark);
+  if (injection_parser_frames)
+    {
+      injection_parser_frames->mark_uid = mark.uid;
+      injection_parser_frames->mark_modules = mark.modules;
+    }
   ++function_depth;
   vec_safe_push (decorator_roots, NULL_TREE);
   unsigned root = decorator_roots->length () - 1;
@@ -46546,23 +47035,28 @@ cp_decorated_class_open (tree pattern, tree type, tree args)
 	}
     }
   vec_safe_push (decorator_roots, NULL_TREE);
+  /* The steps that run on the specialization itself, in order: TREE_VEC
+     (kind: 0 a decorator after the template-head, substituted with ARGS,
+     1 a decorator written in a replacement, 2 an on_instantiation
+     metafunction; the function; location).  */
+  vec_safe_push (decorator_roots, NULL_TREE);
+  unsigned sroot = decorator_roots->length () - 1;
+  vec<tree, va_gc> *steps = NULL;
+  auto step = [] (int kind, tree fn, location_t loc)
+    {
+      tree v = make_tree_vec (3);
+      TREE_VEC_ELT (v, 0) = size_int (kind);
+      TREE_VEC_ELT (v, 1) = fn;
+      TREE_VEC_ELT (v, 2) = size_int (loc);
+      return v;
+    };
   if (tree *p = (decorated_class_specs
 		 ? decorated_class_specs->get (pattern) : NULL))
     {
       tree exprs = TREE_PURPOSE (*p);
       location_t loc = tree_to_uhwi (TREE_VALUE (*p));
       for (int i = 0; i < TREE_VEC_LENGTH (exprs); ++i)
-	{
-	  tree fn = tsubst_expr (TREE_VEC_ELT (exprs, i), args,
-				 tf_warning_or_error, NULL_TREE);
-	  if (error_operand_p (fn))
-	    break;
-	  auto_vec<decorator_op> ops;
-	  if (!cp_metaclass_apply_ops (fn, type, loc, &ops))
-	    break;
-	  cp_decorator_apply_open (NULL, 0, type, ops, loc, true, &thens);
-	  decorator_roots->last () = thens;
-	}
+	vec_safe_push (steps, step (0, TREE_VEC_ELT (exprs, i), loc));
     }
   tree tmpl = (CLASSTYPE_TEMPLATE_INFO (type)
 	       && TREE_CODE (CLASSTYPE_TI_TEMPLATE (type)) == TEMPLATE_DECL
@@ -46571,13 +47065,103 @@ cp_decorated_class_open (tree pattern, tree type, tree args)
   if (tree *l = (tmpl && decorated_on_instantiation
 		 ? decorated_on_instantiation->get (tmpl) : NULL))
     for (tree e = *l; e; e = TREE_CHAIN (e))
+      vec_safe_push (steps, step (2, TREE_VALUE (e),
+				  tree_to_uhwi (TREE_PURPOSE (e))));
+  bool skip_decorators = false;
+  int depth = 0;
+  for (unsigned i = 0; i < vec_safe_length (steps); ++i)
+    {
+      int kind = tree_to_shwi (TREE_VEC_ELT ((*steps)[i], 0));
+      tree fn = TREE_VEC_ELT ((*steps)[i], 1);
+      location_t loc = tree_to_uhwi (TREE_VEC_ELT ((*steps)[i], 2));
+      input_location = saved_loc;
+      if (kind != 2 && skip_decorators)
+	continue;
+      if (kind == 0)
+	fn = tsubst_expr (fn, args, tf_warning_or_error, NULL_TREE);
+      if (error_operand_p (fn) || TREE_CODE (fn) == TREE_LIST)
+	{
+	  if (TREE_CODE (fn) == TREE_LIST)
+	    error_at (loc, "decorator macros are not supported in the "
+		      "replacement of a specialization");
+	  skip_decorators = true;
+	  continue;
+	}
+      auto_vec<decorator_op> ops;
+      bool ok;
       {
 	temp_override<const char *> ohk (cp_dump_hook_kind,
-					 "hook:on_instantiation");
-	cp_run_class_hook (NULL, type, TREE_VALUE (e),
-			   tree_to_uhwi (TREE_PURPOSE (e)), true, &thens);
-	decorator_roots->last () = thens;
+					 kind == 2 ? "hook:on_instantiation"
+					 : cp_dump_hook_kind);
+	ok = cp_metaclass_apply_ops (fn, type, loc, &ops, kind == 2 ? 2 : 0);
       }
+      if (!ok)
+	{
+	  if (kind != 2)
+	    skip_decorators = true;
+	  continue;
+	}
+      int nrep = 0, ndis = 0, nadd = 0;
+      tree rep = NULL_TREE;
+      for (decorator_op &op : ops)
+	if (op.kind == 10)
+	  ++nrep, rep = op.tokens;
+	else if (op.kind == 11)
+	  ++ndis;
+	else if (op.kind == 2)
+	  ++nadd;
+      if (ndis)
+	{
+	  error_at (loc, "%<discard%> does not apply to %qT: a specialization "
+		    "of a class template is not a bound name (%<replace%> "
+		    "can define it differently)", type);
+	  continue;
+	}
+      if (nrep)
+	{
+	  if (nrep > 1 || nadd)
+	    {
+	      error_at (loc, "%<replace%> cannot be combined with %qs in one "
+			"result", nrep > 1 ? "replace" : "add_members");
+	      continue;
+	    }
+	  if (++depth > DECORATOR_QUEUE_ROUNDS)
+	    {
+	      error_at (loc, "%<replace%> replaced %qT more than %d times in "
+			"a row", type, DECORATOR_QUEUE_ROUNDS);
+	      break;
+	    }
+	  /* What the decorators of the old members left and the
+	     on_class_completing queued for the old definition are dropped;
+	     what class-level results queued for the final class (THENS)
+	     stays with TYPE.  */
+	  fins = NULL_TREE;
+	  (*decorator_roots)[root] = NULL_TREE;
+	  cp_drop_class_completing (type);
+	  replaced = true;
+	  tree decos = cp_replace_specialization (type, rep, loc);
+	  (*decorator_roots)[sroot] = decos;
+	  unsigned k = 0;
+	  for (unsigned j = 0; j < ops.length (); ++j)
+	    if (ops[j].kind != 10)
+	      ops[k++] = ops[j];
+	  ops.truncate (k);
+	  cp_decorator_apply_open (NULL, 0, type, ops, loc, true, &thens);
+	  (*decorator_roots)[root + 1] = thens;
+	  if (decos)
+	    for (int j = TREE_VEC_LENGTH (decos); j-- > 0; )
+	      vec_safe_insert (steps, i + 1,
+			       step (1, TREE_VEC_ELT (decos, j), loc));
+	  continue;
+	}
+      cp_decorator_apply_open (NULL, kind == 2, type, ops, loc, true, &thens);
+      (*decorator_roots)[root + 1] = thens;
+    }
+  (*decorator_roots)[sroot] = NULL_TREE;
+  /* The steps are not reachable from a root once SROOT is cleared; they
+     are not used any more.  */
+  vec_free (steps);
+  input_location = saved_loc;
   cp_class_work_queue (NULL, type, true, &thens);
   if (thens || fins)
     {
@@ -46590,15 +47174,19 @@ cp_decorated_class_open (tree pattern, tree type, tree args)
 				      (TYPE_MAIN_DECL (type)));
       decorated_spec_later->put (TYPE_MAIN_VARIANT (type), v);
     }
+  if (decorated_spec_snapshots)
+    decorated_spec_snapshots->remove (TYPE_MAIN_VARIANT (type));
   decorator_roots->truncate (root);
   --function_depth;
   input_location = saved_loc;
+  return replaced;
 }
 
 /* instantiate_class_template has completed TYPE: run what its decorators
    and those of its members left for the complete class (on_finalize,
-   define_outside with -fdecorator-eager-instantiation), the class's
-   first, then its members' (cp_decorated_class_open).  */
+   define_outside with -fdecorator-eager-instantiation, the last step of a
+   member's discard), the class's first, then its members'
+   (cp_decorated_class_open).  */
 
 void
 cp_decorated_class_instantiated (tree type)
@@ -46613,6 +47201,7 @@ cp_decorated_class_instantiated (tree type)
     return;
   location_t saved_loc = input_location;
   location_t loc = tree_to_uhwi (TREE_VEC_ELT (v, 2));
+  cp_lookup_mark_scope ms (cp_spec_mark (type));
   vec_safe_push (decorator_roots, v);
   ++function_depth;
   if (TREE_VEC_ELT (v, 0))
@@ -46623,6 +47212,10 @@ cp_decorated_class_instantiated (tree type)
       cp_metaclass_run_thens (NULL, 1, TREE_VEC_ELT (m, 1), TREE_VEC_ELT (m, 0),
 			      tree_to_uhwi (TREE_VEC_ELT (m, 2)), true);
     }
+  /* The discards of members of the specialization (a drain of the fin
+     queue does them at its end).  */
+  if (!decorator_fin_draining)
+    cp_run_pending_discards ();
   --function_depth;
   decorator_roots->pop ();
   input_location = saved_loc;
@@ -56450,6 +57043,7 @@ cp_parser_single_declaration (cp_parser* parser,
 	  decorated_class_specs->put (TYPE_MAIN_VARIANT (type),
 				      build_tree_list (tmpl_class_specs,
 						       size_int (tmpl_loc)));
+	  cp_template_mark_note (type);
 	  cp_decorated_check_partials (most_general_template
 				       (CLASSTYPE_TI_TEMPLATE (type)),
 				       tmpl_loc);

@@ -2477,7 +2477,8 @@ members, specializations, default arguments").
 Branch `own-decorator`; IMPLEMENTATION_NOTES "Who may change a
 declaration".
 
-445. **No replace or discard per specialization**: decorators after a
+445. **(Resolved in part: see "Replace at instantiation" below.)**
+     **No replace or discard per specialization**: decorators after a
      template-head and member decorators of a class template run on each
      specialization while it is instantiated; `replace` and `discard` there
      are errors ("is only a result of a decorator of the declaration
@@ -2661,3 +2662,61 @@ the lookup mark, also through other expansions), 186 (resolved in blocks).
      added since (an indexed loop over a local copy,
      `auto v = annotations_of(^^X);`, sees the current ones). Found while
      writing `decorators/explicit-spec.C`; not investigated.
+
+## Replace at instantiation (2026-12-02)
+
+Rules: IMPLEMENTATION_NOTES "Replace at instantiation". Item 445 is
+resolved in part: a member decorator of a class template may now return
+`replace` and `discard`, and a decorator after the template-head or an
+`on_instantiation` metafunction may replace the specialization; a
+per-specialization decorator of a function or variable template still
+cannot (by design, 续三十一), and a specialization cannot be discarded.
+
+540. **The template's class is instantiated before a hook can replace
+     it.** The hook sees the specialization as the template defines it,
+     so that class must be valid for those arguments: `Box<void>` with a
+     member `T v;` is an error even if the hook would replace it. Side
+     effects of that instantiation stay: what consteval blocks of the
+     template injected into namespaces, specializations it instantiated,
+     what the member decorators did outside the class. (An earlier hook
+     kind that runs before the members are made would remove this; not
+     designed.)
+541. **Member function bodies of a replacement are checked at first use**,
+     not when the specialization is instantiated (the brief said so; the
+     earlier decision on lazy bodies of injected members, 2026-12-01,
+     applies to all tokens parsed at an instantiation).
+542. **Consteval blocks of class templates are not limited by the lookup
+     mark**: tokens they inject at an instantiation (M6) look up names at
+     the instantiation, unlike tokens of decorators and hooks. The late
+     pass and the lazy bodies of an instantiation of a decorated template
+     use the template's mark also for members a consteval block of it
+     injected.
+543. **Modules.** In an importer the lookup mark of a module's template is
+     not known (not streamed, as item 500): the tokens find the importer's
+     declarations and the module's declarations after the template. An
+     importer that does not include `<meta>` gets "couldn't look up
+     'std::vector'" when a metafunction calls a `std::meta` function that
+     returns a vector (the reflection library looks the class up by name);
+     `std::meta::decorator_result` itself is now taken from the
+     metafunction's return type.
+544. **The point of the lookup mark is the latest registration**: a
+     template with only member decorators gets the mark at its last
+     decorated member, not at its closing brace (no namespace-scope
+     declaration can come between, except what a consteval block of the
+     class injects into a namespace).
+545. **`on_class_completing` queued before a replace is dropped**, also
+     one queued by an earlier hook of the class itself (only the work of
+     old members would have to be); return it with the `replace` to apply
+     it to the new definition.
+546. **Reflections of members of the replaced definition**: a hook that
+     kept a reflection of a member of the template's class and splices it
+     after the replace gets "'x' was removed" (the members are recorded as
+     removed, KNOWN_ISSUES 451).
+547. **Decorator macros in the tokens of a replaced specialization** are
+     not supported ("decorator macros are not supported in the replacement
+     of a specialization"); in a replacing member they are ordinary member
+     decorators.
+548. **`members_of` during the hooks after a replace** shows the new
+     members; nested classes of the old definition stay as removed types
+     (a reflection of one kept from before the replace refers to a class
+     that is no longer a member).
