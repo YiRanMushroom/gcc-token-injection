@@ -46,10 +46,12 @@ consteval decorator_result queue_late(info) { return on_finalize(^^late); }
 @queue_late struct H { };	// { dg-error "a metafunction run by 'on_finalize' may return only" }
 
 // A member decorator of a class template runs on each specialization
-// while it is instantiated: it cannot replace the member.
+// while it is instantiated: it may replace the member there (Replace at
+// instantiation; the errors are in inst-replace-neg.C).
 consteval decorator_result rep_member(info m) { return replace(^^{ long \id(identifier_of(m)); }); }
-template <class T> struct TM { @rep_member int x; };	// { dg-error "'replace' is only a result of a decorator of the declaration itself, not of a hook or of a decorator that runs on a specialization" }
+template <class T> struct TM { @rep_member int x; };
 TM<int> tmi;
+static_assert(__is_same(decltype(tmi.x), long));
 
 // { dg-prune-output "in 'constexpr' expansion" }
 // { dg-prune-output "in token sequence injected here" }

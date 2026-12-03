@@ -57,22 +57,22 @@ struct [[=tag{1}, =tag{2}, =3]] S { };
 static_assert(annotations_of(^^S).size() == 1);
 static_assert(count(^^S, 1) == 0 && count(^^S, 2) == 1);
 
-// Added by annotate (decorators apply bottom-up); the others keep their
-// order.
+// Added by annotate (decorators apply in the order written); the others
+// keep their order.
+@add(reflect_constant(tag{5})) @add(reflect_constant(tag{6})) @add(reflect_constant(tag{7}))
 @drop(reflect_constant(tag{6}))
-@add(reflect_constant(tag{7})) @add(reflect_constant(tag{6})) @add(reflect_constant(tag{5}))
 struct U { };
 static_assert(annotations_of(^^U).size() == 2);
 static_assert(extract<tag>(annotations_of(^^U)[0]).v == 5);
 static_assert(extract<tag>(annotations_of(^^U)[1]).v == 7);
 
 // allow_duplicates: added twice; drop removes all equal ones.
-@drop(reflect_constant(tag{1}))
 @add(reflect_constant(tag{1}), true) @add(reflect_constant(tag{1}), true)
+@drop(reflect_constant(tag{1}))
 struct D { };
 static_assert(annotations_of(^^D).size() == 0);
 // A written annotation and an added duplicate of it.
-@drop(reflect_constant(tag{4})) @add(reflect_constant(tag{4}), true)
+@add(reflect_constant(tag{4}), true) @drop(reflect_constant(tag{4}))
 struct [[=tag{4}]] D2 { };
 static_assert(count(^^D2, 4) == 0);
 

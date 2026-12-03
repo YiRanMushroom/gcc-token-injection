@@ -5,7 +5,7 @@
 import deco;
 using namespace std::meta;
 
-@count @add_z struct A { int a; long b; };
+@add_z @count struct A { int a; long b; };
 static_assert(A::n == 3);
 @outside struct B {};
 static_assert(B_out == 11);

@@ -3684,7 +3684,7 @@ decorators, and also makes the main buffer's pristine copy that
 | Construct | Status |
 |---|---|
 | `@E1 @E2 ... declaration` | `E` is a postfix-expression (`@f`, `@ns::f`, `@with_mixins<A, B>`, `@make(1, 2)`; anything else in parentheses: `@(&f)`, `@(c ? f : g)`) called with one `std::meta::info`, giving a `token_sequence`, as for `class(metafn)` |
-| order | `@a @b decl` is `a(b(decl))`: the decorator nearest the declaration runs first (Python) |
+| order | `@a @b decl` is `a(b(decl))`: the decorator nearest the declaration runs first (Python). **Now the order written** (`@a @b decl` runs a, then b; "Decorators run in the order written") |
 | replace | the written declaration is a hidden prototype; the last result is parsed where the declaration was written and may declare zero, one or several things (the decorator writes the class-key, the base-clause, the name) |
 | classes, structs, unions | at namespace scope, class scope (nested classes) and block scope (local classes) |
 | class templates | `template <class T> @value struct Box { ... };` (decorator after the template-head): transformed once per instantiation, as before |
@@ -6457,7 +6457,7 @@ enclosing namespace (`exit-formattable.C` now writes
 
 `std::meta::on_finalize(info metafn)` (kind 4) is `then` renamed; `then`
 is removed. All on_finalize metafunctions of a declaration run after it is
-final, in the order they were attached: decorators bottom-up as they
+final, in the order they were attached: decorators in the order they
 apply, within a result the order of its chain; those an on_finalize
 returns run after all of them (`cp_metaclass_run_thens`).
 
@@ -6811,7 +6811,7 @@ queue runs inside `cp_decorated_class_open`, with what waits stored in
 `finish_struct_1`).
 
 Order for a class C (`open-entity-queue-order.C`): member decorators as
-the members are parsed; at `}` C's decorators (bottom-up); the queue
+the members are parsed; at `}` C's decorators (in the order written); the queue
 (members' on_class_completing, C's, on_derived of bases; then later
 rounds); completion; C's on_finalize; the members' on_finalize. For a
 specialization: its members' decorators (declaration order), its own
@@ -6907,7 +6907,7 @@ to and removed from the real entity.
 | on_class_completing from a class's own decorator | allowed (queues on the class itself) |
 | on_instantiation | runs while the specialization is open, in its work queue (mode 2) |
 | Class-specifier recognition | lexical (`cp_decorated_class_key`): template-heads, a requires-clause, attributes and the keywords `export inline constexpr static extern thread_local typedef const volatile` before the class-key; then name, template arguments, `final`, then `:` or `{` |
-| Unnamed and qualified classes, partial and explicit specializations | decorated like any class (the prototype-era restrictions are gone) |
+| Unnamed and qualified classes, partial and explicit specializations | decorated like any class (the prototype-era restrictions are gone). **Partial specializations: now an error** ("Specializations of decorated templates") |
 | Function decorators | evaluated after `push_to_top_level` inside `start_function`'s context; `has_definition` is true (the body is coming) |
 | Round limit | 256 rounds per class; error at the class, notes for up to three metafunctions of the last round |
 | Failure of one decorator | stops the remaining decorators of that declaration; earlier effects stay (no rollback) |
@@ -7230,7 +7230,7 @@ X1 functions; there is no `body_tokens_of(f)` overload). The wrap idiom:
   when `set_initializer` removed it); token kind 11 is the range with the
   `=`; data members use the NSDMI range X1 already notes.
 - Two decorators that wrap compose: the second reads the body set by the
-  first (`@a @b f`: `b` runs first, `a`'s tokens contain `b`'s).
+  first (`@a @b f`: `a` runs first, `b`'s tokens contain `a`'s).
 
 ### Constructors
 
@@ -8636,7 +8636,8 @@ the same result it is an error. Then:
    `replace_inherited` applied before its own decorators run (they are
    applied with `cp_decorator_apply_open` at the start of
    `cp_decorators_run`); decorators written in the replacement come first
-   (they are nearest), then those that had not run. It must declare an
+   (in written order), then those that had not run (written after the
+   replacing one). It must declare an
    entity of the same name and kind (`cp_replace_kind`: class or class
    template, function or function template, variable or variable template,
    non-static data member, alias): "the tokens of 'replace' must begin with
@@ -8648,12 +8649,11 @@ the same result it is an error. Then:
    decorators it carries): `replace_depth`, limit `DECORATOR_QUEUE_ROUNDS`
    (256): "'replace' replaced 'X' more than 256 times in a row".
 
-Order of decorators: they apply from the nearest to the declaration
-outwards, so in the brief's model `@a @b @c D` with b replacing D by D',
-c has run (its hooks go to D') and a has not (it runs on D'): the same as
-`@a D'` with c's hooks. (The decision text wrote the model as if a ran
-first; the meaning, "what already ran hands over its hooks, what has not
-run applies to D'", is what is implemented.)
+Order of decorators: they apply in the order written ("Decorators run in
+the order written" below), so in `@a @b @c D` with b replacing D by D', a
+has run (its hooks go to D') and c has not (it runs on D', after the
+decorators written on D'): the same as `@d1 @d2 @c D'` with a's hooks,
+where `@d1 @d2` are written in the replacement tokens.
 
 Dump (`-fdump-lang-injection`): `op:replace` at the result, `replace` when
 the tokens are parsed, `discard` records for the work queue of a replaced
@@ -8973,10 +8973,10 @@ written on a namespace is that namespace's own decorator
 (`cp_decorators_run` makes the namespace the decorated entity);
 `add_module_export` is an additive operation and is allowed from any
 context, own decorator or not. `replace` of a namespace is refused by its
-kind check (a namespace is not a kind `replace` knows). Decorators are
-going to run in the order written instead of nearest first (another
-branch); no `modrefl` test depends on the order (each decorated
-declaration has one decorator).
+kind check (a namespace is not a kind `replace` knows). Decorators run
+in the order written ("Decorators run in the order written", below),
+namespaces included; no `modrefl` test depends on the order (each
+decorated declaration has one decorator).
 
 KNOWN_ISSUES 480-489.
 ## Macros in templates (round 3)
@@ -9418,6 +9418,397 @@ instantiated by an importer (`modules/tokseq-10`):
 | (e) a function of the module declared after the template | (not tested) | seen in the importer: deviation, KNOWN_ISSUES 500 |
 
 KNOWN_ISSUES 500-513.
+
+
+## Decorators run in the order written
+
+Branch `decorator-order` on `7df893906eb` (user decision 续二十九; it
+replaces "the decorator nearest the declaration runs first"). Test:
+`decorators/order.C` (a log class per case, annotated by each decorator and
+hook with its number).
+
+`@a @b @c D` runs a, then b, then c, for every kind of decorated
+declaration: a class at `}`, a function declaration or definition, a
+variable, members (data members, member functions, nested classes), a
+class, function or variable template decorated before its template-head,
+the decorators after a template-head that run per specialization (class
+templates, function templates, members of class templates), decorator
+macros, and (after the merge of mainline `f78fd35544d`) namespaces and
+namespace aliases (`cp_decorated_namespace`: the decorators run after the
+namespace definition, through `cp_decorators_run` like the others).
+
+Where it is decided: `cp_parser_decorators` returns the decorators in
+written order (it used to reverse them), and
+`cp_decorators_expand_macros` keeps that order (an expansion takes the
+place of its macro, recursively). Every consumer already ran the vector
+from index 0: `cp_decorators_run`, `cp_decorated_class_open` (class
+template specializations), `cp_decorated_spec_used` (function and variable
+template specializations), `cp_run_template_member_decorators`, the
+registration of decorated templates. So nothing else changed in the
+code.
+
+| Point | Order |
+|---|---|
+| Decorators | written order |
+| Decorator macros | expanded first, in written order, before any metafunction decorator of the declaration runs (their `queue_injection` effects take place then); the resulting metafunction decorators run in written order with the expansion in place of the macro (`@a @m @c` with m giving `@x @y`: a, x, y, c) |
+| Hooks of one declaration | in the order the decorators that queued them ran, within one result the order of its `with_next` chain. This was already the rule ("in the order they were attached"); it now follows written order |
+| on_finalize, on_definition, define_outside | one list per declaration in attachment order, interleaved by kind (`@h1 @h2` each returning on_finalize f, on_definition g: f1, g1, f2, g2) |
+| on_class_completing | the class's work queue: the members' hooks (declaration order), then the class's own decorators' hooks in attachment order |
+| on_derived, on_instantiation | appended to the base's / template's list in attachment order and run in that order on each derived class / specialization |
+| replace (`@a @b @c D`, b replaces D by D') | a has run on D (its queued operations go to D', applied before D''s decorators run); then the decorators written in the replacement tokens, in written order; then c (and any later ones) on D'. So a's hooks come first, then those of D''s own decorators, then c's |
+| discard | unchanged: the last step, after all the queued work |
+
+Not achievable in written order: nothing among the listed kinds. The one
+place that is not strictly interleaved is the macro model above (all macro
+expansions of a declaration happen before its metafunction decorators
+run); that is how decorator macros work (expansion, then application), not
+a consequence of the order.
+
+Tests whose expectations depended on the order (found by running the
+suites; all in decorators unless named otherwise): the decorator stacks
+were written in the new order, the expectations kept, in token-injection
+`remove-annotation.C`, modules `tokseq-3_a.C` and `tokseq-3_b.C`
+(`@add_z @count`), `annotations-survive.C`, `chain-replace.C`, `chain.C` (F, I),
+`decorator-macro.C`, `decorator-result-replace.C`, `decorator-result.C`,
+`exit-chain.C`, `mangle.h`, `merge6-annotate-redefine.C`,
+`merge6-remove-annotation.C`, `on-finalize-order.C`,
+`open-entity-class.C`, `queue-injection-result.C`,
+`remove-annotation-value.C`, `replace-discard.C`, `scopes.C`,
+`template.C`; the expectations changed (they record the order) in
+`exit-order.C`, `chain.C` (C, D: `@add_extra @count` sees 3),
+`set-body-wrap.C` (`@mark_a @mark_b f`: b's statement is outermost);
+`replace-chain.C` rewritten with the roles of a and c swapped so that it
+follows the model above.
+
+## Specializations of decorated templates
+
+Branch `decorator-order` (user decision 续三十一, replacing 续三十's "no
+specializations of a decorated template"). Tests:
+`decorators/explicit-spec.C`, `decorators/partial-spec-neg.C`; changed:
+`decorators/neg-forms.C` (its decorated partial specialization is now the
+error).
+
+| Case | Behaviour |
+|---|---|
+| Explicit (full) specialization of a decorated class, function or variable template | an entity of its own: none of the primary's decorators (before or after the template-head), metafunctions or hooks (on_instantiation, the decorators of its members) run for it. This was already so: a class explicit specialization is not instantiated (`cp_decorated_class_open` is not called), `cp_decorated_info` takes only implicit instantiations of function and variable templates; the tests now record it |
+| Its own decorators | run on it as on a class, function or variable that is not a template, written before `template <>` (as before: `cp_parser_decorated_declaration_1`) or after it. After it, a class took them already (`spec_decorators`, at its closing brace); a function or variable now does too: `cp_parser_single_declaration` leaves them in `decorator_pending_decl` for `cp_parser_init_declarator` / the function definition (before, they were registered as per-specialization decorators of a template and refused: "decorators on this kind of template are not implemented yet"). Error if nothing took them: "a decorated explicit specialization must declare a class, a function or a variable" |
+| Explicit specialization of a member template | the member template's decorators do not run for it |
+| Explicit specialization of a member function of a class template | not independent: KNOWN_ISSUES 520 |
+| replace / discard from an explicit specialization's decorator | refused by the existing checks (KNOWN_ISSUES 521) |
+| Partial specialization of a decorated class template (decorators before or after the primary's template-head, on_instantiation metafunctions) | error at the partial specialization: "partial specializations of a decorated template are not supported yet", with a note "'X' is decorated" at the decoration. Checked when the partial specialization is declared (`cp_decorated_check_partial`, after `shadow_tag`, so also for one that is only declared) and when the primary is decorated after it (`cp_decorated_check_partials` over `DECL_TEMPLATE_SPECIALIZATIONS`); each partial specialization once. Before, the primary's on_instantiation metafunctions ran on the instantiations of a partial specialization |
+| Decorators written on a partial specialization | error "decorators on a partial specialization are not supported yet": after its template-head (`cp_parser_single_declaration`, not registered) or before it (`cp_decorators_run`, not run) |
+| Unaffected | templates without decorators (also one whose only decorators are on its members: a partial specialization has its own members), explicit instantiation (the primary's decorators run, as for an implicit instantiation) |
+
+Decorated before the template-head: `cp_decorators_run` records the
+primary class template in `decorated_whole_templates` (a GC root, not
+streamed: KNOWN_ISSUES 522); `cp_decorated_class_template_decorated_p`
+also looks at `decorated_on_instantiation` and `decorated_class_specs`.
+A partial specialization is a class whose template arguments are
+dependent (`cp_partial_spec_type_p`).
+
+KNOWN_ISSUES 520-523.
+
+## Replace at instantiation
+
+User decision of 2026-12-02 (`recon/milestones-r1.md` 续三十二, with 续三十一
+for function templates). Branch `inst-replace` on mainline `809db572727`,
+merged with `32056e28817` (decorators run in the order written; explicit
+specializations independent; partial specializations of decorated
+templates refused). The specification comes first, without reference to GCC; then the GCC
+implementation.
+
+### 1. Specification
+
+**I1. A class template specialization can be replaced when it is
+instantiated.** Two kinds of metafunction run on a specialization of a
+class template while it is implicitly instantiated: an `on_instantiation`
+metafunction attached by a decorator of the template (written before the
+template-head; it runs once, on the template), and a decorator written
+after the template-head. Both receive the reflection of the specialization
+and may return `replace(tokens)`. The tokens then define this
+specialization instead of the class of the template.
+
+- *What the hook sees.* The specialization as the template defines it: its
+  members have been instantiated, the decorators of its members and the
+  metafunctions before this one have run (as without replace). The replace
+  then discards that definition: the members (and the classes nested in
+  it), the friend functions first declared in it, its bases and its
+  attributes except annotations. So the class of the template must be
+  instantiable for those arguments: its errors are reported even if a hook
+  replaces it.
+- *Form of the tokens.* Exactly one class definition:
+
+      decorators(opt) class-key attribute-specifier-seq(opt) Name class-virt-specifier(opt) base-clause(opt) { member-specification } ;
+
+  `Name` is the identifier of the template (not a template-id). Nothing may
+  follow the `;`; other declarations belong in `define_outside`.
+- *class-key.* `struct` and `class` give the default access of the members
+  and bases, as for any class definition; the template's class-key does not
+  matter. A union template must be replaced by a `union`, a class template
+  by a `struct` or `class` (the kind of the type cannot change).
+- *Attributes, `final`, bases.* Those of the tokens; none is inherited from
+  the template. Annotations the specialization has when it is replaced (the
+  template's, those added by `annotate` in the metafunctions that ran) are
+  kept: annotations survive replacement.
+- *Names in the tokens.* `Name` (the injected-class-name) names the
+  specialization, and so does `Name<args>` with its own arguments; the
+  template parameters name the arguments (types, values, templates). The
+  other names follow I4.
+- *Effect.* As if an explicit specialization with that definition had been
+  written at the point where the specialization is first needed. Nothing
+  can have used its definition before (it was at most used as an incomplete
+  type), so the rule that a declaration is not changed after something
+  depends on it holds. Its members are those of the tokens; code elsewhere
+  that uses the specialization (other templates included) sees them.
+  `sizeof`, explicit instantiation (`template struct Box<int>;`, which
+  defines the member functions of the replacement), conversions and so on
+  behave as for an explicit specialization.
+- *What runs after it.* The decorators written before the class-key of the
+  tokens run on the new definition (as decorators after the template-head),
+  then the decorators after the template-head and the `on_instantiation`
+  metafunctions of the template that had not run yet, then the work queue
+  of the class. The operations chained to the `replace` in the same result
+  (`define_outside`, `on_finalize`, `on_definition`, `on_class_completing`)
+  apply to the new definition; `add_members`, `discard` or a second
+  `replace` in the same result are errors. What the metafunctions that ran
+  before queued for the final class (`on_finalize`, `on_definition`,
+  `define_outside`) stays; what the decorators of the old members queued,
+  and the `on_class_completing` queued for the old definition, are dropped.
+- *Recursion.* Parsing a replacement may instantiate other specializations
+  of the same template, which may be replaced in turn. A replacement whose
+  decorators replace it again, directly or not, more than 256 times in a
+  row is an error ("'replace' replaced 'Box<int>' more than 256 times in a
+  row").
+- *No discard.* A specialization is not a bound name: `discard()` from such
+  a metafunction is an error.
+- *Explicit and partial specializations.* An explicit specialization
+  written by the user is an independent entity and runs none of the
+  template's metafunctions (续三十一). Partial specializations of decorated
+  templates are not supported.
+
+**I2. A member of a class template can be replaced or discarded while its
+class is instantiated.** A decorator on a member of a class template runs
+on that member of each specialization while the specialization is
+instantiated. It may return
+
+- `replace(tokens)`: the member is discarded and the tokens are parsed as
+  member declarations of the specialization. The first declaration must
+  declare a member of the same name and kind (as for non-templates); it
+  takes the place of the old member (declaration order, layout of data
+  members, `members_of`) and its access. The decorators of the member that
+  had not run go to the new member; the rest of the tokens are ordinary
+  members, after it.
+- `discard()`: after all the work queued for the member, when the
+  specialization is complete, the name of the member is unbound in that
+  specialization (as for a member of a non-template class: a non-static
+  data member keeps its storage, `members_of` still lists it).
+
+Other specializations are not affected.
+
+**I3. Function templates and variable templates: unchanged.** A function
+template can be replaced only as the template, by a decorator before the
+template-head, at its first declaration. A decorator after the
+template-head runs on each specialization when it is first used; there
+only the body can change (`set_body`; for a variable template the
+initializer, `set_initializer`). `replace` or `discard` from it is an
+error that says so.
+
+**I4. Names in tokens given at an instantiation.** In the tokens that the
+decorators and hooks of a class template give for one of its
+specializations (a replacing class definition, a replacing member,
+`add_members`, `define_outside`) and in what is parsed later from them
+(member function bodies, default arguments, default member initializers):
+
+- unqualified names and names qualified by a namespace are looked up as of
+  the point of definition of the template, which is the end of its
+  declaration including what the `define_outside` of its own decorators
+  declared; declarations a namespace receives after that point are not
+  found;
+- argument-dependent lookup is done at the instantiation;
+- class scope (the members of the specialization, its bases) is not
+  limited; the template parameters are names of the arguments;
+- an entity that only the author of the metafunction can see (declared
+  after the template, before the metafunction) is put into the tokens as
+  the interpolation of its reflection, `\(^^lib::detail::helper)(1)`: the
+  reflection is resolved where the metafunction is written, so no lookup
+  happens at the instantiation. This works for functions, types, variables
+  and templates.
+
+The rules of "Macros in templates (round 3)", R2, apply in detail
+(redeclarations, using-declarations, revealed friends, imports).
+
+**I5. Consequences.**
+
+1. Member function bodies in tokens given at an instantiation are parsed
+   when the function is first needed (odr-used, needed for constant
+   evaluation or return type deduction, an explicit instantiation of the
+   class), as decided for injected members on 2026-12-01; an unused member
+   function with an error in its body gives no diagnostic. Default
+   arguments, default member initializers, bodies of friend functions are
+   parsed when the specialization is complete. In both cases the names
+   follow I4. (The members of the template itself are instantiated on use
+   in the same way.)
+2. A namespace-scope entity declared by `define_outside` of a
+   per-specialization metafunction (it needs
+   `-fdecorator-eager-instantiation`) is declared at that instantiation,
+   after the point of definition of the template. Tokens given for other
+   specializations do not find it by its name; use it through
+   argument-dependent lookup (a function with a parameter of the
+   specialization's type) or a reflection. Ordinary code after the
+   instantiation finds it as usual.
+3. A class that was only declared at the point of definition of the
+   template and is defined before the instantiation is complete in the
+   tokens (lookup finds the declaration; completeness is that of the
+   class).
+
+**I6. Modules.** A decorated class template in a module interface,
+instantiated in an importer: the hooks run in the importer and `replace`
+of the specialization and of members works. The tokens are parsed there
+without the limit of I4 (the point of definition is a position in the
+module's translation unit): the importer's own declarations and the
+module's declarations after the template are found; names with module
+linkage are found (as for deferred macro regions, KNOWN_ISSUES 500). The
+importer must include `<meta>` when the metafunctions call `std::meta`
+functions that return vectors (KNOWN_ISSUES 543).
+
+### 2. Implementation (`cp/parser.cc` unless said)
+
+**Where it runs.** `instantiate_class_template` (`pt.cc`) calls
+`cp_decorated_class_open` after it has made the members of the
+specialization and before `finish_struct_1`, with the class scope pushed
+and the injection parser of the instantiation set up
+(`cp_begin_class_instantiation_injection`, template parameter names bound
+in a block scope around the class). `cp_decorated_class_open` now runs the
+decorators after the template-head and the `on_instantiation`
+metafunctions as one list of steps (kind 0 a decorator to substitute with
+the arguments, 1 a decorator written in a replacement, 2 a hook); a
+`replace` among the operations of a step calls
+`cp_replace_specialization` and inserts the decorators the tokens wrote
+after the current step. It returns whether the specialization was
+replaced; `instantiate_class_template` then forgets the members with
+attribute `used` it had collected.
+
+**The snapshot.** For a specialization of a decorated template
+(`cp_decorated_class_template_p`) `instantiate_class_template` calls
+`cp_decorated_spec_snapshot` before it copies anything from the pattern:
+a `copy_type` of the specialization (with its own `lang_type`), kept in
+`decorated_spec_snapshots` while the specialization is open.
+`cp_restore_spec_snapshot` copies the `lang_type` back (keeping
+`CLASSTYPE_BEFRIENDING_CLASSES` and `TYPE_BEING_DEFINED`), the language
+flags, `TYPE_NEEDS_CONSTRUCTING`, `TYPE_FINAL_P`, packing and alignment,
+clears `TYPE_BINFO` and keeps only the annotations of `TYPE_ATTRIBUTES`.
+
+**`cp_replace_specialization`.**
+1. `cp_discard_specialization_members` (`reflect.cc`): `discard_members`
+   and `discard_friends` as for a replaced class (recorded as removed, so
+   late-parsed parts of members that `add_members` gave earlier are not
+   parsed; hidden friends unbound), then every member but the
+   injected-class-name is taken out with `remove_class_member` (member
+   vector, special member flags, class bindings), the friend lists are
+   cleared.
+2. `popclass` (and `invalidate_class_lookup_cache` when the class level of
+   the specialization is the cached one), then the snapshot.
+3. The tokens are materialized and parsed with the injection parser of the
+   instantiation: decorators, class-key, attributes, the name, the
+   class-virt-specifier, the base-clause (outside the class scope, as in a
+   class-head), `xref_basetypes`, the attributes, `pushclass`, the
+   member-specification (`cp_parser_member_specification_opt`, as for
+   `add_members` at an instantiation), `}` and `;`. On an error in the head
+   the class stays empty; the class scope is pushed again in any case.
+
+**Members.** `cp_run_template_member_decorators`: a `replace` calls
+`cp_replace_template_member`, which finds the neighbours of the member in
+`TYPE_FIELDS` (reversed while the class is open), discards it with
+`cp_replace_discard` (uid mark 0: no "declared before" check), parses the
+tokens with `cp_inject_into_class_instantiation` with the member's access,
+checks the first new member (`cp_replace_kind`, `cp_replace_name`) and
+moves the new members between the old neighbours. The remaining
+decorators run on the new member. A `discard` becomes a kind-11 entry of
+the member's operations (with the `define_outside` of its result, which
+need `-fdecorator-eager-instantiation`); `cp_metaclass_run_thens` accepts
+it for a member of a specialization (still an error for a specialization)
+and queues it on `pending_discards`; `cp_decorated_class_instantiated`
+runs `cp_run_pending_discards` unless the fin queue is being drained (which
+does it at its end).
+
+**Lookup mark.** `decorated_template_marks` maps the most general template
+to a `cp_lookup_mark` (`cp_lookup_mark_take`). `cp_template_mark_note`
+takes it when work for specializations is registered:
+`cp_decorated_add_on_instantiation`, the registration of the decorators
+after the template-head (`decorated_class_specs`), of a decorated member
+(`cp_decorated_register_template_member`), and again at the end of
+`cp_metaclass_run_thens` for a template that has a mark (after the
+`define_outside` of its own decorators). The latest point counts.
+`cp_spec_mark` reads it for a specialization (uid 0, no limit, for an
+imported template). `cp_decorated_class_open` and
+`cp_decorated_class_instantiated` run under `cp_lookup_mark_scope`; the
+mark is also stored in the injection parser frame (`mark_uid`,
+`mark_modules`, `parser.h`), and `cp_end_class_instantiation_injection`
+(late pass) and `cp_maybe_parse_injected_body` (lazy bodies; the mark is
+recorded with the function in `lazy_injected_bodies`) set it. The scope
+limits lookups at the instantiation level of the class only; what the
+parse instantiates is not limited.
+
+**Diagnostics.** `cp_decorator_apply_open`: `replace`/`discard` from a
+decorator after the template-head of a function or variable template
+(`cp_decorated_spec_p`) gets "'replace' does not apply to 'int g(T) [with
+T = int]', a specialization of a function template: at its instantiation
+only its body can change ('set_body'); to replace the template itself,
+return 'replace' from a decorator before its template-head";
+`cp_decorated_class_open`: "'discard' does not apply to 'D<int>': a
+specialization of a class template is not a bound name ('replace' can
+define it differently)". Errors in the head of the tokens are reported at
+the tokens.
+
+**Modules.** `cp_metaclass_apply_ops_1` takes `std::meta::decorator_result`
+from the return type of the metafunction when lookup does not find it (an
+importer without `<meta>`); `cp_decorator_result_type` looks with
+`ANY_REACHABLE`. The hooks were already streamed with the class
+(`cp_module_class_side_data`).
+
+**Dump.** `-fdump-lang-injection` records `replace` with the extra text
+"specialization" for a replaced specialization, `replace` for a replaced
+member.
+
+### 3. Decisions taken where the brief said "decide" or was silent
+
+| Point | Choice |
+|---|---|
+| Form of the tokens | one class definition named like the template (identifier, not a template-id); decorators allowed before the class-key; nothing after the `;` |
+| Base-clause, attributes, `final`, class-key | those of the tokens, nothing inherited; struct/class free, union only for a union template; annotations kept |
+| Order of hooks around a replace | the hook sees the instantiated template class; after the replace: decorators of the tokens, then the template's decorators/hooks that had not run, then the work queue |
+| Queued work | class-level `on_finalize`/`on_definition`/`define_outside` stay; work of old members and `on_class_completing` for the old definition dropped |
+| Point of the lookup mark | the end of the template's declaration, after the `define_outside` of its own decorators (latest registration point) |
+| Scope of the mark | all tokens given by decorators/hooks of a class template for its specializations, also `add_members` (changed: it used to look up at the instantiation) and `define_outside` with `-fdecorator-eager-instantiation`; not consteval blocks (M6, unchanged) |
+| Member function bodies | parsed at first use (earlier user decision of 2026-12-01, "Lazy bodies"); the brief's "at the instantiation" is not what is implemented |
+| Position of a replacing member | the place of the old member |
+| Member discard | the last step after the specialization is complete, as for non-templates |
+| 256 limit | for a replacement whose decorators replace it again (the hooks of the template do not run twice on one specialization) |
+
+### 4. Tests
+
+`decorators/inst-replace-class.C` (different members per argument, an
+empty specialization, a base class and the template parameter, class-key,
+attributes, `final`, members used from other templates, `sizeof`/`alignof`
+right after), `inst-replace-recursion.C` (recursive replacement,
+injected-class-name and `Box<N>` in the tokens), `inst-replace-member.C`
+(member replace and discard, position), `inst-replace-lookup.C` and
+`inst-replace-lookup-neg.C` (I4: a function, a type, a variable and a
+template declared after the template, by reflection and by name; ADL;
+`add_members`), `inst-replace-incomplete.C` (incomplete uses before,
+explicit instantiation, a decorator after the template-head),
+`inst-replace-consequences.C` (I5: an unused body is not checked,
+`define_outside` and ADL), `inst-replace-order.C` (what runs after a
+replace, annotations), `inst-replace-neg.C` (discard of a specialization,
+malformed tokens, combination, the 256 limit, a member of another kind,
+function templates); `modules/tokseq-11_a.C`, `tokseq-11_b.C`.
+Expectations changed: `replace-neg.C` (a member decorator of a class
+template may replace now), `discard-class-neg.C`,
+`neg-templates-replace.C` (messages). Function templates replaced as the
+template and `set_body` per specialization: existing `replace-function.C`,
+`set-body-templates.C`.
+
+KNOWN_ISSUES 540-548; 445 resolved in part.
 
 ## Symbol names of added members
 

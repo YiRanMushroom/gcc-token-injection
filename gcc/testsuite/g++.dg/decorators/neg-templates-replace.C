@@ -52,12 +52,13 @@ consteval decorator_result ret(info f) {
 @ret template <class T> T whole(T x) { return x; }   // { dg-error "uncaught exception" }
 
 // After the template-head the decorators run on each specialization when
-// it is first used: a specialization cannot be replaced.
+// it is first used: a specialization of a function template cannot be
+// replaced (only its body can change).
 consteval decorator_result drop(info f) {
   return replace(^^{ int spec(int); });
 }
 template <class T>
-@drop T spec(T x) { return x; }			// { dg-error "'replace' is only a result of a decorator of the declaration itself" }
+@drop T spec(T x) { return x; }			// { dg-error "'replace' does not apply to 'T spec\\(T\\) \\\[with T = int\\\]', a specialization of a function template: at its instantiation only its body can change \\('set_body'\\)" }
 int d = spec(1);
 
 // A decorator metafunction that throws: reported at the decorator.
