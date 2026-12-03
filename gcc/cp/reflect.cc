@@ -4533,9 +4533,8 @@ bool
 cp_check_own_change (location_t loc, tree target, const char *op)
 {
   tree k = own_key (target);
-  /* (Rule 6 of adversarial round 1 would also refuse the decorators of
-     a declaration that is not the first one here; that conflicts with
-     tested uses, see KNOWN_ISSUES 560.)  */
+  /* (The decorators of a later declaration may give it its body or
+     initializer: rule 6b of adversarial round 1.)  */
   if (k && k == own_key (cp_decorator_owner))
     return true;
   auto_diagnostic_group d;
