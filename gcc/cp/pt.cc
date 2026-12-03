@@ -24373,7 +24373,7 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	tree h = REFLECT_EXPR_HANDLE (t);
 	reflect_kind kind = REFLECT_EXPR_KIND (t);
 	if (kind == REFLECT_TOKENS || kind == REFLECT_DECL_SPEC
-	    || kind == REFLECT_BASE_SPEC)
+	    || kind == REFLECT_BASE_SPEC || kind == REFLECT_MODULE)
 	  /* Tokens are not parsed, so there is nothing to substitute.  A
 	     base description is made by evaluation, never dependent.  */
 	  RETURN (t);
@@ -31135,7 +31135,8 @@ value_dependent_expression_p (tree expression)
       if (REFLECT_EXPR_KIND (expression) == REFLECT_BASE
 	  || REFLECT_EXPR_KIND (expression) == REFLECT_DECL_SPEC
 	  || REFLECT_EXPR_KIND (expression) == REFLECT_BASE_SPEC
-	  || REFLECT_EXPR_KIND (expression) == REFLECT_TOKENS)
+	  || REFLECT_EXPR_KIND (expression) == REFLECT_TOKENS
+	  || REFLECT_EXPR_KIND (expression) == REFLECT_MODULE)
 	/* Direct base relationship isn't value-dependent and calling
 	   uses_template_parms on TREE_BINFO leads to ICEs.  Tokens are
 	   never dependent.  */

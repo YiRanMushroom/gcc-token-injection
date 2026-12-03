@@ -4344,6 +4344,28 @@ write_reflection (tree refl)
   /* If there is no argument, nothing further needs to be mangled.  */
   if (arg == NULL_TREE)
     return;
+  if (strcmp (prefix, "mo") == 0)
+    {
+      /* Project extension, a module: mo <source-name>+ [P <source-name>+] E
+	 for the components of a.b:c.  */
+      const char *p = IDENTIFIER_POINTER (arg);
+      while (*p)
+	{
+	  if (*p == ':')
+	    {
+	      write_char ('P');
+	      ++p;
+	    }
+	  size_t len = strcspn (p, ".:");
+	  write_unsigned_number (len);
+	  write_chars (p, len);
+	  p += len;
+	  if (*p == '.')
+	    ++p;
+	}
+      write_char ('E');
+      return;
+    }
   if (strcmp (prefix, "tk") == 0)
     {
       /* tk Lj <token count> E Ly <FNV-1a 64> E <template-arg>* E  */

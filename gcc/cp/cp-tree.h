@@ -2033,7 +2033,11 @@ enum reflect_kind : addr_space_t {
   /* add_base: the reflection is a base description made by
      std::meta::define_base, not attached to a class; the handle is a
      TREE_VEC, see BASE_SPEC_TYPE.  */
-  REFLECT_BASE_SPEC
+  REFLECT_BASE_SPEC,
+  /* The reflection represents a module (IMPLEMENTATION_NOTES "Module
+     reflection and add_module_export"); the handle is the identifier of
+     its flat name, "a.b" or "a.b:part".  */
+  REFLECT_MODULE
 };
 
 /* True if NODE is a REFLECT_EXPR holding a base description.  */
@@ -9814,6 +9818,12 @@ extern vec<const char *> *cp_native_required_libraries ();
 extern bool cp_native_require_library (location_t, const char *,
 				       const char *, const char *);
 extern void cp_module_set_class_side_data (tree, tree);
+/* Module reflections (module.cc).  */
+extern tree module_reflect_current ();
+extern int module_reflect_unit_kind ();
+extern char *module_reflect_name_of_tokens (tree);
+extern int module_reflect_find (const char *, tree *);
+extern int module_reflect_export_import (tree);
 extern tree cp_module_fn_side_data (tree);
 extern void cp_module_set_fn_side_data (tree, tree);
 extern bool cp_annotate_entity (location_t, tree, tree, bool = false);

@@ -24455,4 +24455,184 @@ module_preprocess_options (cpp_reader *reader)
     }
 }
 
+/* Module reflections (IMPLEMENTATION_NOTES "Module reflection and
+   add_module_export").  A reflection of a module is a REFLECT_EXPR of kind
+   REFLECT_MODULE whose handle is the identifier of the module's flat name
+   ("a.b", "a.b:part"); reflect.cc does the rest.  */
+
+/* The module_state of the primary interface of the module the translation
+   unit belongs to, or null outside the purview of a named module unit (a
+   non-module unit, a header unit, a global module fragment).  */
+
+static module_state *
+reflect_tu_primary ()
+{
+  if (!named_module_purview_p ())
+    return NULL;
+  module_state *m = this_module ();
+  if (!m->name)
+    /* An implementation unit: its interface.  */
+    m = m->parent;
+  while (m && m->is_partition ())
+    m = m->parent;
+  return m;
+}
+
+/* The flat name of M's primary interface.  */
+
+static module_state *
+reflect_primary_of (module_state *m)
+{
+  while (m && m->is_partition ())
+    m = m->parent;
+  return m;
+}
+
+/* std::meta::current_module: the identifier of the flat name of the
+   module unit (the partition for a partition unit), or null.  */
+
+tree
+module_reflect_current ()
+{
+  if (!named_module_purview_p ())
+    return NULL_TREE;
+  module_state *m = this_module ();
+  if (!m->name)
+    m = m->parent;
+  return get_identifier (m->get_flatname ());
+}
+
+/* The kind of the translation unit: 0 outside the purview of a named
+   module unit, otherwise 1 for an interface unit or 2 for an
+   implementation unit, plus 4 for a partition.  */
+
+int
+module_reflect_unit_kind ()
+{
+  if (!named_module_purview_p ())
+    return 0;
+  return (module_interface_p () ? 1 : 2) | (module_partition_p () ? 4 : 0);
+}
+
+/* The module name written as the tokens of SEQ (a TOKEN_SEQ):
+   [ident (. ident)*] [: ident (. ident)*], at least one identifier.
+   Returns a malloc'ed string, or null if it is not a module name.  */
+
+char *
+module_reflect_name_of_tokens (tree seq)
+{
+  vec<cp_token, va_gc> *v = TOKEN_SEQ_TOKENS (seq);
+  std::string s;
+  /* 0: an identifier is expected; 1: after an identifier.  */
+  int state = 0;
+  bool colon = false;
+  unsigned n = vec_safe_length (v);
+  for (unsigned i = 0; i < n; ++i)
+    {
+      const cp_token &t = (*v)[i];
+      if (t.type == CPP_NAME && state == 0)
+	{
+	  s += IDENTIFIER_POINTER (t.u.value);
+	  state = 1;
+	}
+      else if (t.type == CPP_DOT && state == 1)
+	{
+	  s += '.';
+	  state = 0;
+	}
+      else if (t.type == CPP_COLON && !colon && (state == 1 || i == 0))
+	{
+	  s += ':';
+	  colon = true;
+	  state = 0;
+	}
+      else
+	return NULL;
+    }
+  if (state != 1)
+    return NULL;
+  return xstrdup (s.c_str ());
+}
+
+/* Find the module NAME (well-formed; ":p" names a partition of the module
+   of this translation unit) for std::meta::reflect_module.  *ID is set to
+   the identifier of its full flat name.  Returns 0 if the translation unit
+   is a unit of that module, or imports it directly; 1 for ":p" outside a
+   module unit; 2 if it is not imported directly; 3 for a header unit.  */
+
+int
+module_reflect_find (const char *name, tree *id)
+{
+  module_state *primary = reflect_tu_primary ();
+  if (name[0] == ':')
+    {
+      if (!primary)
+	{
+	  *id = get_identifier (name);
+	  return 1;
+	}
+      char *full = concat (primary->get_flatname (), name, NULL);
+      *id = get_identifier (full);
+      free (full);
+    }
+  else
+    *id = get_identifier (name);
+  const char *flat = IDENTIFIER_POINTER (*id);
+  if (primary && !strcmp (primary->get_flatname (), flat))
+    return 0;
+  module_state *cur = this_module ();
+  if (primary && cur->name && !strcmp (cur->get_flatname (), flat))
+    return 0;
+  for (unsigned ix = 1; ix < modules->length (); ix++)
+    {
+      module_state *m = (*modules)[ix];
+      if (m->get_flatname () && !strcmp (m->get_flatname (), flat))
+	{
+	  if (m->is_header ())
+	    return 3;
+	  return m->is_direct () ? 0 : 2;
+	}
+    }
+  return 2;
+}
+
+/* std::meta::add_module_export of a reflection of the module ID: as
+   'export import ID;'.  Returns 0 when done (or already exported), 1 if ID
+   is the module of this translation unit, 2 if it is a partition of
+   another module, 3 if it is not imported directly.  */
+
+int
+module_reflect_export_import (tree id)
+{
+  const char *flat = IDENTIFIER_POINTER (id);
+  module_state *primary = reflect_tu_primary ();
+  module_state *cur = this_module ();
+  if (primary
+      && (!strcmp (primary->get_flatname (), flat)
+	  || (cur->name && !strcmp (cur->get_flatname (), flat))))
+    return 1;
+  for (unsigned ix = 1; ix < modules->length (); ix++)
+    {
+      module_state *m = (*modules)[ix];
+      if (!m->get_flatname () || strcmp (m->get_flatname (), flat))
+	continue;
+      if (m->is_partition () && reflect_primary_of (m) != primary)
+	return 2;
+      if (!m->is_direct ())
+	return 3;
+      if (!m->exported_p)
+	{
+	  m->exported_p = true;
+	  cur->set_import (m, true);
+	}
+      return 0;
+    }
+  if (const char *colon = strchr (flat, ':'))
+    if (!primary
+	|| strlen (primary->get_flatname ()) != size_t (colon - flat)
+	|| strncmp (primary->get_flatname (), flat, colon - flat))
+      return 2;
+  return 3;
+}
+
 #include "gt-cp-module.h"

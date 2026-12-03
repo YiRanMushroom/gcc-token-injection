@@ -8764,6 +8764,221 @@ functions, a data member's own `set_initializer`), `tokseq-8`, `tokseq-9`
 
 KNOWN_ISSUES 445-452.
 
+## Module reflection and add_module_export
+
+Branch `module-reflect` on `2a98aefe0d8`. User design: `recon/milestones-r1.md`
+section 续二十四. Tests in `g++.dg/modules`: `modrefl-1` (the four kinds of
+translation unit, queries, module-attached entities), `modrefl-2`
+(partitions, export import, entities of another module), `modrefl-3`
+(decorators, class and function bodies), `modrefl-4` (the library wrapper,
+header `modrefl-4.h`), `modrefl-5` (what is not exported stays invisible),
+`modrefl-neg-1.C` and `modrefl-neg-2.C` (the exceptions).
+
+### Specification
+
+All in `<meta>`, namespace `std::meta`. The queries need `-freflection`;
+`reflect_module` is in the token-injection part (`-ftoken-injection`, the
+macro form also `-fproc-macro`).
+
+    consteval bool is_module(info r);
+    consteval bool is_module_partition(info r);
+    consteval string_view module_name_of(info r);
+    consteval info current_module();
+    consteval bool is_module_interface_unit();
+    consteval bool is_module_implementation_unit();
+    consteval bool is_module_partition_unit();
+    consteval void add_module_export(info what, info ns = {});
+    consteval info reflect_module(string_view name);
+    consteval token_sequence reflect_module(token_sequence, token_sequence name);  // the macro
+
+**A reflection of a module** is a new kind of reflection. It represents a
+module or a module partition (`a.b`, `a.b:part`); two reflections of the
+same module compare equal, whatever way they were obtained and in
+whichever translation unit (they can cross a CMI in a constexpr variable).
+`is_module` is true for it, `is_module_partition` for a partition;
+`module_name_of` and `display_string_of` give the name as written in an
+import-declaration. Every other predicate is false for it; every other
+query throws `std::meta::exception` (`identifier_of` too: a module name is
+not an identifier; `has_identifier` is false). `module_name_of` of
+anything else throws. A module reflection can be a template argument.
+
+**`reflect_module!(a.b)`, `reflect_module!(a.b:part)`,
+`reflect_module!(:part)`** (raw-token macro, the name written without
+quotes; `std::meta::reflect_module!(...)` qualified works too): the
+reflection of that module. `:part` names a partition of the module of the
+translation unit. The translation unit must import the module directly
+(an import-declaration of its own, not one reached through an `export
+import` of another module), or be a unit of that module (the module
+itself, or the partition of a partition unit), or import that partition.
+Otherwise `std::meta::exception` naming the module ("reflect_module:
+module 'x.y' is not imported by this translation unit ..."). Allowed in
+any translation unit. The expansion is a call of
+`std::meta::reflect_module("a.b:part")`, so the exception is thrown where
+the expansion is evaluated and can be caught. `reflect_module (string_view)`
+is the same with a string (public, an extra).
+
+**`current_module()`**: the reflection of the module of the translation
+unit: the module in a primary interface unit or an implementation unit,
+the partition (`a:p`) in a partition unit, interface or implementation.
+The null reflection in a translation unit that is not a module unit, in a
+header unit, and in the global module fragment of a module unit (the
+module-declaration has not been seen there).
+
+**`is_module_interface_unit()`** (primary interface or interface
+partition), **`is_module_implementation_unit()`** (implementation unit or
+implementation partition), **`is_module_partition_unit()`** (interface or
+implementation partition): about the translation unit, in the purview of a
+named module unit; all false elsewhere, the global module fragment
+included.
+
+**`add_module_export(what, ns = {})`** exports from the module of the
+translation unit, which must be a module interface unit (primary or
+interface partition) in its purview. It can be called wherever a consteval
+block may make changes: a consteval block at namespace scope, in a class
+body or in a function body (the effect is at namespace scope), a
+decorator, a macro, a work-queue hook. It is additive and idempotent.
+
+| `what` | effect |
+|---|---|
+| an entity attached to this module, declared in this unit (function, variable, class, enumeration, class/function/variable/alias template, alias, concept) | exported as if its first declaration had been exported; `ns` must be omitted, null or its own namespace; already exported: nothing. Members follow the class; specializations follow the template; the enumerators of an unscoped enumeration follow it |
+| an entity of the global module (global module fragment, included header) or exported by an imported module | as `export using ::q::name;` written in namespace `ns` (default: the entity's own namespace), which is made a purview namespace and exported; only the reflected declaration is exported, not the other functions of its name |
+| a namespace (of this module or of the global module) | as `export namespace N { }`: the name only, not the members (recurse with `members_of` to export them); `ns` omitted or its enclosing namespace |
+| a namespace alias | as `export namespace A = B;` in `ns` (default: where it is declared) |
+| an enumerator of an enumeration of the global module or of another module | as `export using`; of an enumeration attached to this module: throws (export the enumeration) |
+| a deduction guide | nothing (it is reachable with its class template) |
+| a reflection of a module | as `export import m;`; `ns` omitted, null or the global namespace; the module must be imported directly (`reflect_module!` guarantees it for a reflection made here); a partition of this module is allowed (this replaces `export import :p;` and satisfies "interface partition is not exported"); a partition of another module, or this translation unit's own module, throws |
+
+Throws `std::meta::exception` ("add_module_export: ..."): not a module
+interface unit; called in the global module fragment ("outside the module
+purview"); the null reflection; a value, object, parameter, base,
+annotation, token sequence; a type that is not a class, enumeration or
+alias; a specialization of a template; internal linkage (also in an
+unnamed namespace), no linkage; a class member; a local entity; an `ns`
+that is not a namespace or does not fit the rules above; the global
+namespace; an entity with module linkage declared in another unit of this
+module (export it there). Called outside a consteval block, decorator or
+macro (a constexpr variable initializer): a hard error, as for `remove`.
+
+The decorator idiom (`modrefl-3`):
+
+    consteval decorator_result export_entity(info x) {
+      if (is_module_interface_unit())
+        add_module_export(x);
+      return keep();
+    }
+    @export_entity int f();  @export_entity struct S { };  @export_entity namespace N { }
+
+Without the `if`, the decorator throws outside a module interface unit.
+
+The motivating use (`modrefl-4`):
+
+    module;
+    #include "lib.h"
+    export module lib;
+    consteval void export_all(info ns) {
+      for (info m : members_of(ns, access_context::unchecked())) {
+        add_module_export(m);
+        if (is_namespace(m) && !is_namespace_alias(m))
+          export_all(m);
+      }
+    }
+    consteval { export_all(^^::lib); }
+
+Extensions to the standard: `export` that is not on the first declaration
+of an entity (an entity attached to the module is exported after it was
+declared without `export`, possibly after uses); `export import` after
+other declarations of the purview; an exported using-declaration of a
+single function of an overload set (no source spelling exists); decorators
+on namespaces (were "not implemented yet").
+
+### Implementation
+
+- **Representation**: `REFLECT_MODULE` (cp-tree.h), the handle is the
+  identifier of the module's flat name (`module_state::get_flatname`).
+  Equality is pointer equality of the identifiers (`compare_reflections`);
+  streaming needs nothing new (the kind is written after the operand since
+  round 1); not dependent, not substituted (pt.cc); TU-local for
+  visibility (decl2.cc); printed `<module a.b>` (error.cc); mangled
+  `mo <source-name>+ [P <source-name>+] E` (mangle.cc,
+  `reflection_mangle_prefix`).
+- **Metafunctions** (metafns.gperf, regenerated metafns.h): `is_module`,
+  `is_module_partition`, `module_name_of`, `current_module`, the three
+  unit queries (new kind `METAFN_KIND_BOOL_VOID`), `__reflect_module`
+  (takes the reflection of a token sequence), `add_module_export` (new
+  return kind `METAFN_KIND_RET_VOID`, `METAFN_KIND_VOID_INFO_INFO`).
+  `process_metafunction` gives a module reflection to every other
+  metafunction as a handle that is nothing (as for function-body
+  reflections), so predicates are false and queries throw.
+- **module.cc** (end of file): `module_reflect_current`,
+  `module_reflect_unit_kind`, `module_reflect_name_of_tokens` (the tokens
+  of a module name: identifiers, `.`, one `:`), `module_reflect_find` (the
+  primary of the translation unit, its own partition, or a module in
+  `modules` that `is_direct ()`), `module_reflect_export_import` (sets
+  `exported_p` and `set_import (m, true)`, which is what `export import`
+  does; `write_imports` then writes it as exported and the partition
+  check in `write_begin` sees it in `exports`).
+- **reflect.cc** `eval_add_module_export`: classifies `what`. An entity
+  attached to this module (`DECL_MODULE_ATTACH_P`, not
+  `DECL_MODULE_IMPORT_P`): sets `DECL_MODULE_EXPORT_P` on the decl and, for
+  a template, its result (the writer asserts they agree). Everything else
+  goes to name-lookup.cc.
+- **name-lookup.cc** `module_export_using_decl (ns, decl)`: exposes and
+  exports `ns` and its enclosing namespaces (`module_export_namespace`:
+  `expose_existing_namespace`, purview, export), enters `ns`
+  (`push_nested_namespace`, so it works from a class or function body),
+  turns `MK_EXPORTING` on, and runs `do_nonmember_using_decl` with a
+  lookup result that is just `decl` on the current slot of `ns`, as
+  `finish_nonmember_using_decl` does (minus the check against imported
+  bindings). For a function this adds an exported using entry to the
+  overload set; for a variable, class, alias, template or namespace alias
+  already bound in that slot it marks the declaration purview and
+  exported (`set_instantiating_module`), which is what `export using` in
+  the same namespace does. A namespace alias put into another namespace is
+  declared anew (`do_namespace_alias` under `MK_EXPORTING`).
+- **`<meta>`**: the declarations; `reflect_module` (string) is
+  `__reflect_module (tokenize (name))`; the macro returns
+  `^^{ ::std::meta::reflect_module(\(display_string_of(name))) }` (an
+  interpolator inside a nested `^^{ }` does not reach the inner literal,
+  so the tokens travel as a string).
+- **parser.cc** (decorators on namespaces): `cp_parser_decorated_declaration_1`
+  scans `[inline] namespace [attrs] a::inline b [attrs] {` or `= ` before
+  parsing; when no other entity took the decorators, the namespace (new or
+  reopened) or the alias is looked up by that name in the current
+  namespace and the decorators run on it after its definition.
+
+### Decisions taken where the brief said "decide" or was silent
+
+| Point | Choice |
+|---|---|
+| `module_name_of` | added: `string_view`, the flat name ("a.b:part"), same as `display_string_of`; throws for a non-module |
+| `current_module()` in the global module fragment | null (and the unit queries false): the module-declaration has not been seen; in a header unit null too |
+| `current_module()` in a partition unit | the partition (`a:p`), not the primary module |
+| String form | `reflect_module (string_view)` is public |
+| Where the reflect_module exception is thrown | where the expansion is evaluated (catchable), `from()` is `^^__reflect_module` |
+| Import requirement | direct import only (`is_direct`): a module reached through another module's `export import` is refused; the primary module and the partition of the unit are always allowed; header units refused |
+| One function of an overload set | only that function is exported (not the overload set) |
+| Namespace of the global module | the name only; recursion is the caller's (helper in `modrefl-4_a.C`) |
+| Namespace alias | `export namespace A = B;` in `ns`; in its own namespace the alias itself is marked exported |
+| Enumerators | of a global-module or imported enumeration: `export using`; of an enumeration attached to this module: throw ("export the enumeration") |
+| Deduction guides | no-op |
+| Using-directives | cannot be reflected; nothing to do |
+| Specializations (`^^Box<int>`, `^^f<int>`) | throw ("export the template") |
+| Module-linkage entity of another unit of this module | throw ("export it there") |
+| Header unit (`-fmodule-header`) as the current unit | not a module interface unit: throws |
+| Calls outside a consteval block / decorator / macro | hard error, as `remove` |
+| Decorators on namespaces | implemented (they were an error): run after the namespace definition |
+
+After the merge of the own-decorator rule (`7df893906eb`): a decorator
+written on a namespace is that namespace's own decorator
+(`cp_decorators_run` makes the namespace the decorated entity);
+`add_module_export` is an additive operation and is allowed from any
+context, own decorator or not. `replace` of a namespace is refused by its
+kind check (a namespace is not a kind `replace` knows). Decorators are
+going to run in the order written instead of nearest first (another
+branch); no `modrefl` test depends on the order (each decorated
+declaration has one decorator).
+
+KNOWN_ISSUES 480-489.
 ## Macros in templates (round 3)
 
 User decisions of 2026-12-02 (`recon/milestones-r1.md` 续二十五 with its

@@ -3188,6 +3188,7 @@ min_vis_expr_r (tree *tp, int *walk_subtrees, void *data)
 	  *walk_subtrees = 0;
 	  break;
 	case REFLECT_ANNOTATION:
+	case REFLECT_MODULE:
 	case REFLECT_TOKENS:
 	case REFLECT_DECL_SPEC:
 	case REFLECT_BASE_SPEC:
