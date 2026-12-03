@@ -40661,6 +40661,15 @@ cp_parser_init_declarator (cp_parser* parser,
 		init_replaced = true;
 		init_first = parser->lexer->next_token;
 		is_initialized = SD_INITIALIZED;
+		/* A declaration with `extern' becomes the definition (rule 6b
+		   of adversarial round 1): a later definition is a
+		   redefinition.  */
+		if (VAR_P (decl) && DECL_EXTERNAL (decl)
+		    && !DECL_CLASS_SCOPE_P (decl))
+		  {
+		    DECL_EXTERNAL (decl) = 0;
+		    TREE_STATIC (decl) = 1;
+		  }
 		initialization_kind = cp_lexer_peek_token (parser->lexer)->type;
 		tmp_init_loc = cp_lexer_peek_token (parser->lexer)->location;
 	      }
@@ -45662,15 +45671,20 @@ cp_entity_defined_p (tree e)
 /* METAFN waits for the definition of ENTITY.  */
 
 static void
-cp_decorated_wait_definition (tree entity, tree metafn, location_t loc)
+cp_decorated_wait_definition (tree entity, tree metafn, location_t loc,
+			      bool fwd = false)
 {
   tree k = cp_on_definition_key (entity);
   if (!decorated_on_definition)
     decorated_on_definition = hash_map<tree, tree>::create_ggc (8);
-  tree v = make_tree_vec (3);
+  /* FWD: queued by a decorator of a declaration of a class that is not its
+     definition, which may not add members (rule 6c of adversarial
+     round 1).  */
+  tree v = make_tree_vec (4);
   TREE_VEC_ELT (v, 0) = entity;
   TREE_VEC_ELT (v, 1) = metafn;
   TREE_VEC_ELT (v, 2) = size_int (loc);
+  TREE_VEC_ELT (v, 3) = fwd ? integer_one_node : NULL_TREE;
   bool existed;
   tree &l = decorated_on_definition->get_or_insert (k, &existed);
   tree e = build_tree_list (NULL_TREE, v);
@@ -45696,7 +45710,9 @@ cp_decorated_defined (cp_parser *parser, tree x)
       tree v = TREE_VALUE (e);
       cp_fin_push (vec_safe_length (decorator_fin_queue),
 		   TREE_VEC_ELT (v, 0),
-		   build_tree_list (NULL_TREE, TREE_VEC_ELT (v, 1)),
+		   build_tree_list (TREE_VEC_ELT (v, 3)
+				    ? build_int_cst (integer_type_node, 12)
+				    : NULL_TREE, TREE_VEC_ELT (v, 1)),
 		   tree_to_uhwi (TREE_VEC_ELT (v, 2)));
     }
   cp_fin_drain (parser);
@@ -45747,15 +45763,19 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
     };
   /* The metafunctions that are on_definition, for the dump.  */
   hash_set<tree> defs;
-  auto definition = [&] (tree metafn)
+  /* Parallel to QUEUE: from a decorator of a class declaration that is not
+     its definition (rule 6c of adversarial round 1).  */
+  auto_vec<bool> qfwd;
+  auto definition = [&] (tree metafn, bool fwd)
     {
       if (cp_entity_defined_p (entity) || !cp_on_definition_key (entity))
 	{
 	  queue.safe_push (metafn);
+	  qfwd.safe_push (fwd);
 	  defs.add (metafn);
 	}
       else
-	cp_decorated_wait_definition (entity, metafn, loc);
+	cp_decorated_wait_definition (entity, metafn, loc, fwd);
     };
   /* discard: after everything queued for the entity has run (the end of
      cp_fin_drain, cp_run_pending_discards); several discarding decorators
@@ -45801,9 +45821,23 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 		     TREE_VALUE (TREE_VALUE (t)), UNKNOWN_LOCATION);
   for (tree t = thens; t; t = TREE_CHAIN (t))
     if (!TREE_PURPOSE (t))
-      queue.safe_push (TREE_VALUE (t));
+      {
+	queue.safe_push (TREE_VALUE (t));
+	qfwd.safe_push (false);
+      }
     else if (tree_to_shwi (TREE_PURPOSE (t)) == 7)
-      definition (TREE_VALUE (t));
+      definition (TREE_VALUE (t), false);
+    else if (tree_to_shwi (TREE_PURPOSE (t)) == 12)
+      {
+	if (cp_entity_defined_p (entity))
+	  {
+	    queue.safe_push (TREE_VALUE (t));
+	    qfwd.safe_push (true);
+	    defs.add (TREE_VALUE (t));
+	  }
+	else
+	  definition (TREE_VALUE (t), true);
+      }
   ++function_depth;
   for (unsigned i = 0; i < queue.length (); ++i)
     {
@@ -45813,6 +45847,7 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 			    : "hook:on_finalize");
       if (!cp_metaclass_apply_ops (queue[i], entity, loc, &ops, 1))
 	continue;
+      bool fwd = qfwd[i];
       for (decorator_op &op : ops)
 	switch (op.kind)
 	  {
@@ -45823,6 +45858,7 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 	    break;
 	  case 4:
 	    queue.safe_push (op.metafn);
+	    qfwd.safe_push (fwd);
 	    break;
 	  case 5:
 	    if (spec)
@@ -45830,13 +45866,20 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 	    cp_decorated_add_on_instantiation (entity, op.metafn, loc);
 	    break;
 	  case 7:
-	    definition (op.metafn);
+	    definition (op.metafn, fwd);
 	    break;
 	  case 8:
 	    cp_decorated_add_on_derived (entity, op.metafn, loc);
 	    break;
 	  case 2:
 	  case 9:
+	    if (fwd)
+	      {
+		error_at (loc, "members are added to %qT only by the "
+			  "decorators of its definition, not by those of a "
+			  "declaration that only declares it", cls);
+		break;
+	      }
 	    {
 	      /* Members added to the complete class (what may be added:
 		 cp_complete_class_addition_ok), by the on_finalize of its
@@ -45958,6 +46001,12 @@ cp_decorator_apply_open (cp_parser *parser, int where, tree entity,
 	if (!cls)
 	  error_at (op.where != UNKNOWN_LOCATION ? op.where : loc,
 		    "%<add_members%> applies to the definition of a class");
+	else if (!open_p && !COMPLETE_TYPE_P (cls))
+	  /* Rule 6c of adversarial round 1.  */
+	  error_at (op.where != UNKNOWN_LOCATION ? op.where : loc,
+		    "members are added to %qT only by the decorators of its "
+		    "definition, not by those of a declaration that only "
+		    "declares it", cls);
 	else if (!open_p && COMPLETE_TYPE_P (cls))
 	  /* Members added to the complete class.  */
 	  cp_inject_into_named_class (cls, op.tokens,
@@ -45981,13 +46030,26 @@ cp_decorator_apply_open (cp_parser *parser, int where, tree entity,
 			    build_tree_list (op.ns, op.tokens), *thens);
 	break;
       case 4:
+	if (cls && !open_p && !COMPLETE_TYPE_P (cls))
+	  {
+	    /* Rule 6c of adversarial round 1.  */
+	    error_at (loc, "%<on_finalize%> applies to the definition of "
+		      "%qT, not to a declaration that only declares it (use "
+		      "%<on_definition%>)", cls);
+	    break;
+	  }
 	*thens = tree_cons (NULL_TREE, op.metafn, *thens);
 	break;
       case 7:
 	/* For what runs per instantiation the entity is defined when the
-	   operations run: on_definition is on_finalize.  */
+	   operations run: on_definition is on_finalize.  From a declaration
+	   of a class that only declares it: 12 (it may not add members, rule
+	   6c of adversarial round 1).  */
 	*thens = tree_cons (spec ? NULL_TREE
-			    : build_int_cst (integer_type_node, 7),
+			    : build_int_cst (integer_type_node,
+					     cls && !open_p
+					     && !COMPLETE_TYPE_P (cls)
+					     ? 12 : 7),
 			    op.metafn, *thens);
 	break;
       case 5:
@@ -47763,43 +47825,6 @@ cp_decorators_expand_macros (cp_parser *parser, int where, tree exprs,
 
 static tree cp_replace_name (tree);
 
-/* Whether the declaration of TARGET (cp_decorated_target form) whose
-   decorators run is its definition (rule 6 of adversarial round 1; used
-   by set_initializer, KNOWN_ISSUES 560): not a function declared without a
-   body at namespace or block scope, a variable declared `extern' without
-   an initializer there, a class or an enumeration that is only declared.
-   Members are declared once, in their class.  */
-
-static bool
-cp_decorated_defining_p (tree target)
-{
-  tree d = target;
-  if (TREE_CODE (d) == TEMPLATE_DECL)
-    d = DECL_TEMPLATE_RESULT (d);
-  if (d && TREE_CODE (d) == TYPE_DECL && DECL_IMPLICIT_TYPEDEF_P (d))
-    d = TREE_TYPE (d);
-  if (!d)
-    return true;
-  if (TYPE_P (d))
-    {
-      if (CLASS_TYPE_P (d))
-	return COMPLETE_TYPE_P (d) || TYPE_BEING_DEFINED (d);
-      if (TREE_CODE (d) == ENUMERAL_TYPE)
-	return !ENUM_IS_OPAQUE (d);
-      return true;
-    }
-  if (DECL_CLASS_SCOPE_P (d))
-    return true;
-  if (TREE_CODE (d) == FUNCTION_DECL)
-    return (d == open_fn_decl || DECL_INITIAL (d) || DECL_SAVED_TREE (d)
-	    || (DECL_LANG_SPECIFIC (d)
-		&& (DECL_DEFAULTED_FN (d) || DECL_DELETED_FN (d))));
-  if (VAR_P (d))
-    return (!DECL_THIS_EXTERN (d)
-	    || (d == open_var_decl && open_var_first < open_var_last));
-  return true;
-}
-
 /* discard of TARGET from a decorator at LOC of a declaration that began
    at UID_MARK: false after an error if TARGET cannot be discarded (rule 7
    of adversarial round 1: non-static data members, virtual functions,
@@ -47951,9 +47976,8 @@ cp_decorators_run (cp_parser *parser, decorator_pending *p, tree entity)
 	      break;
 	    }
 	  queued = cp_ops_to_list (ops, queued);
-	  /* Only at the first declaration (cp_replace_discard).  Rule 6 of
-	     adversarial round 1 would also require the definition; that
-	     conflicts with tested uses (KNOWN_ISSUES 560).  */
+	  /* Only at the first declaration (cp_replace_discard; rule 6a of
+	     adversarial round 1).  */
 	  if (!cp_replace_discard (target, loc, p->uid_mark))
 	    break;
 	  tree rest = make_tree_vec (TREE_VEC_LENGTH (exprs) - i - 1);
@@ -48201,6 +48225,15 @@ cp_set_body_kind (tree fn)
       && !injection_parser_frames
       && the_parser && !vec_safe_is_empty (the_parser->unparsed_queues))
     return 3;
+  /* A namespace-scope function declared without a definition whose
+     decorators run now: set_body supplies its definition, parsed at the
+     end of the declaration (rule 6b of adversarial round 1).  */
+  if (DECL_NAMESPACE_SCOPE_P (fn) && !DECL_SAVED_TREE (fn)
+      && !DECL_TEMPLATE_INFO (fn) && !DECL_ARTIFICIAL (fn)
+      && !DECL_CLONED_FUNCTION_P (fn)
+      && decorators_running && decorators_running->entity == fn
+      && decorators_running->where == 0)
+    return 5;
   return 0;
 }
 
@@ -48404,7 +48437,7 @@ cp_set_body (location_t loc, tree h, tree seq)
     set_body_sites = hash_map<tree, tree>::create_ggc (16);
   set_body_sites->put (fn, size_int (loc));
   tree e = build_tree_list (size_int (loc), seq);
-  if (how == 1 || how == 4)
+  if (how == 1 || how == 4 || how == 5)
     {
       if (!set_body_pending)
 	set_body_pending = hash_map<tree, tree>::create_ggc (16);
@@ -48432,6 +48465,50 @@ cp_set_body (location_t loc, tree h, tree seq)
       vec_safe_push (unparsed_funs_with_definitions, fn);
     }
   return true;
+}
+
+/* The decorators of the declaration of FN, a namespace-scope function
+   declared without a definition, have run: if set_body gave it a body,
+   parse that as its definition (rule 6b of adversarial round 1).  */
+
+static void
+cp_set_body_define (tree fn)
+{
+  tree *e = (set_body_pending && fn && TREE_CODE (fn) == FUNCTION_DECL
+	     ? set_body_pending->get (fn) : NULL);
+  if (!e || DECL_SAVED_TREE (fn) || DECL_INITIAL (fn))
+    return;
+  tree seq = TREE_VALUE (*e);
+  location_t site = tree_to_uhwi (TREE_PURPOSE (*e));
+  set_body_pending->remove (fn);
+  ++function_depth;
+  push_deferring_access_checks (dk_no_deferred);
+  injection_parser_frame *f = ggc_cleared_alloc<injection_parser_frame> ();
+  vec_safe_grow_cleared (f->base, 1);
+  cp_token *eof = &(*f->base)[0];
+  eof->type = CPP_EOF;
+  eof->keyword = RID_MAX;
+  eof->location = DECL_SOURCE_LOCATION (fn);
+  cp_lexer *lexer = cp_lexer_new_from_tokens (cp_token_cache_new (eof, eof));
+  cp_parser *p = cp_parser_new (lexer);
+  f->parser = p;
+  f->prev = injection_parser_frames;
+  injection_parser_frames = f;
+  if (cp_token_cache *cache = cp_materialize_injection (seq, site, false))
+    {
+      injected_buffers->last ().set_what = 1;
+      cp_parser_push_lexer_for_tokens (p, cache);
+      start_preparsed_function (fn, NULL_TREE, SF_PRE_PARSED);
+      cp_parser_function_definition_after_declarator (p, /*inline_p=*/false);
+      cp_parser_require_end_of_injection (p);
+      cp_parser_pop_lexer (p);
+    }
+  pop_unparsed_function_queues (p);
+  p->lexer = NULL;
+  cp_lexer_destroy (lexer);
+  injection_parser_frames = f->prev;
+  pop_deferring_access_checks ();
+  --function_depth;
 }
 
 /* Where set_body gave FN its body, or UNKNOWN_LOCATION.  */
@@ -48620,18 +48697,9 @@ cp_set_initializer (location_t loc, tree h, tree seq)
     }
   if (VAR_P (v))
     {
-      /* Only the definition gets an initializer (rule 6 of adversarial
-	 round 1): not a declaration with `extern' and no initializer, whose
-	 definition comes elsewhere.  */
-      if (v == open_var_decl && !cp_decorated_defining_p (v))
-	{
-	  auto_diagnostic_group d;
-	  error_at (loc, "%<set_initializer%>: this declaration of %qD is not "
-		    "its definition (it is declared %<extern%> without an "
-		    "initializer)", v);
-	  inform (DECL_SOURCE_LOCATION (v), "%qD declared here", v);
-	  return false;
-	}
+      /* (On a declaration with `extern' and no initializer it supplies
+	 the definition: rule 6b of adversarial round 1,
+	 cp_parser_init_declarator.)  */
       if (v != open_var_decl && !cp_var_spec_open_p (v))
 	{
 	  auto_diagnostic_group d;
@@ -49802,6 +49870,11 @@ cp_parser_decorated_declaration_1 (cp_parser *parser, int where, tree exprs,
 			    cp_metaclass_written (p.first,
 						  parser->lexer->next_token,
 						  loc));
+  /* set_body on a namespace-scope function declared without a body
+     supplies its definition (rule 6b of adversarial round 1).  */
+  if (p.entity && TREE_CODE (p.entity) == FUNCTION_DECL && where == 0
+      && !p.replace_tokens)
+    cp_set_body_define (p.entity);
   if (p.replace_tokens)
     cp_parse_replacement (parser, &p);
   if (p.entity)
@@ -51784,10 +51857,8 @@ cp_parser_member_declaration_1 (cp_parser* parser)
   if (!decl_specifiers.any_type_specifiers_p
       && cp_parser_parse_and_diagnose_invalid_type_name (parser))
     goto out;
-  /* (Rule 9 of adversarial round 1 does not list friend declarations
-     among what may be added to a complete class; they stay allowed: the
-     hidden friends of ti::hashable and ti::formattable are added to
-     complete specializations, KNOWN_ISSUES 564.)  */
+  /* (Friend declarations, hidden friends among them, may be added to a
+     complete class: rule 9 of adversarial round 1.)  */
   /* If there is no declarator, then the decl-specifier-seq should
      specify a type.  For C++26 Variadic friends don't just check for
      a semicolon, but also for a comma and in both cases optionally

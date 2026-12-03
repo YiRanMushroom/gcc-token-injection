@@ -14,7 +14,6 @@ using namespace std::meta;
 consteval decorator_result late_add(info c) {
   return add_members(^^{ int y; });	// { dg-error "cannot add a non-static data member to the complete class 'A'" }
 }
-// { dg-error "cannot add a non-static data member to the complete class 'C'" "" { target *-*-* } .-2 }
 consteval decorator_result fin_add(info) { return on_finalize(^^late_add); }
 @fin_add struct A { int x; };	// { dg-message "'A' is complete since its definition" }
 
@@ -25,8 +24,10 @@ consteval decorator_result fin_inject(info) { return on_finalize(^^late_inject);
 @fin_inject struct B { int x; };	// { dg-message "'B' is complete since its definition" }
 
 consteval decorator_result def_add(info) { return on_definition(^^late_add); }
-@def_add struct C;
-struct C { int x; };		// { dg-message "'C' is complete since its definition" }
+// A decorator of a declaration that only declares the class adds nothing
+// (adversarial round 1, rule 6c).
+@def_add struct C;		// { dg-error "members are added to 'C' only by the decorators of its definition" }
+struct C { int x; };
 
 // A decorator of a later declaration cannot add to a complete class.
 struct D { int x; };

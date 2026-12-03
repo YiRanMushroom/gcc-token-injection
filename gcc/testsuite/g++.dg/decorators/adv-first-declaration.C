@@ -1,9 +1,9 @@
-// Adversarial round 1, rule 6 (bug 5; reproducers 06b, 19): set_initializer
-// does not make a declaration with `extern' and without an initializer
-// a definition (its definition is elsewhere: `@si extern int v2; int v2 =
-// 2;' gave 42); discard only at the first declaration.  The rest of rule 6
-// (decorators of a later declaration, replace of a declaration that is not
-// a definition) is not enforced: KNOWN_ISSUES 560.
+// Adversarial round 1, rules 6a and 6b (bug 5; reproducers 06, 06b, 19):
+// discard and replace only at the first declaration; set_body and
+// set_initializer give the declaration they are written on its body or
+// initializer: on a declaration without a definition they supply one, and
+// a later hand-written definition is a redefinition (`@si extern int v2;
+// int v2 = 2;' gave 42 silently).
 // { dg-do compile }
 // { dg-prune-output "in token sequence injected here" }
 // { dg-options "-std=c++26 -fmetaclass" }
@@ -12,11 +12,17 @@
 using namespace std::meta;
 
 consteval decorator_result sb(info f) { set_body(f, ^^{ { return 42; } }); return keep(); }
-consteval decorator_result si(info v) { set_initializer(v, ^^{ = 42 }); return keep(); }	// { dg-error "this declaration of 'v2' is not its definition" }
+consteval decorator_result si(info v) { set_initializer(v, ^^{ = 42 }); return keep(); }
 consteval decorator_result dis(info) { return discard(); }
 
-@si extern int v2;
-int v2 = 2;
+@si extern int v2;		// { dg-message "previously defined here" }
+int v2 = 2;			// { dg-error "redefinition of 'int v2'" }
+
+@sb int f3();			// { dg-message "previously defined here" }
+int f3() { return 3; }		// { dg-error "redefinition of 'int f3\\(\\)'" }
+
+struct S { @sb int g(); };
+int S::g() { return 0; }	// { dg-error "redefinition" }
 
 int h(int);
 int r3 = h(5);
@@ -25,15 +31,15 @@ int r3 = h(5);
 struct Fwd;
 @dis struct Fwd { };		// { dg-error "'discard': only the decorators of the first declaration" }
 
-// The first declaration: fine.
+// Fine: the first declaration, a definition, or a definition after a
+// declaration (set_body, set_initializer and default arguments of a later
+// declaration).
 @sb int ok1() { return 1; }
 @si int ok2 = 1;
-@si extern int ok3 = 1;		// a definition { dg-warning "initialized and declared 'extern'" }
 @dis int ok4() { return 3; }
-@dis int ok5();			// discard needs only the first declaration
-
-// KNOWN_ISSUES 560: still accepted.
+@dis int ok5();
 int f1();
 @sb int f1() { return 1; }
 extern int v1;
 @si int v1 = 1;
+// { dg-prune-output "body given by 'set_body' here" }

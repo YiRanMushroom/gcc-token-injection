@@ -2734,8 +2734,9 @@ cannot (by design, 续三十一), and a specialization cannot be discarded.
 
 ## Adversarial round 1: rules (2026-12-02)
 
-560. **Rule 6 of adversarial round 1 is implemented in part** (question
-     for the user). The rule says only the decorators of the first
+560. *Resolved (user, 2026-12-03): rule 6 is replaced by rules 6a-6c, see
+     IMPLEMENTATION_NOTES "Adversarial round 1: rules".* **Rule 6 of
+     adversarial round 1 was implemented in part** (question for the user). The rule says only the decorators of the first
      declaration that is also the definition change the entity. Enforced:
      discard only at the first declaration; set_initializer not on an
      `extern` declaration without an initializer (bug 5); replace only at
@@ -2751,7 +2752,10 @@ cannot (by design, 续三十一), and a specialization cannot be discarded.
      class-level additions to a class defined after a forward declaration
      (`neg-forms.C`). Which of these should become errors is a design
      decision.
-561. **Members declared in their class without a definition**: set_body on
+561. *Resolved (user, 2026-12-03, rule 6b: set_body supplies the definition
+     of a declaration that has none; rule 6a: replace of a first
+     declaration without a body is valid).* **Members declared in their
+     class without a definition**: set_body on
      them (it defines them in the class) and replace of them, also of a
      pure virtual function, are accepted (they are the first declaration);
      part of the question of 560.
@@ -2768,7 +2772,8 @@ cannot (by design, 续三十一), and a specialization cannot be discarded.
      block (a member function of a local class, whose body is parsed at
      the end of its class), the define_outside is parsed at namespace scope
      as before.
-564. **Rule 9 of adversarial round 1 and friend declarations** (question
+564. *Resolved (user, 2026-12-03): hidden friends are on the allow-list.*
+     **Rule 9 of adversarial round 1 and friend declarations** (question
      for the user): the allow-list of what may be added to a complete
      class does not name friend declarations, but they stay allowed: the
      support library's `ti::hashable` and `ti::formattable`
