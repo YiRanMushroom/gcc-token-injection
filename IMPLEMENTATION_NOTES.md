@@ -9400,7 +9400,9 @@ unless instantiated; it now works), `template-exit-fwd-in-template.C`
 and `template-macro-in-template.C` (no errors for uninstantiated
 templates; `uses_helper` stays 1, now by the lookup mark;
 `dependent_callee<Lib>()` works), `receiver-lookup.C` (`Own::half!()`
-finds the friend macro; its expansion without a receiver is the error).
+finds the friend macro; its expansion without a receiver is the error). `friend-macro-neg.C`: `S::raw!()` (a static member
+with the macro shape) is now "S has no friend macro named raw" in addition
+to the member-function error of the unqualified call.
 
 ### 7. Module findings (part 2)
 
