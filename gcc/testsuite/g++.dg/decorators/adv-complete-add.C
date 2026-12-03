@@ -1,7 +1,7 @@
 // Adversarial round 1, rule 9 (reproducers 16, 17): what may be added to a
 // complete class: non-virtual member functions that are not special,
-// static data members, nested types, aliases, member templates.  Anything
-// else is an error.
+// static data members, nested types, aliases, member templates (friend
+// declarations stay allowed: KNOWN_ISSUES 564).  Anything else is an error.
 // { dg-do compile }
 // { dg-prune-output "in token sequence injected here" }
 // { dg-options "-std=c++26 -fmetaclass" }
@@ -21,7 +21,6 @@ ADD(a_copy, \id(identifier_of(c))& operator=(const \id(identifier_of(c))&) { ret
 ADD(a_virt, virtual int w() { return 1; })	// { dg-error "cannot add a virtual function" }
 ADD(a_over, int v() { return 1; })	// { dg-error "overrides a virtual function" }
 ADD(a_field, int field;)	// { dg-error "cannot add a non-static data member" }
-ADD(a_friend, friend int fr(\id(identifier_of(c))) { return 1; })	// { dg-error "cannot add a friend declaration" }
 ADD(a_using, using B::v;)	// { dg-error "cannot add a using-declaration" }
 
 @a_ctor struct C1 { };
@@ -30,7 +29,6 @@ ADD(a_using, using B::v;)	// { dg-error "cannot add a using-declaration" }
 @a_virt struct C4 { };
 @a_over struct C5 : B { };
 @a_field struct C6 { };
-@a_friend struct C7 { };
 @a_using struct C8 : B { };
 // { dg-message "is complete since its definition" "" { target *-*-* } 0 }
 

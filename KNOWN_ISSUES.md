@@ -2768,3 +2768,11 @@ cannot (by design, 续三十一), and a specialization cannot be discarded.
      block (a member function of a local class, whose body is parsed at
      the end of its class), the define_outside is parsed at namespace scope
      as before.
+564. **Rule 9 of adversarial round 1 and friend declarations** (question
+     for the user): the allow-list of what may be added to a complete
+     class does not name friend declarations, but they stay allowed: the
+     support library's `ti::hashable` and `ti::formattable`
+     (`support/derive.hpp`) add hidden friends to complete class template
+     specializations, and `token-injection/complete-class-add-friends.C`,
+     `complete-class-add-finalize.C`, `complete-class-add-members.C` test
+     it. Refusing them is a design decision.

@@ -44,9 +44,9 @@ struct D : B
 };
 
 // After completion: the discarded member's name is unbound; the base
-// member it hid is found again.
-// Only the name is unbound: members_of of the complete class still lists it.
-static_assert (has_member (^^D, "k"));
+// member it hid is found again.  members_of of the complete class no longer
+// lists it (adversarial round 1, rule 13; it is still in the layout).
+static_assert (!has_member (^^D, "k"));
 static_assert (D::k == 1);
 static_assert (parent_of (^^D::k) == ^^B);
 static_assert (type_of (^^D::x) == ^^long);
@@ -72,16 +72,16 @@ struct E
 };
 static_assert (!is_open (^^E::body));
 
-// A reflection formed before the discard still reflects the member (the
-// queries that do not need the class work); only using it is an error
-// (remove-use-neg.C).
+// A reflection formed before the discard still reflects the member (it
+// still exists: adversarial round 1, rule 13; remove-use-neg.C).  A
+// non-static data member cannot be discarded (rule 7): a static one here.
 struct F
 {
-  @dis int m;
+  @dis static int m;
   static constexpr info rm = ^^m;
 };
 static_assert (has_member (^^F, "rm"));
 static_assert (identifier_of (F::rm) == "m");
 static_assert (parent_of (F::rm) == ^^F);
-static_assert (is_nonstatic_data_member (F::rm));
+static_assert (is_static_member (F::rm));
 static_assert (!is_open (F::rm));

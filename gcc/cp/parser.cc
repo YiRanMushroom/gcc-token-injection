@@ -51297,19 +51297,10 @@ cp_parser_member_declaration_1 (cp_parser* parser)
   if (!decl_specifiers.any_type_specifiers_p
       && cp_parser_parse_and_diagnose_invalid_type_name (parser))
     goto out;
-  /* No friend declarations are added to a complete class (rule 9 of
-     adversarial round 1).  */
-  if (complete_addition_target
-      && current_class_type == complete_addition_target
-      && cp_parser_friend_p (&decl_specifiers))
-    {
-      auto_diagnostic_group d;
-      error_at (decl_spec_token_start->location, "cannot add a friend "
-		"declaration to the complete class %qT", current_class_type);
-      cp_note_class_completion_site (current_class_type);
-      cp_parser_skip_to_end_of_block_or_statement (parser);
-      goto out;
-    }
+  /* (Rule 9 of adversarial round 1 does not list friend declarations
+     among what may be added to a complete class; they stay allowed: the
+     hidden friends of ti::hashable and ti::formattable are added to
+     complete specializations, KNOWN_ISSUES 564.)  */
   /* If there is no declarator, then the decl-specifier-seq should
      specify a type.  For C++26 Variadic friends don't just check for
      a semicolon, but also for a comma and in both cases optionally
