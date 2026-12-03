@@ -767,6 +767,7 @@ extern int max_tinst_depth;
 
 /* The arguments of -fnative-macro-lib=, in order.  */
 extern vec<const char *> native_macro_libs;
+extern vec<const char *> native_macro_paths;
 
 /* Nonzero means that we should not issue warnings about problems that
    occur when the code is executed, because the code being processed

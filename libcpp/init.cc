@@ -1015,3 +1015,22 @@ post_options (cpp_reader *pfile)
 	}
     }
 }
+
+/* Token injection: turn the recognition of module directives at the start
+   of a line (P1857) off (ON false) or back on.  The C++ front end turns it
+   off for the contents of a token sequence literal, whose tokens are not
+   directives of the translation unit.  */
+void
+cpp_set_module_directives (cpp_reader *pfile, bool on)
+{
+  if (!CPP_OPTION (pfile, module_directives))
+    return;
+  for (int ix = 0; ix != spec_nodes::M_HWM; ix++)
+    if (cpp_hashnode *node = pfile->spec_nodes.n_modules[ix][0])
+      {
+	if (on)
+	  node->flags |= NODE_MODULE;
+	else
+	  node->flags &= ~NODE_MODULE;
+      }
+}

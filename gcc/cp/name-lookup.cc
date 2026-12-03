@@ -3346,7 +3346,8 @@ check_extern_c_conflict (tree decl)
    statics and of the extern "C" table, so that lookup never finds it
    again and a later declaration of the same name is a new entity.
    Returns false (and changes nothing) for a binding this cannot undo
-   (an imported or exported binding, a hidden type).  */
+   (a hidden type).  When the name is also bound by imported modules, the
+   declaration is taken out of this translation unit's slot.  */
 
 static void unlink_unbound_decl (tree, tree, tree);
 
@@ -3357,8 +3358,17 @@ cp_unbind_namespace_function (tree decl)
   tree name = DECL_NAME (decl);
   if (TREE_CODE (ns) != NAMESPACE_DECL || !name)
     return false;
-  tree *slot = find_namespace_slot (ns, name, false);
-  if (!slot || !*slot || TREE_CODE (*slot) == BINDING_VECTOR)
+  tree *nsslot = find_namespace_slot (ns, name, false);
+  if (!nsslot || !*nsslot)
+    return false;
+  /* With modules the name may also be bound by imports (a binding
+     vector): this translation unit's declarations are in its current
+     slot.  */
+  bool vec = TREE_CODE (*nsslot) == BINDING_VECTOR;
+  tree *slot = (vec ? get_fixed_binding_slot (nsslot, name,
+					     BINDING_SLOT_CURRENT, false)
+		: nsslot);
+  if (!slot || !*slot)
     return false;
   bool stat = STAT_HACK_P (*slot);
   if (stat && STAT_TYPE (*slot) == decl)
@@ -3396,6 +3406,8 @@ cp_unbind_namespace_function (tree decl)
     *dslot = val;
   else if (stat)
     *slot = STAT_TYPE (*slot);
+  else if (vec)
+    *slot = NULL_TREE;
   else
     DECL_NAMESPACE_BINDINGS (ns)->clear_slot (slot);
   unlink_unbound_decl (ns, name, decl);

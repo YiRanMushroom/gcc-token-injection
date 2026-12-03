@@ -8251,6 +8251,307 @@ accepted instead of "specialization after instantiation".
 
 KNOWN_ISSUES 394-395.
 
+## Modules round 2: metaprogramming entities across modules, injected module declarations, native libraries of modules
+
+Branch `modules-2` on `6347b267d49`. Tests: `g++.dg/modules/tokseq-2` to
+`tokseq-6`, `tokseq-inject-module-neg.C`, `native-lib-1`, `native-lib-2`,
+`g++.dg/token-injection/native-require-neg.C`.
+
+### 1. What works across a module boundary
+
+Tested with a named module (`export module m;`, importer `import m;`)
+and, for macros and decorators, a header unit (`import "x.h";`):
+
+| Exported by the module, used in the importer | Result |
+|---|---|
+| raw-token macros `name!(...)`, receiver macros `x.name!()`, `macro_expr` (free function, friend), operator macros (also selected inside a template instantiated in the importer) | worked already (`tokseq-2`) |
+| decorators returning `decorator_result` (`add_members`, `define_outside`, `on_finalize`, `on_class_completing`, `on_definition`, `on_derived`, `on_instantiation`) applied in the importer to classes, functions, class templates (before and after the template-head); decorator macros `@m{...}` | worked already (`tokseq-3`) |
+| a class changed in the module: members added by `add_members` and a consteval block, a base added by `add_base` (layout, virtual function of the base), an annotation added by `annotate` | worked already |
+| ... a data member removed by `remove` | **fixed**: "failed to read compiled module cluster: Bad file data" at the first use of the class |
+| ... a member function, typedef, nested type removed (also from an `on_class_completing` hook) | **fixed** (same cause; ICE in `tree_value` for a removed typedef) |
+| `on_derived` metafunctions attached in the module, run for classes (and class template specializations) derived in the importer | **fixed**: were lost (TU-private table) |
+| class templates decorated in the module (decorators after the template-head, `on_instantiation`, decorated members), instantiated in the importer | **fixed**: the decorators did not run (TU-private tables) |
+| function templates decorated after the template-head in the module, specializations used in the importer | **fixed** (same cause; `decorated_templates`); variable templates: not streamed (KNOWN_ISSUES) |
+| `annotate` / `remove` of annotations in the importer on imported entities; metafunctions in consteval blocks of the importer; a class template with a member consteval block that injects per specialization, instantiated in the importer | worked already |
+| header units: macros, decorators, decorator macros, a decorated / modified class, on_derived | work (`tokseq-5`) |
+
+#### Fix 1: the decorator state of classes goes with the class definition
+
+The decorator tables keyed by a class or class template
+(`decorated_on_derived`, `decorated_on_instantiation`,
+`decorated_class_specs`, `decorated_template_members`,
+`decorated_class_templates`; parser.cc) are written with the class
+definition: `trees_out::write_class_def` writes one more tree,
+`cp_module_class_side_data (type)` (null for almost every class), and
+`trees_in::read_class_def` gives it to `cp_module_set_class_side_data`,
+which enters it in the importer's tables unless the class has entries
+already. Being part of the class definition, the trees take part in the
+dependency walk and are loaded lazily with the class; dependent decorator
+expressions of a template are streamed in the context of the template.
+Locations are not streamed: the entries get the location of the class
+(the module's source, "In module m, imported at ..."). The registration of a
+function template with decorators after its template-head
+(`decorated_templates`) goes with the definition of the template the same
+way (`write_function_def` / `read_function_def`,
+`cp_module_fn_side_data`); variable templates are not done.
+
+#### Fix 2: removed members
+
+A removed member is unlinked from `TYPE_FIELDS` and the member vector,
+but still referenced, at least by the body of the consteval block that
+removed it (`^^C::m`). The module writer refers to a data member by name
+lookup in its class (`tt_data_member`) and to other members by a merge
+key in the class; the reader cannot find a removed one. Now:
+
+- the bodies of consteval blocks outside templates are not written
+  (`write_function_def`: a declaration without a body; the reader does not
+  install a null body). They have been evaluated where they appear and
+  are never needed again.
+- a removed data member that is still reachable otherwise is written by
+  value (`decl_node`), with merge kind `MK_unique` (`get_merge_kind`).
+  Other removed members cannot be written by value (KNOWN_ISSUES).
+
+### 2. Module and import declarations cannot come from injected tokens
+
+Owner decision: tokens produced by metaprogramming come after
+preprocessing and after dependency scanning, so they cannot change the
+module structure of a translation unit.
+
+Before: in the middle of a line, `import x;` / `module;` in injected
+tokens were ordinary identifiers ("'import' does not name a type"); at
+the start of a line inside a token sequence literal the preprocessor
+treated them as module directives: `import "h.h";` tried to load the
+header unit while preprocessing, `import <vector>;` was a fatal error,
+`module;` gave "module-declaration only permitted as first declaration",
+`module :private;` "sorry, unimplemented".
+
+Now:
+
+- The main lexer turns the recognition of module directives off between
+  `^^{` and its closing brace (`cpp_set_module_directives`, a new libcpp
+  entry point that clears and sets `NODE_MODULE` on the four module
+  keyword nodes; called from `cp_lexer_get_preprocessor_token`, which
+  already counted the braces of token sequence literals). The contents of
+  a literal are plain tokens.
+- `cp_materialize_injection`, which every injection goes through
+  (`queue_injection`, `immediate_injection`, macros of every kind,
+  decorator macros, `define_outside`, `add_members`, `at_runtime`, native
+  results, per-instantiation parses), scans the tokens
+  (`cp_reject_module_tokens`). At the start of a declaration or statement
+  (the first token, or after `;`, `{`, `}`), optionally after `export`:
+  `module` followed by `;`, `:` or an identifier, or `import` followed by
+  an identifier, `<`, a string or `:` (the P1857 rule for the start of a
+  line), and the preprocessor's module keywords anywhere, are
+  "a module-declaration cannot come from injected tokens" /
+  "an import-declaration cannot come from injected tokens; write the
+  import in the source file" at the token, with the note "the tokens are
+  injected here" at the injection. The declaration is dropped up to its
+  `;`, which stays (an empty declaration), so parsing goes on without
+  follow-on errors. Tokens inside a nested token sequence literal are
+  data and are not looked at.
+- `export` on an ordinary declaration in injected tokens is unchanged and
+  works: the entity is exported (`tokseq-6`: define_outside, queue_injection,
+  a raw-token macro, an export block); `import` and `module` used as
+  ordinary identifiers in injected tokens are accepted.
+
+### 3. Native macro libraries required by a module
+
+    // m.cppm
+    module;
+    #include <meta>
+    export module m;
+    consteval { std::meta::require_native_library ("mymacros"); }
+    export extern "C" std::meta::native_result my_fn (const char *);
+    export consteval std::meta::token_sequence
+    mac (std::meta::token_sequence, std::meta::token_sequence a)
+    { return std::meta::native_call (^^my_fn, a); }
+
+    g++ ... -fnative-macro-path=lib/ -c m.cppm       # loads lib/libmymacros.so
+    g++ ... -c use.cpp                                # import m; finds gcm.cache/libmymacros.so
+    g++ ... -fnative-macro-path=lib/ -c use.cpp       # or lib/libmymacros.so
+
+- `consteval void std::meta::require_native_library (string_view name)`
+  (`__builtin_token_seq (15, name)`): a library *name*; `lib<name>.so` on
+  ELF (`lib<name>.dylib` on Darwin, `<name>.dll` on Windows). A path or an
+  empty name is an error. Evaluated like `native_call`: once, never in a
+  speculative evaluation. It loads the library at once, searching the
+  directories of the new option `-fnative-macro-path=<dir>` (repeatable,
+  implies `-fnative-call`), and records the name.
+- The names recorded in a translation unit that writes a CMI (module
+  interface, partition, header unit) are written to the CMI, section
+  `.gnu.c++.nat` (`module_state::write_native_libs`), only when there are
+  any.
+- Reading a CMI, for every module loaded (direct and indirect imports,
+  in `read_language`), `read_native_libs` loads each name
+  (`cp_native_require_library`): searched in the `-fnative-macro-path=`
+  directories in order, then in the directory of the CMI. Each name once
+  per compilation (a set of names), each library is `dlopen`ed once and
+  joins the list `native_call` searches (after the `-fnative-macro-lib=`
+  libraries, which are still loaded at the first call). Loading a library
+  for an imported module turns `-fnative-call` on, so the importer needs
+  no flag at all.
+- The loaded file is a dependency: `deps_add_dep`, as `depend_on_file`
+  does, so `-MD` lists it (`native-lib-1_c.C` checks the .d file).
+- Not found: at the module ("In module m, imported at use.cpp:2:1:"),
+  "module 'm' requires the native macro library 'mymacros'
+  ('libmymacros.so'), which was not found" with the note "searched:
+  dir1, dir2, gcm.cache/"; in the interface itself "native macro library
+  'x' ('libx.so') not found" and the directories, or "no directory was
+  searched; use -fnative-macro-path=". A library that is found but
+  cannot be loaded: the `dlopen` error, and "the library is required by
+  module 'm'".
+
+How a build system learns about the library: not from dependency
+scanning (`-fdeps-format=p1689r5` sees neither the requirement, which is
+made by constant evaluation, nor the file). The minimum is the `-MD`
+output of the compile of the interface and of every importer, which lists
+the library file that was loaded, so a relinked library triggers
+recompilation, as for a header. The build system must build the library
+before compiling the interface; that ordering has to be declared by hand
+(CMake: `target_native_macros`, contrib/token-injection/cmake), or the
+library can be built by the same rule that produces the CMI's directory.
+
+Open questions for the project owner:
+
+1. Search order and places: `-fnative-macro-path=` first, then the CMI's
+   directory. Should the directory of the interface's source, or the
+   output directory of the CMI for the interface itself, be searched too?
+   Should a mapper (like the module mapper) answer "where is library X"?
+2. Cross-compilation and different hosts: the library runs in the
+   compiler, so it must be built for the host the compiler runs on; a CMI
+   only carries a name. Nothing checks that the library found is the one
+   the module was built with (no version, no hash in the CMI).
+3. Dependency scanning: P1689 output has no field for it; should the
+   compiler emit the requirement in some scanner-visible form (an
+   attribute on the module-declaration would be visible to a scanner
+   that parses it; a consteval call is not)?
+4. Should an importer that never calls a native macro pay for loading
+   (now: loaded at import, ~1 ms, and the error is reported even if no
+   macro is used)? Lazy loading would postpone the error to the first
+   call.
+5. Should requirements of imported modules be re-exported into the CMI of
+   an importing interface (now they are not needed: indirect imports are
+   read anyway), and should `-fnative-macro-lib=` in the interface's
+   compile also be recorded (now only names given to
+   `require_native_library` are)?
+
+### 4. The support library as a module
+
+Two shapes work with this compiler (and with the release compiler
+`install-rel6`, dc6917caf7d); the scripts are in
+`/opt/p3294/scratch/modules-2/ti/` (`ti.cppm`, `ti_macros.h`, `adapt.sh`,
+`bench.py`).
+
+- **Header unit** (recommended): `g++ -fmodules -fmodule-header -c
+  token_injection.hpp`, then `import "token_injection.hpp";` in place of
+  the `#include`. Macros (`METALIB_EVAL`, `METALIB_INJECT`, ...) and
+  `std::meta` come with it; nothing else changes. `compile_time`,
+  `derive_bridge`, `token_entities` compile and pass.
+- **Named module `ti`**:
+
+      module;
+      #include <algorithm>   // ... every standard header the library includes
+      #include <meta>
+      export module ti;
+      export extern "C++" {
+      #include "token_injection.hpp"   // its #includes are now no-ops
+      }
+
+  The library's declarations stay attached to the global module and are
+  exported. A named module cannot export macros, so importers include
+  `ti_macros.h` (generated with `-E -dM`, the `METALIB_*` / `TIN_*`
+  macros), and they must `#include <meta>` themselves: user code and the
+  macros name `std::meta`, which `ti` only reaches through its global
+  module fragment, and the reflection builtins look up `std::vector` by
+  name where they are evaluated ("couldn't look up 'std::vector'",
+  upstream reflect.cc). `compile_time` and `token_entities` pass;
+  `derive_bridge` hits an upstream checking assertion
+  (`transfer_defining_module`, `imported_temploid_friends`) when it
+  includes `<format>` / `<unordered_set>` *after* `import ti;` (a release
+  build has no checking and compiles it); with the standard headers
+  included before the import it passes.
+- Left out: the derive decorator tests (`derive_decorators`,
+  `derive_before_head`; the removed decorator forms, being ported
+  separately), the run-time mode (`TOKEN_INJECTION_RUNTIME` is a macro;
+  it needs a second module built with it) and the native tests (need the
+  CMake build of the native library).
+- No compiler bug of this fork was found on the way; the CMI of `ti`
+  contains no token-injection state (the library has no decorated classes
+  or consteval blocks at namespace scope).
+
+Timing (`-c -O0 -o /dev/null`, user+sys, median of 5, max RSS; machine
+load 25-55 on 24 CPUs from other agents' builds, about four times the
+quiet-machine times of `bench/README.md`, so compare within a column):
+
+| step | release compiler `install-rel6` (dc6917caf7d, `-O2`, release checking) | this branch, `build-int` (`-O0`, checking) |
+|---|---:|---:|
+| build the BMI once: header unit `token_injection.hpp` | 11.5 s, 309 MB (CMI 21.0 MB) | 69.3 s, 257 MB (21.1 MB) |
+| build the BMI once: named module `ti` | 10.6 s, 342 MB (CMI 17.2 MB) | 70.0 s, 277 MB (17.2 MB) |
+| TU with only the library: `#include` | 8.68 s, 304 MB | 42.2 s, 235 MB |
+| ... `import "token_injection.hpp";` | 0.04 s, 26 MB | 0.10 s, 37 MB |
+| ... `#include <meta>` + `import ti;` + `ti_macros.h` | 2.24 s, 172 MB | 9.25 s, 167 MB |
+| ... `import ti;` alone (not usable: no `std::meta`) | 0.02 s, 25 MB | 0.08 s, 36 MB |
+| `support/tests/compile_time.cpp`: `#include` | 9.57 s, 320 MB | 48.2 s, 262 MB |
+| ... header unit | 3.49 s, 218 MB | 24.2 s, 193 MB |
+| ... `<meta>` + named module | 3.67 s, 232 MB | 23.6 s, 217 MB |
+| build the BMI once: header unit `<meta>` | 2.69 s, 110 MB | (not measured) |
+| TU with only `#include <meta>` | 1.51 s, 100 MB | |
+| TU with only `import <meta>;` | 0.02 s, 25 MB | |
+
+Load average during the release-compiler runs 26-33, during the
+`build-int` runs 27-58 (24 CPUs). Imports are lazy: a TU that imports and
+uses nothing pays almost nothing; `compile_time.cpp` pays for what it
+instantiates and evaluates (the generator and the cppsyn macro), which is
+the remaining 3.5 s (release) of the 9.6 s. Relative to `#include`, the
+header unit saves 64% (release) / 50% (checking) of `compile_time.cpp`
+and 99% of a TU that only includes the library; the named module is about
+as fast once `<meta>` is included, which then dominates its fixed cost
+(`<meta>` alone: 1.5 s include vs 0.02 s import). `import std;`
+itself was not measured (`bits/std.cc` does not export this fork's
+`<meta>` additions); a header unit of `<meta>` is the equivalent and costs
+2.7 s to build once.
+
+### Decisions taken where the brief was silent
+
+| Point | Choice |
+|---|---|
+| Spelling of the requirement | `std::meta::require_native_library ("name")`, a plain consteval function in `<meta>` (no attribute) |
+| Name to file | `lib<name>.so` / `lib<name>.dylib` / `<name>.dll`; a name with a directory separator is an error |
+| When the importer loads | when the CMI is read (every loaded module, also indirect imports), not at the first call |
+| Search order | `-fnative-macro-path=` in order, then the CMI's directory; the interface itself searches only `-fnative-macro-path=` |
+| `-fnative-call` in importers | turned on by loading a library for a module |
+| Locations of streamed decorator entries | the location of the class |
+| Recognition of module declarations in injected tokens | the P1857 line-start rule, applied at every declaration/statement start; the rejected declaration is dropped up to its `;` |
+| Bodies of consteval blocks in CMIs | not written (outside templates) |
+| `export` in tokens injected inside an export declaration | accepted (redundant), the implicit export kept |
+| Support library module shape | header unit recommended; named module `ti` = standard headers in the global module fragment + `export extern "C++" { #include }`, macros in `ti_macros.h` |
+
+### 5. After the merge with mainline 8be9db61fea: the new operations across modules
+
+Tests `tokseq-7` (run), `tokseq-8` (diagnostics), `tokseq-9` (run).
+
+| In the module interface | In the importer |
+|---|---|
+| `set_body` on a namespace-scope function (inline or not) and a member function defined in its class | the new body (it is what was parsed and streamed) |
+| `set_initializer` on a `constexpr` variable, a non-static data member (from a consteval block), a static data member | the new initializer |
+| `set_initializer` on parameters (default arguments) of an exported function | the new default arguments |
+| a function template with a decorator after the template-head that calls `set_body` | works: the decorator runs per specialization in the importer (round 2) |
+| `set_body` on a specialization the module does not instantiate | **lost** (KNOWN_ISSUES 444) |
+| a namespace-scope function removed by its own decorator, replaced by `define_outside` (exported, or module-local and used by an exported function) | the replacement only; a removed function without replacement is not visible; only the replacement is emitted |
+| ... when the name is also bound by an imported module (`BINDING_VECTOR`) | **fixed**: was "its binding cannot be undone"; now taken out of the current slot (KNOWN_ISSUES 374) |
+| `function_body_of` / `initializer_tokens_of` of an imported entity | throws "not written in this translation unit" / "not recorded" (KNOWN_ISSUES 256, 444) |
+
+`export` in tokens injected from inside an export declaration (the
+`define_outside` of an exported decorated declaration): those tokens were
+already parsed in the export declaration, so their declarations are
+exported implicitly, and an `export` they spell was "'export' may only
+occur once in an export declaration". Now a redundant `export` on an
+injected token is accepted (decision: keep the implicit export, accept the
+explicit one, so the same decorator works on exported and non-exported
+declarations); `export export` written in source is still an error.
+
+KNOWN_ISSUES 435-444.
+
 ## Who may change a declaration: the own-decorator rule, replace, discard
 
 Branch `own-decorator` on `7842c6df94e` (user decisions of 2026-12-02,
@@ -8452,6 +8753,13 @@ each kind of member), `remove-hook.C`, `remove-template.C`,
 `complete-class-add-friends.C`, `complete-class-add-neg.C`,
 `inject-queue-ns-neg.C`. Deleted: `exit-template-remove.C`,
 `remove-function-neg.C` (their cases are in `replace-neg.C`,
-`own-decorator-neg.C`).
+`own-decorator-neg.C`). Module tests from the merge of mainline
+`2a98aefe0d8` (they used class-level `remove`, `remove` of functions and a
+consteval block's `set_initializer`): `modules/tokseq-3` (a member
+discarded by its decorator; the importer only adds annotations),
+`tokseq-4` (members discarded by their decorators), `tokseq-5` (likewise
+in a header unit), `tokseq-7` (replace and discard of exported and local
+functions, a data member's own `set_initializer`), `tokseq-8`, `tokseq-9`
+(replace with a name also bound by an imported module).
 
-KNOWN_ISSUES 445-451.
+KNOWN_ISSUES 445-452.
