@@ -313,6 +313,14 @@ struct GTY(()) late_macro_entry {
   tree fn_parms;
   /* obj.C::name!(...): the class C.  */
   tree qual_class;
+  /* Macros in templates (round 3): the lookup mark of the point where
+     the call or region started (cp_lookup_mark_now), 0 for none (an
+     entry read from a module).  */
+  unsigned vis_uid;
+  unsigned vis_modules;
+  /* [: M :]!(...) (round 3): FNS is the operand M of the splice, which
+     depends on a template parameter.  */
+  bool splice_p;
 };
 
 /* M3: GC root chain for the parsers made for namespace injections and

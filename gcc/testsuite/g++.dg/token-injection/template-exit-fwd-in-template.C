@@ -95,10 +95,10 @@ static_assert(once(0) == 1 + 1);
 // template's own parameter if it happens to be called T, and an error or an
 // unrelated type otherwise.
 consteval auto wrong_fwd(std::meta::token_sequence, std::meta::token_sequence t) -> std::meta::token_sequence {
-    return ^^{ static_cast<T&&>(\(t)) };   // { dg-error "" }
+    return ^^{ static_cast<T&&>(\(t)) };
 }
 template <class T>
 constexpr int lucky(T&& u) { return Probe()(wrong_fwd!(u)); }
 static_assert(lucky(0) == 2);
 template <class U>
-constexpr int unlucky(U&& u) { return Probe()(wrong_fwd!(u)); }   // { dg-message "in expansion of macro" }
+constexpr int unlucky(U&& u) { return Probe()(wrong_fwd!(u)); }   // round 3: an error only if instantiated

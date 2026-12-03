@@ -1,10 +1,10 @@
-// P4380R1 §3, project form (raw-token macro) — a macro invocation inside a template is expanded once, at the template definition
-// PROJECT DESIGN (milestones-r1.md M6): arguments are raw tokens and do
-// not depend on template parameters, so `name!(...)` in a template is
-// expanded when the template is parsed.  (P4380R1 states no rule.)  The same
-// holds for the receiver form `t.name!(...)` even when `t` is type-dependent
-// (m7/receiver-in-template.C).  Only `macro_expr` calls (M8) wait for
-// instantiation (m8/dependent.C).
+// P4380R1 §3, project form (raw-token macro) — macro invocations inside a template
+// PROJECT DESIGN, round 3 (user decision 2026-12-02): every macro call in
+// a template waits for the instantiation (in a block, with the rest of the
+// block), whether or not it depends on a template parameter; the expansion
+// is then handled like hand-written template code.  (Earlier rounds
+// expanded a call that does not depend on a template parameter when the
+// template was parsed.)
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 
@@ -79,21 +79,20 @@ template <class T>
 constexpr int ctx(T) { return in_function!(); }
 static_assert(ctx(0) == 1);
 
-// An error in the expansion is reported at the definition, even if the
-// template is never instantiated ...
+// Round 3: a template that is never instantiated expands nothing, so an
+// error in the expansion is not reported ...
 consteval auto broken(seq, seq) -> seq {
-    return ^^{ int int };   // { dg-error "" }
+    return ^^{ int int };
 }
 template <class T>
 void never_instantiated() {
-    broken!();                                    // { dg-message "in expansion of macro" }
+    broken!();
 }
 
-// ... and so is an invocation that names no macro (ordinary lookup, done at
-// the definition because the arguments are tokens, never dependent).
+// ... nor is an invocation that names no macro.
 template <class T>
 void also_never() {
-    no_such_macro!(T);                            // { dg-error "" }
+    no_such_macro!(T);
 }
 
 // But errors in the dependent code the expansion produced wait for
@@ -116,22 +115,22 @@ consteval auto call_helper(seq, seq) -> seq {
 template <class T>
 constexpr int uses_helper() { return call_helper!(); }
 constexpr int helper(int) { return 2; }           // declared after the template
-static_assert(uses_helper<void>() == 1);
+static_assert(uses_helper<void>() == 1);         // round 3: as of the definition
 
 // Generic lambdas and member templates are templates too.
 constexpr auto lam = [](auto v) { return size_of_type!(decltype(v)); };
 static_assert(lam('c') == 1);
 
-// DECISION NEEDED: a macro whose callee is dependent — `T::m!(x)` in a template
-// A raw-token macro is found by ordinary name lookup at the definition;
-namespace Lib_macros { consteval auto one(seq, seq) -> seq { return ^^{ 1 }; } } // `T::one` cannot be looked up there.  Assumed: an error at the definition
-// (it cannot be a `macro_expr` call either: those are selected from
-// declarations that lookup found, and none was found).
+// Round 3 (decided): a macro whose callee is dependent — `T::m!(x)` in a template
+// means the macros that T declares as friends under the name m, found at
+// the instantiation (as obj.T::m!(x) does, without a receiver).
+namespace Lib_macros { consteval auto one(seq, seq) -> seq { return ^^{ 1 }; } }
 struct Lib {
     friend consteval auto Lib_macros::one(seq, seq) -> seq;
 };
 template <class T>
-constexpr int dependent_callee() { return T::one!(); }        // { dg-error "" }
+constexpr int dependent_callee() { return T::one!(); }        // round 3: the friend macros of T
+static_assert(dependent_callee<Lib>() == 1);
 template <class T>
 constexpr int nondependent_callee() { return Lib_macros::one!(); }
 static_assert(nondependent_callee<void>() == 1);

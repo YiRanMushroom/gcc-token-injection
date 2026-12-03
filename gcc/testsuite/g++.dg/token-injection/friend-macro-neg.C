@@ -39,3 +39,5 @@ int i() { B b; return b.A::one!(); }
 // { dg-error "macro 'raw' has not been declared" "" { target *-*-* } 22 }
 // { dg-error "'B' is not a base of 'A'" "" { target *-*-* } 29 }
 // { dg-error "'A' is not a base of 'B'" "" { target *-*-* } 31 }
+// Round 3: S::raw!() means the friend macros of S, of which there are none.
+// { dg-error "'S' has no friend macro named 'raw'" "" { target *-*-* } 20 }

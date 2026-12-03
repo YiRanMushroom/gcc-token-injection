@@ -21972,6 +21972,15 @@ get_import_bitmap ()
   return this_module ()->imports;
 }
 
+/* The number of modules read so far: a module read later has a larger
+   number.  */
+
+unsigned
+module_count ()
+{
+  return modules ? modules->length () : 0;
+}
+
 /* Get the original decl for an instantiation at TINST, or NULL_TREE
    if we're not an instantiation.  */
 
