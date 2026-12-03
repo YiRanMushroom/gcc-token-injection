@@ -9089,6 +9089,13 @@ collision is an ODR violation, not a security issue).
    - value token (an interpolated constant, `\(42)`): `#` followed by the
      `<template-arg>` of the value (`#Li42E`; a class-type value `#tl...E`
      as for a class-type template argument).
+   - floating values, literal or interpolated, are never printed in
+     decimal: the Itanium `<float>` is the bit pattern of the value in the
+     target's format as lower-case hex digits, most significant first
+     (`float` `#Lf` + 8 digits, `double` `#Ld` + 16 digits; `long double`
+     on x86-64 is the 80-bit format, `#Le` + 20 digits; `0.1` interpolated
+     is `#Ld3fb999999999999aE`), so the hash depends on the exact value,
+     and a target with another format gives another tag.
    `#` and `^^` followed directly by a letter are not the spelling of any
    token, so these forms cannot be confused with spelled tokens.
 3. **Bytes.** The spellings joined by one space (0x20), no space before
@@ -9129,6 +9136,15 @@ scan-assembler; `added-hash-node.C`, `added-hash-node-b.C`,
 
        bytes: struct Node { int a ; virtual int get ( ) const { return a + #Li1E ; } }
        tag:   inja25f043d2220f0ae   (_ZTVN1S4NodeB19inja25f043d2220f0aeE)
+
+5. `double k () const { return \(tenth); }` with `constexpr double
+   tenth = 0.1;` (a value token)
+
+       bytes: double k ( ) const { return #Ld3fb999999999999aE ; }
+       hex:   64 6f 75 62 6c 65 20 6b 20 28 20 29 20 63 6f 6e 73 74 20 7b
+              20 72 65 74 75 72 6e 20 23 4c 64 33 66 62 39 39 39 39 39 39
+              39 39 39 39 39 39 61 45 20 3b 20 7d
+       tag:   inj77075afb0949d4f4   (_ZNK1V1kB19inj77075afb0949d4f4Ev)
 
 What is not compiler-independent (GCC hashes something, but another
 compiler cannot be expected to produce the same bytes; KNOWN_ISSUES 461):

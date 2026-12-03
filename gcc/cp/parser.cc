@@ -47985,8 +47985,16 @@ cp_finish_complete_class_addition (tree cls, tree saved_fields,
   tree added = NULL_TREE;
   for (tree d = TYPE_FIELDS (cls), next; d && d != saved_fields; d = next)
     {
-      next = DECL_CHAIN (d);
-      DECL_CHAIN (d) = added;
+      /* A function and the clones that follow it (a constructor or
+	 destructor declared lazily meanwhile, clone_cdtor) stay together:
+	 adjust_clone_args looks for the clones after it.  */
+      tree end = d;
+      while (DECL_CHAIN (end) && DECL_CHAIN (end) != saved_fields
+	     && TREE_CODE (DECL_CHAIN (end)) == FUNCTION_DECL
+	     && DECL_CLONED_FUNCTION_P (DECL_CHAIN (end)))
+	end = DECL_CHAIN (end);
+      next = DECL_CHAIN (end);
+      DECL_CHAIN (end) = added;
       added = d;
     }
   if (saved_last && DECL_CHAIN (saved_last))

@@ -9,6 +9,7 @@
 #include <meta>
 
 constexpr std::meta::info t = ^^long;
+constexpr double tenth = 0.1;
 
 struct V {
   int x = 1;
@@ -21,6 +22,11 @@ struct V {
       int f () const { return x + 1; }
       // Example 2.
       static inline int counter = 0;
+      // Example 5: an interpolated floating value enters as the bits of
+      // its target representation (Itanium <float>), not as decimal.
+      double k () const { return \(tenth); }
+      // Not a vector: a long double literal (x86 80-bit format).
+      long double ld () const { return 1.5L; }
     });
   }
 };
@@ -36,10 +42,12 @@ struct W {
 int
 use (V &v, W &w)
 {
-  return v.f () + int (v.h (true, false)) + V::counter + w.f ();
+  return v.f () + int (v.h (true, false)) + V::counter + w.f ()
+	 + int (v.k ()) + int (v.ld ());
 }
 
 // { dg-final { scan-assembler "_ZNK1V1fB19inj2f47f25a6c8ab8c2Ev:" } }
 // { dg-final { scan-assembler "_ZN1V7counterB19inj81b0559f14bc37b6E:" } }
 // { dg-final { scan-assembler "_ZNK1V1hB19inj7d9180c260564f81Ebb:" } }
 // { dg-final { scan-assembler "_ZNK1W1fB19inj2f47f25a6c8ab8c2Ev:" } }
+// { dg-final { scan-assembler "_ZNK1V1kB19inj77075afb0949d4f4Ev:" } }

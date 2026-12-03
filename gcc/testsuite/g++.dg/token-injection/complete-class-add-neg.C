@@ -33,8 +33,9 @@ struct B { virtual int g () const { return 0; } };
 
 @fin<^^c0> @fin<^^c1> @fin<^^c2> @fin<^^c3> @fin<^^c4> @fin<^^c5> @fin<^^c6> @fin<^^c7> @fin<^^c8> @fin<^^c9> @fin<^^c10>
 struct C : B { int a; };		// { dg-message "'C' is complete since its definition" }
-// (No object of C: after a rejected constructor the implicit default
-// constructor cannot be defined, KNOWN_ISSUES.)
+// After the rejected constructor the implicit default constructor can
+// still be defined (it was an ICE in adjust_clone_args, KNOWN_ISSUES 447).
+C c;
 
 
 // A declarator after the class.

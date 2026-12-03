@@ -2490,10 +2490,10 @@ declaration".
      default constructor of that class afterwards (`C c;`) ends in an ICE
      in `adjust_clone_args`: `cp_finish_complete_class_addition` reverses
      the chain of what was added, which separates a constructor declared
-     lazily during the addition from its clones. Only after an error. Not
-     fixed on this branch because that function is being changed by the
-     content-hash ABI tag work; the fix is to move a function and the
-     clones that follow it as one unit.
+     lazily during the addition from its clones. Only after an error.
+     **Fixed** on `added-linkage`: the function and the clones that follow
+     it are moved as one unit (`token-injection/complete-class-add-neg.C`
+     now defines `C c;`).
 448. **No round limit for discard**: a discard whose chained
      `define_outside` declares the entity again with the same discarding
      decorator loops in `cp_fin_drain` (replace has the 256 limit).
