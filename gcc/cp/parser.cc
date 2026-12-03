@@ -42774,8 +42774,8 @@ pop_injected_parms (void)
    @E1 ... @En declaration: each Ei is called with a reflection of the
    entity that the declaration declares and returns a
    std::meta::decorator_result.  There is no prototype: the decorators run
-   on the real entity while it is still open, En first (a(b(decl)), as in
-   Python), and what they do takes effect at once:
+   on the real entity while it is still open, in the order written (E1
+   first), and what they do takes effect at once:
      a class      at the closing brace of its member-specification, before
 		  it is completed (cp_decorated_class_closing), followed by
 		  the work queue of the class (on_class_completing,
