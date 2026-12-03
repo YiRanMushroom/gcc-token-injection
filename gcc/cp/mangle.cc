@@ -820,7 +820,8 @@ unmangled_name_p (const tree decl)
   mangling. It should be false when mangling a decl appearing in an
   expression within some other mangling.
 
-  <mangled-name>      ::= _Z <encoding>  */
+  <mangled-name>      ::= _Z <encoding>
+		      ::= _Z <special-name>  */
 
 static void
 write_mangled_name (const tree decl, bool top_level)
@@ -828,6 +829,17 @@ write_mangled_name (const tree decl, bool top_level)
   MANGLE_TRACE_TREE ("mangled-name", decl);
 
   check_abi_tags (decl);
+
+  /* The name of a C++20 template parameter object already is its
+     <mangled-name>, _ZTA <template-arg> (mangle_template_parm_object),
+     so a reference to it is L _ZTA... E.  Before ABI v22 we wrote it as
+     the <source-name> of a global variable, L _Z 15_ZTA... E.  */
+  if (!top_level && VAR_P (decl) && DECL_NTTP_OBJECT_P (decl)
+      && abi_check (22))
+    {
+      write_string (IDENTIFIER_POINTER (DECL_NAME (decl)));
+      return;
+    }
 
   if (unmangled_name_p (decl))
     {
@@ -4750,10 +4762,20 @@ write_template_arg (tree node)
       /* Until ABI version 3, the underscore before the mangled name
 	 was incorrectly omitted.  */
       if (!abi_check (3))
-	write_char ('Z');
+	{
+	  write_char ('Z');
+	  write_encoding (node);
+	}
+      else if (VAR_P (node) && DECL_NTTP_OBJECT_P (node))
+	/* As in an expression, where write_mangled_name has the
+	   ABI v22 fix.  Other decls keep write_encoding, which (unlike
+	   write_mangled_name) omits ABI tags of variables here.  */
+	write_mangled_name (node, /*top_level=*/false);
       else
-	write_string ("_Z");
-      write_encoding (node);
+	{
+	  write_string ("_Z");
+	  write_encoding (node);
+	}
       write_char ('E');
     }
   else

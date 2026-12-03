@@ -1134,7 +1134,7 @@ c_common_post_options (const char **pfilename)
 
   /* Change flag_abi_version to be the actual current ABI level, for the
      benefit of c_cpp_builtins, and to make comparison simpler.  */
-  const int latest_abi_version = 21;
+  const int latest_abi_version = 22;
   /* Possibly different for non-default ABI fixes within a release.  */
   const int default_abi_version = latest_abi_version;
   /* Generate compatibility aliases for ABI v18 (GCC 13) by default.  */

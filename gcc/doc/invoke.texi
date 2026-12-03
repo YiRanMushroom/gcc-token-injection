@@ -3138,6 +3138,12 @@ in noexcept lambdas (c++/119764), layout of a base class with all explicitly
 defaulted constructors (c++/120012), and mangling of class and array
 objects with implicitly zero-initialized non-trailing subobjects (c++/121231).
 
+Version 22, which first appeared in G++ 17, fixes the mangling of a
+reference to a C++20 template parameter object within another mangled
+name, for instance a template argument of reference type or a
+reflection of the object: it is now @code{L_ZTA@dots{}E} rather than
+@code{L_Z15_ZTA@dots{}E}.
+
 See also @option{-Wabi}.
 
 @opindex fabi-compat-version

@@ -10215,3 +10215,55 @@ its own (`^^S::R != ^^Color::R`). `get_reflection` now rejects
 using-declaration" error, which also covers `struct U { using Color::B; };`
 and class templates; at namespace and block scope GCC already rejected it.
 GCC's own test `expr7.C` had a TODO for this; it now expects the errors.
+
+## ABI v22: references to template parameter objects 2026-12-03
+
+User decision of 2026-12-03 ("我认为可以把这个abi的问题改掉，可以先记录下来这个问题，暂时不报给gcc。"):
+fix the mangling, gated on a new ABI version as upstream does, and do not
+report it upstream for now. Record of the upstream bug:
+`recon/gcc-notes/upstream-tpo-reference-mangling.md` in the project repo.
+
+The name of a C++20 template parameter object is already its mangled name,
+`_ZTA <template-arg>` (`mangle_template_parm_object`, a `<special-name>`).
+Where another mangled name refers to the object, as a template argument
+of reference type (`k<c>` for `template<const C& r> int k()`), inside an
+expression (`q<c.i>`) or as a reflection (`Dm ob`), GCC wrote it as
+`L _Z <encoding> E`, and the encoding of a global variable is its
+`<source-name>`: `L_Z15_ZTAXtl1CLi4EEEE`. Itanium's `L <mangled-name> E`
+gives `L_ZTAXtl1CLi4EEEE`, which Clang emits; one object had two
+manglings in GCC. Upstream behaviour since C++20 class NTTPs (g++ 13.3
+through trunk 8c4c17aabe4).
+
+- `latest_abi_version` (c-opts.cc) is 22, the default; invoke.texi
+  documents version 22 ("first appeared in G++ 17"; upstream may assign 22
+  to something else first, then this number moves when we merge).
+  `g++.dg/abi/macro0.C` expects `__GXX_ABI_VERSION` 1022.
+- The one fix point is `write_mangled_name (decl, top_level = false)`
+  (mangle.cc): for `VAR_P && DECL_NTTP_OBJECT_P` and `abi_check (22)` it
+  writes `IDENTIFIER_POINTER (DECL_NAME (decl))`. `write_expression`
+  already reached it for decls (so subobjects and `Dm ob` follow);
+  `write_template_arg`'s `DECL_P` branch, which wrote `_Z` and
+  `write_encoding` itself, now sends template parameter objects there too.
+  Other decls keep `write_encoding` there: routing all of them through
+  `write_mangled_name` would add the ABI tags of a variable
+  (`B<tagged>` with `[[gnu::abi_tag("x")]]` from `L_Z6taggedE` to
+  `L_Z6taggedB1xE`, Clang's form) at every ABI version, an unrelated
+  change; checked with a before/after symbol diff of 19 decl arguments
+  at `-fabi-version=0/2/21` and the default.
+- `abi_check` sets `need_abi_warning`, so `-Wabi=21` reports each changed
+  name, and with the default `-fabi-compat-version` (18) a definition also
+  gets the old name as an alias (`.set _Z1kIL_Z15_ZTA...,_Z1kIL_ZTA...`):
+  objects built by older GCC that refer to it still link. Under
+  `-fabi-version=21` the old names are the definitions.
+
+Tests: `reflect/tparm_object_mangle1.C` (C++20: reference argument,
+subobject, `auto` parameter; names that use only the value unchanged),
+`tparm_object_mangle2.C` (`Dm ob` of `reflect_constant` of a class value,
+`reflect_constant_string`, a subobject), `tparm_object_mangle3.C`
+(`-fabi-version=21 -fabi-compat-version=21`: old names, no new ones),
+`tparm_object_mangle4.C` (`-Wabi=21` warnings); `reflect/mangle1.C`
+(case 122) expects `L_ZTA`. The default symbols match the Clang port's
+except two separate differences, not changed here: the cv-qualification of
+array elements in the object's value (`A3_Kc` vs `A3_c`, the divergence
+recorded next to this one), and a subobject reference (GCC `dt L_ZTA...E
+1i`, Clang `so Ki L_ZTA...E E`).

@@ -192,7 +192,7 @@ baz (int x)
 // { dg-final { scan-assembler "_Z3barILi110ELDmnuEEvv" } }
 // { dg-final { scan-assembler "_Z3barILi120ELDmvlLi42EEEvv" } }
 // { dg-final { scan-assembler "_Z3barILi121ELDmvlLd4045000000000000EEEvv" } }
-// { dg-final { scan-assembler "_Z3barILi122ELDmobL_Z29_ZTAXtlN3NS21VELi1ELi2ELi3EEEEEEvv" } }
+// { dg-final { scan-assembler "_Z3barILi122ELDmobL_ZTAXtlN3NS21VELi1ELi2ELi3EEEEEEvv" } }
 // { dg-final { scan-assembler "_Z3barILi130ELDmobixL_Z3arrEL\[ilx]1EEEvv" } }
 // { dg-final { scan-assembler "_Z3barILi131ELDmobixL_ZN3NS23arrEEL\[ilx]1EEEvv" } }
 // { dg-final { scan-assembler "_Z3barILi132ELDmobdtL_ZN3NS21sEE3memEEvv" } }
