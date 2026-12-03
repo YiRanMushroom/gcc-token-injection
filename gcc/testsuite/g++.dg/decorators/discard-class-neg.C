@@ -1,5 +1,7 @@
-// std::meta::discard: after it, the name is not found and a reflection
-// stored before is "removed"; discard is only a decorator's own result.
+// std::meta::discard: after it, the name is not found (a reflection stored
+// before still works: adversarial round 1, rule 13); discard is only a
+// decorator's own result; a non-static data member cannot be discarded
+// (rule 7).
 // { dg-do compile }
 // { dg-options "-std=c++26 -fmetaclass" }
 
@@ -20,16 +22,16 @@ consteval decorator_result kept(info) {
   return on_finalize(^^keep_it).with_next(discard());
 }
 @kept struct Kept { int k; };
-typename [: stored :] spliced;	// { dg-error "'struct Kept' was removed" }
+typename [: stored :] spliced;	// the class still exists
 
 @dis int gone_fn(int x) { return x; }	// { dg-message "was removed here" }
 int call = gone_fn(1);		// { dg-error "'gone_fn' was not declared in this scope" }
 
 struct M {
-  @dis int m;
+  @dis int m;			// { dg-error "a non-static data member cannot be discarded" }
   int k;
 };
-int mk = M{}.m;			// { dg-error "has no member named 'm'" }
+int mk = M{}.m;
 
 // Not from a hook.
 consteval decorator_result late(info) { return discard(); }
