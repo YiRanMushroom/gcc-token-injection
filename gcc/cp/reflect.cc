@@ -5100,6 +5100,41 @@ cp_replace_discard (tree target, location_t loc, int uid_mark)
   return true;
 }
 
+/* Replace at instantiation: the specialization CLS of a class template,
+   which is being instantiated (open), is defined by the tokens of a
+   replace at LOC instead of by its template: the members that the
+   instantiation made (and the classes nested in it) are discarded, the
+   friend functions first declared in it go with them; CLS keeps only its
+   injected-class-name.  */
+
+void
+cp_discard_specialization_members (tree cls, location_t loc)
+{
+  tree owner = CP_DECL_CONTEXT (TYPE_MAIN_DECL (cls));
+  discard_members (cls, owner, loc);
+  discard_friends (cls, owner, loc);
+  DECL_FRIENDLIST (TYPE_MAIN_DECL (cls)) = NULL_TREE;
+  CLASSTYPE_FRIEND_CLASSES (cls) = NULL_TREE;
+  tree self = NULL_TREE;
+  for (tree f = TYPE_FIELDS (cls); f; f = DECL_CHAIN (f))
+    if (TREE_CODE (f) == TYPE_DECL && DECL_SELF_REFERENCE_P (f))
+      self = f;
+  while (true)
+    {
+      tree f = TYPE_FIELDS (cls);
+      while (f && f == self)
+	f = DECL_CHAIN (f);
+      if (!f)
+	break;
+      remove_class_member (cls, f);
+    }
+  TYPE_FIELDS (cls) = self;
+  if (self)
+    DECL_CHAIN (self) = NULL_TREE;
+  for (tree v = TYPE_NEXT_VARIANT (cls); v; v = TYPE_NEXT_VARIANT (v))
+    TYPE_FIELDS (v) = TYPE_FIELDS (cls);
+}
+
 /* discard (the decorator_result action), first step, when the work queued
    for TARGET starts (after its declaration, its work queue and its
    completion): its name is unbound from its scope (with the friends first

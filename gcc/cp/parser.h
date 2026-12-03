@@ -333,6 +333,11 @@ struct GTY(()) injection_parser_frame {
   /* M6: the template parameters and arguments of that instantiation.  */
   tree tparms;
   tree targs;
+  /* Replace at instantiation: the lookup mark (cp_lookup_mark) of the
+     decorated class template whose specialization this parser serves, for
+     what it parses later (late-parsed members, lazy bodies); 0 none.  */
+  unsigned mark_uid;
+  unsigned mark_modules;
   struct injection_parser_frame *prev;
 };
 

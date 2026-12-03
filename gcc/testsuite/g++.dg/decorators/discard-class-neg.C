@@ -36,9 +36,9 @@ consteval decorator_result late(info) { return discard(); }
 consteval decorator_result queue_late(info) { return on_finalize(^^late); }
 @queue_late struct H { };	// { dg-error "a metafunction run by 'on_finalize' may return only" }
 
-// Not on a specialization.
+// Not on a specialization (it is not a bound name).
 template <class T>
-@dis struct Box { T v; };	// { dg-error "'discard' is only a result of a decorator of the declaration itself" }
+@dis struct Box { T v; };	// { dg-error "'discard' does not apply to 'Box<int>': a specialization of a class template is not a bound name" }
 Box<int> bi;
 
 // { dg-prune-output "in 'constexpr' expansion" }

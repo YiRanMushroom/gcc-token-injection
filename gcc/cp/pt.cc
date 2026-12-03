@@ -13260,6 +13260,11 @@ instantiate_class_template (tree type)
 
   bool push_to_top = maybe_push_to_top_level (TYPE_MAIN_DECL (type));
 
+  /* X2: a decorator or hook of the template may replace the
+     specialization; what it is put back to (cp_decorated_class_open).  */
+  if (flag_metaclass && cp_decorated_class_template_p (pattern))
+    cp_decorated_spec_snapshot (type);
+
   mark_template_arguments_used (templ, CLASSTYPE_TI_ARGS (type));
 
   /* Use #pragma pack from the template context.  */
@@ -13724,8 +13729,9 @@ instantiate_class_template (tree type)
 
   /* X2: the decorators of the specialization and of its members, and its
      work queue, before it is completed.  */
-  if (decorated_p)
-    cp_decorated_class_open (pattern, type, args);
+  if (decorated_p && cp_decorated_class_open (pattern, type, args))
+    /* Replaced: the members made from the pattern are gone.  */
+    used.truncate (0);
 
   /* Set the file and line number information to whatever is given for
      the class itself.  This puts error messages involving generated
