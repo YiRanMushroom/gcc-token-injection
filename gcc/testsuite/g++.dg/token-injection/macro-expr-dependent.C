@@ -61,11 +61,10 @@ template <class T>
 constexpr int tokens(T v) { return ntok!(v); }
 static_assert(tokens(0) == 1 and tokens(LenLogger{}) == 1);
 
-// Name lookup for the expansion of a dependent call happens where the
-// compiler instantiates (NOT two-phase: the tokens are parsed during the
-// instantiation, see KNOWN_ISSUES.md).  A non-dependent call is expanded at
-// the definition, unless it is in the rest of a block deferred by a
-// dependent call before it (rest-of-block deferral, 2026-12-02).
+// Name lookup for the expansion of a call happens where the compiler
+// instantiates (NOT two-phase: the tokens are parsed during the
+// instantiation, see KNOWN_ISSUES.md).  Every call in a block of a
+// template waits with the rest of its block (round 3).
 constexpr int helper(long) { return 1; }
 consteval auto call_impl(seq, seq args) -> seq { return ^^{ helper(\(args)) }; }
 template <class T> [[=std::meta::macro_expr(^^call_impl)]] decltype(auto) call(T) = default;
@@ -75,10 +74,10 @@ template <class T>
 constexpr int uses_helper2(T v) { int r = call!(0); return r + call!(v); }
 constexpr int helper(int) { return 2; }         // declared after the template
 static_assert(uses_helper(0L) == 3);            // the whole statement is deferred: helper(long) + helper(int)
-static_assert(uses_helper2(0L) == 2);           // `call!(0)` is before the deferred region: helper(long) twice
+static_assert(uses_helper2(0L) == 3);           // `call!(0)` starts the deferred region: helper(int) + helper(long)
 
-// Not dependent: selected and expanded at the definition, even inside a
-// template; errors need no instantiation.
+// Round 3: not dependent, but in a template: waits for the instantiation;
+// a template that is not instantiated gets no diagnostic.
 template <class T>
 int never_instantiated() {
   LenLogger l;
@@ -151,6 +150,5 @@ template <class... Ts> constexpr int a4(Ts... ts) { return cnt!(ts...); }
 constexpr int packed = a4(1, 2, 3);
 static_assert(packed == 3);
 
-// { dg-error "macro 'no_such' has not been declared" "" { target *-*-* } 85 }
-// { dg-message "in token sequence injected here" "" { target *-*-* } 92 }
-// { dg-error "macro 'debug' has not been declared" "" { target *-*-* } 92 }
+// { dg-message "in token sequence injected here" "" { target *-*-* } 91 }
+// { dg-error "macro 'debug' has not been declared" "" { target *-*-* } 91 }

@@ -75,4 +75,5 @@ int f() {
 // { dg-error "expected '.' before numeric constant" "" { target *-*-* } 9 }
 // { dg-error "'dep!': the value of 'T<N>::dep' depends on a template parameter; expa" "" { target *-*-* } 55 }
 // { dg-error "'dep!': the value of 'T<N>::dep' depends on a template parameter; expa" "" { target *-*-* } 56 }
-// { dg-error "'local!': the value of 'local' depends on a template parameter; expand" "" { target *-*-* } 61 }
+// Round 3: `local!` in f waits for the instantiation with the rest of
+// its block, where the value is known (seq-var-in-template.C).
