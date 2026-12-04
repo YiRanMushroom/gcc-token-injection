@@ -32,12 +32,12 @@ extern "C" native_result embed_file (const char *tokens_text);
 // same name mangling.
 native_result make_getters (const char *tokens_text);
 
-// The structured interface (token_injection_native.h): the function gets
+// The structured interface (<gtl/native.h>): the function gets
 // its argument as a token sequence handle, entity tokens included, asks
 // the compiler about reflections through a table of C functions and
 // returns a sequence that may contain entity tokens.  The compiler sees
 // from this declaration which interface a function uses.
-#include "token_injection_native.h"
+#include <gtl/native.h>
 
 // \(^^C) -> for each non-static data member m of the class C:
 //   <type of m> const& get_m() const { return m; }
@@ -51,7 +51,7 @@ extern "C" tin_result make_accessors (const tin_api *api, tin_seq args,
 //           static constexpr int field_count = N;
 //           template<class F> void for_each_field(F f) { f("m", this->m); ... }
 // (the member in this->m is an entity token).  Written with the typed
-// C++ layer (token_injection_native.hpp); C++ linkage.  Fails with the
+// C++ layer (<gtl/native>); C++ linkage.  Fails with the
 // message "reflection 'int' is not a class type" for \(^^int).
 tin_result describe_fields (const tin_api *api, tin_seq args,
 			    tin_seq *result);

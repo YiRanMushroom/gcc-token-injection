@@ -7,7 +7,7 @@
 // { dg-additional-options "-shared -fPIC" }
 // { dg-final { file rename -force native-lib-1_a.exe libtinmods1.so } }
 
-#include "../../../../contrib/token-injection/include/token_injection_native.h"
+#include <gtl/native.h>
 #include <string.h>
 
 extern "C" tin_result

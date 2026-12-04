@@ -488,7 +488,19 @@ USER_H = $(srcdir)/ginclude/float.h \
 	 $(srcdir)/ginclude/stdatomic.h \
 	 $(srcdir)/ginclude/stdckdint.h \
 	 $(srcdir)/ginclude/stdcountof.h \
+	 $(GTL_H) \
 	 $(EXTRA_HEADERS)
+
+# The token injection support library (<gtl/native>, <gtl/hash_map>, ...),
+# installed with the compiler's own headers so that it needs no -I.  The
+# /././ marker keeps the gtl/ subdirectory in the installed name.
+GTL_SRCDIR = $(srcdir)/../contrib/token-injection/include/./.
+GTL_H = $(GTL_SRCDIR)/gtl/native \
+	$(GTL_SRCDIR)/gtl/native.h \
+	$(GTL_SRCDIR)/gtl/wire \
+	$(GTL_SRCDIR)/gtl/hash_map \
+	$(GTL_SRCDIR)/gtl/map \
+	$(GTL_SRCDIR)/gtl/detail/hash
 
 USER_H_INC_NEXT_PRE = @user_headers_inc_next_pre@
 USER_H_INC_NEXT_POST = @user_headers_inc_next_post@

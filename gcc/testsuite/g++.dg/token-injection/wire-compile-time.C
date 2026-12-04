@@ -1,4 +1,4 @@
-// Wire types at compile time (token_injection_wire.hpp, <meta>):
+// Wire types at compile time (<gtl/wire>, <meta>):
 // std::meta::__wire_encode / __wire_decode round trip, make_wire generates
 // what TIN_WIRE writes (the same check value), mismatches throw, and
 // \(std::meta::wire_token (v)) is a value token that is the value where it
@@ -8,7 +8,7 @@
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection" }
 
-#include "../../../../contrib/token-injection/include/token_injection_wire.hpp"
+#include <gtl/wire>
 
 struct inner { int a; std::string s; TIN_WIRE (inner, a, s) };
 struct shape

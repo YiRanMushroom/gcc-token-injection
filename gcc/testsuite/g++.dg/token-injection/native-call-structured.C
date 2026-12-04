@@ -1,6 +1,6 @@
 // X4 structured interface (user decision 2026-12-02): a native function
 // declared  tin_result fn (const tin_api *, tin_seq, tin_seq *)  of
-// token_injection_native.h gets its argument as a handle, so the argument
+// <gtl/native.h> gets its argument as a handle, so the argument
 // may contain interpolations; the compiler picks the interface from the
 // declaration.  The call itself needs a library (CTest of
 // contrib/token-injection/example); here: selection and signature checks.
@@ -8,7 +8,7 @@
 // { dg-additional-options "-fnative-call" }
 
 #include <meta>
-#include "../../../../contrib/token-injection/include/token_injection_native.h"
+#include <gtl/native.h>
 
 using std::meta::native_call;
 

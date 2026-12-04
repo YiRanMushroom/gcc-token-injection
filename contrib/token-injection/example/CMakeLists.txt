@@ -8,8 +8,8 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../cmake")
 include(NativeMacros)
 
 # The native metafunctions: ordinary run-time code, loaded by the compiler.
-# structured.cpp uses the structured interface (token_injection_native.h
-# and the C++ layer token_injection_native.hpp).
+# structured.cpp uses the structured interface (<gtl/native.h>
+# and the C++ layer <gtl/native>).
 add_library(example_macros MODULE macros.cpp structured.cpp wire_native.cpp)
 target_include_directories(example_macros PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../include")

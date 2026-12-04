@@ -1,6 +1,6 @@
 // Native metafunctions with the structured interface.
 #include "macros.h"
-#include "token_injection_native.hpp"
+#include <gtl/native>
 
 #include <fstream>
 #include <sstream>
