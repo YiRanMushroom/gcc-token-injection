@@ -10758,3 +10758,16 @@ The support library's `ti::hash_code(std::meta::info)` already calls it when
 DmfnN2ns2fnEiE 0x24461edafe04ad76, `reflect_constant(42)` DmvlLi42EE
 0x9b814aa047681eb3, null 0, DmtsE 0x41a84a1e9a08c19a, DmanE
 0xb1661b1ed9141bc8. Test: `reflect/meta_hash1.C`.
+
+## Native C++ layer renamed `tin` -> `gtl::native`
+
+User decision: the support library's namespace is `gtl` ("generative template
+library"), and the native macro C++ layer moves under it: `tin::...` is now
+`gtl::native::...` (`tin::typed` -> `gtl::native::typed`, `tin::wire` ->
+`gtl::native::wire`, also in its compile-time branch, and the `::tin::wire::check`
+string the wire macro emits). Renamed in `contrib/token-injection`
+(`token_injection_native.hpp`, `token_injection_wire.hpp`, `example/`) and
+`g++.dg/token-injection/wire-compile-time.C`. The C ABI is unchanged:
+`tin_api`, `TIN_EXPORT`, `TIN_API_VERSION`, `TIN_WIRE_CONSTEXPR` and the C
+structs of `token_injection_native.h`. Earlier sections of these notes keep
+the old spelling `tin::`.

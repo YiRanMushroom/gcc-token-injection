@@ -20,7 +20,7 @@ namespace geo3
   {
     std::string name;
     int n;
-    tin::wire::info type;
+    gtl::native::wire::info type;
     std::vector<int> v;
     tag t;
     std::vector<tag> tags;

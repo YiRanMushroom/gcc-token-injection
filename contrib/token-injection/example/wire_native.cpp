@@ -11,10 +11,10 @@
 tin_result
 wire_facts (const tin_api *api, tin_seq args, tin_seq *result)
 {
-  return tin::run<3> (api, args, result, [] (tin::token_sequence in) {
-    using tin::invoke;
-    using tin::lookup;
-    tin::token_sequence out;
+  return gtl::native::run<3> (api, args, result, [] (gtl::native::token_sequence in) {
+    using gtl::native::invoke;
+    using gtl::native::lookup;
+    gtl::native::token_sequence out;
     auto num = [&] (const char *name, long long v) {
       out += std::string ("constexpr long long ") + name + " = "
              + std::to_string (v) + ";";
@@ -26,12 +26,12 @@ wire_facts (const tin_api *api, tin_seq args, tin_seq *result)
     auto error = [&] (const char *name, auto f) {
       std::string msg = "no error";
       try { f (); }
-      catch (const tin::exception &e) { msg = e.what (); }
+      catch (const gtl::native::exception &e) { msg = e.what (); }
       text (name, msg);
     };
 
     // Compile time -> native: the value token of std::meta::wire_token (s).
-    geo3::shape s = tin::value_of<geo3::shape> (in[0]);
+    geo3::shape s = gtl::native::value_of<geo3::shape> (in[0]);
     text ("s_name", s.name);
     num ("s_n", s.n);
     num ("s_type_int", s.type == lookup ("int"));
@@ -59,7 +59,7 @@ wire_facts (const tin_api *api, tin_seq args, tin_seq *result)
 
     // Native -> compile time: a value token in the result.
     out += "consteval geo3::shape grown () { return ";
-    tin::append_value (out, lookup ("geo3::shape"), g);
+    gtl::native::append_value (out, lookup ("geo3::shape"), g);
     out += "; }";
 
     // Mismatches, both directions.
@@ -76,8 +76,8 @@ wire_facts (const tin_api *api, tin_seq args, tin_seq *result)
     error ("e_kind_out", [&] {
       invoke<geo3::kinded> (lookup ("geo3::make_kinded")); });
     error ("e_append", [&] {
-      tin::token_sequence t;
-      tin::append_value (t, lookup ("geo3::skew"), geo3::skew { 1, 2 }); });
+      gtl::native::token_sequence t;
+      gtl::native::append_value (t, lookup ("geo3::skew"), geo3::skew { 1, 2 }); });
     error ("e_not_wire", [&] {
       invoke<int> (lookup ("geo3::twice"), geo3::few { 1 }); });
     // A list for a parameter of another wire type: decoded as that type.

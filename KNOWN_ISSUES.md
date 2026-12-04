@@ -1731,7 +1731,7 @@ interface only; the structured interface carries bound elements both ways.
      of the global namespace, as for `std::meta::native_result`; a
      user-defined class with that name and another layout is accepted.
 269. **An exception leaving a native function** that uses the C table
-     directly still kills the compiler (163); `tin::run` catches them.
+     directly still kills the compiler (163); `gtl::native::run` catches them.
 270. **Typed layer**: the ability set of a kind is not canonicalized (the
      order of the abilities makes the type), five kinds only; `get_parent` of a type without parent fails with a
      message, not a narrower kind.

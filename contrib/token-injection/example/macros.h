@@ -62,7 +62,7 @@ extern "C" tin_result needs_v99 (const tin_api *, tin_seq, tin_seq *);
 extern "C" tin_result bad_handle (const tin_api *, tin_seq, tin_seq *);
 
 // Version 2 of the table.
-// \(^^C) \(^^S) \(^^E) \(^^D) -> constexpr facts computed with tin::invoke
+// \(^^C) \(^^S) \(^^E) \(^^D) -> constexpr facts computed with gtl::native::invoke
 // (see v2.cpp).
 tin_result v2_facts (const tin_api *, tin_seq, tin_seq *);
 // a b c -> a warning at a, an error at b, a note at c.
@@ -73,7 +73,7 @@ tin_result read_text (const tin_api *, tin_seq, tin_seq *);
 
 // Version 3 of the table.
 // \(^^lib::square) \(^^lib::twice) -> constexpr facts computed with
-// invoke by reflection (tin::invoke (info, ...), tin::extract; see
+// invoke by reflection (gtl::native::invoke (info, ...), gtl::native::extract; see
 // v3.cpp).
 tin_result v3_facts (const tin_api *, tin_seq, tin_seq *);
 // \(s) for a geo3::shape s (wire.hpp) -> facts about wire round trips

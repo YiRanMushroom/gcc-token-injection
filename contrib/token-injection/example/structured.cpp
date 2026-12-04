@@ -44,14 +44,14 @@ make_accessors (const tin_api *api, tin_seq args, tin_seq *result)
 tin_result
 describe_fields (const tin_api *api, tin_seq args, tin_seq *result)
 {
-  using namespace tin::typed;
-  return tin::run (api, args, result, [] (tin::token_sequence in) {
+  using namespace gtl::native::typed;
+  return gtl::native::run (api, args, result, [] (gtl::native::token_sequence in) {
     if (in.size () != 1 || !in[0].entity ())
-      throw tin::exception ("describe_fields: expected \\(^^C)");
+      throw gtl::native::exception ("describe_fields: expected \\(^^C)");
     class_type cls = handle (in[0].entity ()).into<class_type> ();
 
     std::vector<data_member> fields = cls.get_data_members ();
-    tin::token_sequence out;
+    gtl::native::token_sequence out;
     std::string names = "static constexpr const char *field_names[] = { ";
     for (const data_member &f : fields)
       names += "\"" + std::string (f.get_identifier ()) + "\", ";
@@ -74,7 +74,7 @@ describe_fields (const tin_api *api, tin_seq args, tin_seq *result)
 extern "C" tin_result
 needs_v99 (const tin_api *api, tin_seq args, tin_seq *result)
 {
-  return tin::run<99> (api, args, result, [] (tin::token_sequence in) {
+  return gtl::native::run<99> (api, args, result, [] (gtl::native::token_sequence in) {
     return in;
   });
 }
@@ -91,69 +91,69 @@ bad_handle (const tin_api *api, tin_seq args, tin_seq *result)
 // Version 2 of the table.
 
 // \(^^C) \(^^S) \(^^E) \(^^D) -> facts about the entities, computed with
-// tin::invoke, as constexpr variables that v2.cpp checks.
+// gtl::native::invoke, as constexpr variables that v2.cpp checks.
 tin_result
 v2_facts (const tin_api *api, tin_seq args, tin_seq *result)
 {
-  return tin::run<2> (api, args, result, [] (tin::token_sequence in) {
-    tin::info cls = in[0].entity ();   // a class with a private member
-    tin::info spec = in[1].entity ();  // a template specialization
-    tin::info en = in[2].entity ();    // an enumeration
-    tin::info der = in[3].entity ();   // a class with one base
-    tin::token_sequence out;
+  return gtl::native::run<2> (api, args, result, [] (gtl::native::token_sequence in) {
+    gtl::native::info cls = in[0].entity ();   // a class with a private member
+    gtl::native::info spec = in[1].entity ();  // a template specialization
+    gtl::native::info en = in[2].entity ();    // an enumeration
+    gtl::native::info der = in[3].entity ();   // a class with one base
+    gtl::native::token_sequence out;
     auto num = [&] (const char *name, long long v) {
       out += std::string ("constexpr long long ") + name + " = "
              + std::to_string (v) + ";";
     };
-    std::vector<tin::info> dm = tin::nonstatic_data_members_of (cls);
+    std::vector<gtl::native::info> dm = gtl::native::nonstatic_data_members_of (cls);
     num ("n_fields", dm.size ());
-    num ("first_public", tin::is_public (dm[0]));
-    num ("second_private", tin::is_private (dm[1]));
+    num ("first_public", gtl::native::is_public (dm[0]));
+    num ("second_private", gtl::native::is_private (dm[1]));
     // Unique handles: the same reflection, the same handle.
-    num ("same_type_handle", tin::type_of (dm[0]) == tin::type_of (dm[0]));
-    num ("same_members", tin::members_of (cls) == tin::members_of (cls));
+    num ("same_type_handle", gtl::native::type_of (dm[0]) == gtl::native::type_of (dm[0]));
+    num ("same_members", gtl::native::members_of (cls) == gtl::native::members_of (cls));
     // Access contexts: native_call is called in a function that has no
     // access to the private member.
-    num ("n_unchecked", tin::invoke<std::vector<tin::info>> (
+    num ("n_unchecked", gtl::native::invoke<std::vector<gtl::native::info>> (
            "nonstatic_data_members_of", cls).size ());
-    num ("n_unprivileged", tin::invoke<std::vector<tin::info>> (
+    num ("n_unprivileged", gtl::native::invoke<std::vector<gtl::native::info>> (
            "nonstatic_data_members_of", cls,
-           tin::access::unprivileged).size ());
-    num ("n_current", tin::invoke<std::vector<tin::info>> (
-           "nonstatic_data_members_of", cls, tin::access::current).size ());
-    num ("size", tin::size_of (cls));
-    num ("n_targs", tin::template_arguments_of (spec).size ());
-    num ("n_enumerators", tin::enumerators_of (en).size ());
-    num ("n_bases", tin::bases_of (der).size ());
-    num ("has_dmi", tin::has_default_member_initializer (dm[1]));
+           gtl::native::access::unprivileged).size ());
+    num ("n_current", gtl::native::invoke<std::vector<gtl::native::info>> (
+           "nonstatic_data_members_of", cls, gtl::native::access::current).size ());
+    num ("size", gtl::native::size_of (cls));
+    num ("n_targs", gtl::native::template_arguments_of (spec).size ());
+    num ("n_enumerators", gtl::native::enumerators_of (en).size ());
+    num ("n_bases", gtl::native::bases_of (der).size ());
+    num ("has_dmi", gtl::native::has_default_member_initializer (dm[1]));
     // A template from its specialization, substituted again: the same.
     num ("resubstituted",
-         tin::substitute (tin::template_of (spec),
-                          tin::template_arguments_of (spec)) == spec);
+         gtl::native::substitute (gtl::native::template_of (spec),
+                          gtl::native::template_arguments_of (spec)) == spec);
     // A std::meta::exception comes back as a message.
     std::string msg;
-    try { tin::template_of (cls); }
-    catch (const tin::exception &e) { msg = e.what (); }
+    try { gtl::native::template_of (cls); }
+    catch (const gtl::native::exception &e) { msg = e.what (); }
     out += "constexpr const char *template_of_error = \"" + msg + "\";";
     // lookup by qualified name: the same handles as the entity tokens.
-    tin::info p = in[4].entity ();     // geo2::P
-    num ("lookup_same", tin::lookup ("geo2::P") == p
-                        && tin::lookup ("::geo2::P") == p);
+    gtl::native::info p = in[4].entity ();     // geo2::P
+    num ("lookup_same", gtl::native::lookup ("geo2::P") == p
+                        && gtl::native::lookup ("::geo2::P") == p);
     num ("lookup_global",
-         tin::lookup ("::") == tin::parent_of (tin::parent_of (p)));
-    num ("lookup_template", tin::lookup ("S") == tin::template_of (spec));
+         gtl::native::lookup ("::") == gtl::native::parent_of (gtl::native::parent_of (p)));
+    num ("lookup_template", gtl::native::lookup ("S") == gtl::native::template_of (spec));
     std::string lmsg;
-    try { tin::lookup ("geo2::nope"); }
-    catch (const tin::exception &e) { lmsg = e.what (); }
+    try { gtl::native::lookup ("geo2::nope"); }
+    catch (const gtl::native::exception &e) { lmsg = e.what (); }
     out += "constexpr const char *lookup_error = \"" + lmsg + "\";";
     // member_offset as bits, source_location as "file:line:column".
     num ("c_offset_bits",
-         tin::offset_of (tin::nonstatic_data_members_of (p)[1]));
+         gtl::native::offset_of (gtl::native::nonstatic_data_members_of (p)[1]));
     out += "constexpr const char *cls_location = \""
-           + std::string (tin::source_location_of (cls)) + "\";";
+           + std::string (gtl::native::source_location_of (cls)) + "\";";
     // The type of the first member, as an entity token.
     out += "using first_type = ";
-    out += tin::type_of (dm[0]);
+    out += gtl::native::type_of (dm[0]);
     out += ";";
     return out;
   });
@@ -176,15 +176,15 @@ report_second (const tin_api *api, tin_seq args, tin_seq *result)
 tin_result
 read_text (const tin_api *api, tin_seq args, tin_seq *result)
 {
-  return tin::run<2> (api, args, result, [] (tin::token_sequence in) {
+  return gtl::native::run<2> (api, args, result, [] (gtl::native::token_sequence in) {
     std::string lit (in[0].spelling ().value_or (""));
     if (lit.size () < 2 || lit.front () != '"')
-      throw tin::token_error (in[0], "read_text: expected a string literal");
+      throw gtl::native::token_error (in[0], "read_text: expected a string literal");
     std::string path = lit.substr (1, lit.size () - 2);
     std::ifstream f (path, std::ios::binary);
     if (!f)
-      throw tin::token_error (in[0], "read_text: cannot open " + path);
-    tin::depend_on_file (path);
+      throw gtl::native::token_error (in[0], "read_text: cannot open " + path);
+    gtl::native::depend_on_file (path);
     std::stringstream content;
     content << f.rdbuf ();
     std::string out = "\"";
@@ -196,7 +196,7 @@ read_text (const tin_api *api, tin_seq args, tin_seq *result)
       else
         out += c;
     out += "\"";
-    tin::token_sequence seq;
+    gtl::native::token_sequence seq;
     seq += out;
     return seq;
   });
@@ -210,10 +210,10 @@ read_text (const tin_api *api, tin_seq args, tin_seq *result)
 tin_result
 v3_facts (const tin_api *api, tin_seq args, tin_seq *result)
 {
-  return tin::run<3> (api, args, result, [api] (tin::token_sequence in) {
-    tin::info square = in[0].entity ();  // passed as an argument
-    tin::info twice = in[1].entity ();   // a function template
-    tin::token_sequence out;
+  return gtl::native::run<3> (api, args, result, [api] (gtl::native::token_sequence in) {
+    gtl::native::info square = in[0].entity ();  // passed as an argument
+    gtl::native::info twice = in[1].entity ();   // a function template
+    gtl::native::token_sequence out;
     auto num = [&] (const char *name, long long v) {
       out += std::string ("constexpr long long ") + name + " = "
              + std::to_string (v) + ";";
@@ -225,26 +225,26 @@ v3_facts (const tin_api *api, tin_seq args, tin_seq *result)
     auto error = [&] (const char *name, auto f) {
       std::string msg = "no error";
       try { f (); }
-      catch (const tin::exception &e) { msg = e.what (); }
+      catch (const gtl::native::exception &e) { msg = e.what (); }
       text (name, msg);
     };
-    using tin::info;
-    using tin::invoke;
-    using tin::lookup;
+    using gtl::native::info;
+    using gtl::native::invoke;
+    using gtl::native::lookup;
 
     // extract<T> through substitute + invoke by reflection.
-    num ("ex_int", tin::extract<int> (tin::reflect_constant (42)));
-    num ("ex_bool", tin::extract<bool> (tin::reflect_constant (true)));
-    num ("ex_char", tin::extract<char> (tin::reflect_constant ('c')));
+    num ("ex_int", gtl::native::extract<int> (gtl::native::reflect_constant (42)));
+    num ("ex_bool", gtl::native::extract<bool> (gtl::native::reflect_constant (true)));
+    num ("ex_char", gtl::native::extract<char> (gtl::native::reflect_constant ('c')));
     num ("ex_double_x4",
-         (long long) (tin::extract<double> (tin::reflect_constant (2.5)) * 4));
-    text ("ex_string", tin::extract<std::string> (
+         (long long) (gtl::native::extract<double> (gtl::native::reflect_constant (2.5)) * 4));
+    text ("ex_string", gtl::native::extract<std::string> (
             invoke<info> ("reflect_constant_string", "abc")));
     // A std::meta function template called by reflection: T deduced as
     // long long from INT.
     info i42 = invoke<info> (lookup ("std::meta::reflect_constant"), 42);
     num ("ex_info_is_value", invoke<bool> ("is_value", i42)
-                             && tin::extract<long long> (i42) == 42);
+                             && gtl::native::extract<long long> (i42) == 42);
 
     // A user's constexpr function: passed in as an entity token, found by
     // lookup; a static member function.
@@ -257,15 +257,15 @@ v3_facts (const tin_api *api, tin_seq args, tin_seq *result)
     num ("tw", invoke<long long> (twice, 21));
     num ("tw_double_x4", (long long) (invoke<double> (twice, 1.25) * 4));
     num ("tw_short",
-         invoke<int> (tin::substitute (twice, { lookup ("short") }), 9));
+         invoke<int> (gtl::native::substitute (twice, { lookup ("short") }), 9));
 
     // Reflections as arguments: the value where the parameter is not info.
-    num ("sq_value", invoke<int> (square, tin::reflect_constant (5)));
+    num ("sq_value", invoke<int> (square, gtl::native::reflect_constant (5)));
     num ("sq_variable", invoke<int> (square, lookup ("lib::g")));
-    num ("tw_value", invoke<int> (twice, tin::reflect_constant (6)));
+    num ("tw_value", invoke<int> (twice, gtl::native::reflect_constant (6)));
     num ("add_info", invoke<int> (lookup ("lib::add_info"),
-                                  tin::reflect_constant (4),
-                                  tin::reflect_constant (6)));
+                                  gtl::native::reflect_constant (4),
+                                  gtl::native::reflect_constant (6)));
 
     // Results without a kind of their own: reflections.
     info green = invoke<info> (lookup ("lib::pick"), 1);
@@ -279,7 +279,7 @@ v3_facts (const tin_api *api, tin_seq args, tin_seq *result)
     out += ";";
     info ref = invoke<info> (lookup ("lib::ref_g"));
     num ("ref_is_object", invoke<bool> ("is_object", ref));
-    num ("ref_value", tin::extract<int> (ref));
+    num ("ref_value", gtl::native::extract<int> (ref));
     // Pointer to char and std::string: STRING; void: NONE.
     text ("hello", invoke<std::string_view> (lookup ("lib::hello")));
     text ("str3", invoke<std::string_view> (lookup ("lib::str"), 3));

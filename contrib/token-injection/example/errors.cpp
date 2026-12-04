@@ -18,6 +18,6 @@ constexpr auto t = std::meta::native_call (^^bad_handle, ^^{ x });
 // errors.cpp:19:71 (beta) error, 19:65 (alpha) warning, 19:76 (gamma) note.
 constexpr auto t = std::meta::native_call (^^report_second, ^^{ alpha beta gamma });
 #elif CASE == 5
-// A tin::token_error is reported at its token: errors.cpp:22:61.
+// A gtl::native::token_error is reported at its token: errors.cpp:22:61.
 constexpr auto t = std::meta::native_call (^^read_text, ^^{ "no-such-file.txt" });
 #endif
