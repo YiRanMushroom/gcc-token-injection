@@ -13085,6 +13085,25 @@ tsubst_base_annotations (tree annotations, tree args, int pack_len)
     {
       tree arglist = TREE_VALUE (t);
       tree vec = NULL_TREE, val = NULL_TREE;
+      if (PACK_EXPANSION_P (arglist))
+	{
+	  /* The annotation pack expansion [[=e...]]: expanded as for a
+	     declaration, each element one annotation of every base.  The
+	     list is in reverse source order, as the parser built it.  */
+	  tree list = tsubst_attribute (t, NULL, args, complain, NULL_TREE);
+	  if (list == error_mark_node)
+	    continue;
+	  list = nreverse (list);
+	  for (int i = 0; i < n; ++i)
+	    for (tree a = list; a; a = TREE_CHAIN (a))
+	      {
+		*tails[i] = build_tree_list (attribute_purpose_copy
+					       (a, TREE_PURPOSE (a)),
+					     TREE_VALUE (a));
+		tails[i] = &TREE_CHAIN (*tails[i]);
+	      }
+	  continue;
+	}
       if (pack_len >= 0 && uses_parameter_packs (TREE_VALUE (arglist)))
 	{
 	  tree exp = make_pack_expansion (TREE_VALUE (arglist), complain);

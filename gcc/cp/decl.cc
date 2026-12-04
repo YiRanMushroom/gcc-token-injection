@@ -19248,8 +19248,12 @@ xref_basetypes (tree ref, tree base_list)
 		  /* A type-dependent annotation of a class template's base
 		     is checked when the class is instantiated (as for
 		     declarations, where annotations are late attributes).  */
-		  if (!(processing_template_decl
-			&& type_dependent_expression_p (TREE_VALUE (args))))
+		  if (processing_template_decl && PACK_EXPANSION_P (args))
+		    /* [[=e...]]: expanded at instantiation by
+		       tsubst_attribute, as for a declaration.  */
+		    ATTR_IS_DEPENDENT (*d) = 1;
+		  else if (!(processing_template_decl
+			     && type_dependent_expression_p (TREE_VALUE (args))))
 		    as->handler (&binfo, name, args, 0, &no_add_attrs);
 		  if (no_add_attrs)
 		    {
