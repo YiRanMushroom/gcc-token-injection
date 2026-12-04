@@ -1,0 +1,395 @@
+// gtl/native_eval: calling native code during constant evaluation.
+//
+// Compile time (the translation unit that calls):
+//
+//   namespace geo
+//   {
+//     @wire struct point { double x, y; };
+//     @wire struct shape { std::string name; std::vector<point> pts; };
+//     @native_consteval consteval double area (const shape &);
+//     @native_consteval consteval shape scale (const shape &, double);
+//     @native_consteval (geo::impl::fast_area)
+//     consteval double area_fast (const shape &);
+//   }
+//   static_assert (geo::area (tri) == 6.0);
+//
+// Native code built by this compiler (TOKEN_INJECTION_RUNTIME defined):
+//
+//   namespace geo
+//   {
+//     @wire_implementation struct point { double x, y; };
+//     @wire_implementation struct shape { ... };
+//     @native_consteval_implementation double area (const shape &s) { ... }
+//   }
+//
+// Native code built by any C++17 compiler (<gtl/native>, no decorators):
+// TIN_WIRE ((geo, point), x, y) in the class, and
+// TIN_CONSTEVAL ((geo, area), area_impl) at namespace scope.
+//
+// Entities match by their fully qualified name (namespaces and enclosing
+// classes, no leading ::, inline namespaces left out), never by layout:
+//
+//   @wire, @wire_implementation (class decorators, the same on both sides)
+//     Make the class a wire type (<gtl/wire>).  Unless the class declares
+//     them itself: to_wire () decomposes *this like a structured binding
+//     into a std::tuple of its elements (so any class a structured binding
+//     works on, private members included), from_wire (e...) is T { e... },
+//     wire_name is the qualified name and wire_check its check value (a
+//     hash of the qualified name and of the element kinds, defined after
+//     the class).  A class with its own to_wire and from_wire gets only
+//     the missing wire_name / wire_check.  TIN_WIRE gives the same check
+//     value for the same qualified name and element types.
+//
+//   @native_consteval, @native_consteval (ns::name)
+//     On a consteval function declared without a body at namespace scope:
+//     defines it as a call of the native implementation of the qualified
+//     name (by default its own), through std::meta::native_call.  The
+//     parameters and the result are arithmetic types or wire types (by
+//     value or reference); the arguments cross as value tokens and the
+//     result comes back as one (std::meta::wire_value).  An overload is
+//     picked on the native side by its signature check value
+//     (gtl::native::wire::signature_check): a call whose signature the
+//     library does not have fails, listing the ones it has.
+//
+//   @native_consteval_implementation, ... (ns::name)
+//     On an ordinary function at namespace scope in native code built by
+//     this compiler: defines the exported entry of the qualified name (by
+//     default the function's own) once, and registers the function as one
+//     of its overloads.  TIN_CONSTEVAL makes the same entry.
+//
+// The entry of ns::name is the extern "C" symbol gtl_consteval__ns__name
+// (<gtl/native.h>); the parts of the name must not begin or end with _
+// nor contain __.
+//
+// The decorators are declared in namespace gtl and, unless
+// GTL_NO_GLOBAL_DECORATORS is defined, made visible at global scope, so
+// that @wire works in any namespace.  Requires -freflection
+// -ftoken-injection -fmetaclass.
+
+#ifndef GTL_NATIVE_EVAL
+#define GTL_NATIVE_EVAL
+
+#include <meta>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <vector>
+
+#include "native.h"
+#include "wire"
+
+namespace gtl {
+
+namespace native_eval_detail {
+
+using std::meta::info;
+using std::meta::token_sequence;
+
+// The qualified name written in the tokens ARGS (white space and a leading
+// :: dropped), or that of TARGET when ARGS is empty.
+consteval std::string
+name_from (token_sequence args, info target)
+{
+  if (args.empty ())
+    return gtl::native::wire::qualified_name_of (target);
+  std::string out;
+  for (char c : std::string_view (display_string_of (args)))
+    if (c != ' ')
+      out += c;
+  while (!out.empty () && out[0] == ':')
+    out.erase (0, 1);
+  return out;
+}
+
+// The entry symbol of the qualified name Q: gtl_consteval__ and the parts
+// joined with __.
+consteval std::string
+entry_symbol (const std::string &q, info where)
+{
+  std::string out = "gtl_consteval";
+  std::size_t i = 0;
+  while (true)
+    {
+      std::size_t j = q.find ("::", i);
+      std::string part = q.substr (i, j == std::string::npos ? j : j - i);
+      bool bad = part.empty ();
+      for (char c : part)
+        if (!(c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+              || (c >= 'A' && c <= 'Z')))
+          bad = true;
+      if (bad || part.front () == '_' || part.back () == '_'
+          || part.find ("__") != std::string::npos)
+        throw std::meta::exception (
+          "the qualified name '" + q + "' cannot be encoded as the symbol "
+          "of a native entry: its parts must be identifiers that do not "
+          "begin or end with _ nor contain __", where);
+      out += "__" + part;
+      if (j == std::string::npos)
+        break;
+      i = j + 2;
+    }
+  return out;
+}
+
+consteval bool
+value_type_p (info t)
+{
+  return std::meta::extract<bool> (std::meta::substitute (
+    ^^gtl::native::wire::is_value_type_v, { t }));
+}
+
+// Throws unless F is a function at namespace scope whose parameters and
+// result are arithmetic or wire types.
+consteval void
+check_function (info f, const char *what, const std::string &q)
+{
+  using namespace std::meta;
+  if (!is_function (f) || is_function_template (f))
+    throw exception (std::string (what) + " applies to a function", f);
+  if (!is_namespace (parent_of (f)))
+    throw exception (std::string (what) + ": " + std::string (display_string_of (f))
+                     + " must be declared at namespace scope", f);
+  auto bad = [&] (info t, std::string where) {
+    throw exception (std::string (what) + ": " + where + " of " + q
+                     + " has type '" + std::string (display_string_of (t))
+                     + "', which is neither an arithmetic type nor a wire "
+                       "type (@wire, TIN_WIRE)", f);
+  };
+  info r = return_type_of (f);
+  if (r == ^^void || !value_type_p (r))
+    bad (r, "the result");
+  int i = 0;
+  for (info p : parameters_of (f))
+    {
+      ++i;
+      if (!value_type_p (type_of (p)))
+        bad (type_of (p), "parameter " + std::to_string (i));
+    }
+}
+
+// Whether the namespace NS declares a member named N.
+consteval bool
+declares (info ns, std::string_view n)
+{
+  for (info m : members_of (ns, std::meta::access_context::unchecked ()))
+    if (has_identifier (m) && identifier_of (m) == n)
+      return true;
+  return false;
+}
+
+// The number of members of NS whose name begins with PREFIX.
+consteval int
+count_prefixed (info ns, std::string_view prefix)
+{
+  int n = 0;
+  for (info m : members_of (ns, std::meta::access_context::unchecked ()))
+    if (has_identifier (m) && identifier_of (m).starts_with (prefix))
+      ++n;
+  return n;
+}
+
+#if !defined(TOKEN_INJECTION_RUNTIME)
+// The decorator @native_consteval expands to.
+struct native_consteval_decorator
+{
+  const char *qname;
+
+  consteval std::meta::decorator_result
+  operator() (info f) const
+  {
+    using namespace std::meta;
+    std::string q = qname;
+    check_function (f, "@native_consteval", q);
+    if (has_definition (f))
+      throw exception ("@native_consteval: " + q
+                       + " must be declared without a body (its body calls "
+                         "the native implementation)", f);
+    std::string sym = entry_symbol (q, f);
+    token_sequence params, args;
+    int i = 0;
+    for (info p : parameters_of (f))
+      {
+        if (i)
+          params += ^^{ , };
+        params += ^^{ \(type_of (p)) \(id ("gtl_p", i)) };
+        args += ^^{ , \(id ("gtl_p", i)) };
+        ++i;
+      }
+    return define_outside (^^{
+      extern "C" ::tin_result \(id (sym)) (const ::tin_api *, ::tin_seq,
+                                           ::tin_seq *);
+      consteval \(return_type_of (f)) \(id (identifier_of (f))) (\tokens (params))
+      {
+        return ::gtl::native_eval_detail::call<\(return_type_of (f))> (
+          ^^\(id (sym)), \(str_lit (q)) \tokens (args));
+      }
+    });
+  }
+};
+
+// The body of a function declared with @native_consteval: pass the
+// signature check value, the signature text and ARGS as value tokens to
+// the entry ENTRY of QNAME, and decode the one value token it returns.
+template <class R, class... P>
+consteval R
+call (info entry, const char *qname, const P &...args)
+{
+  using namespace std::meta;
+  using RR = std::remove_cv_t<std::remove_reference_t<R>>;
+  token_sequence a = ^^{ \(reflect_constant (
+    gtl::native::wire::signature_check<RR, P...> ())) };
+  a += str_lit (gtl::native::wire::signature_text<RR, P...> ());
+  auto add = [&] (const auto &v) {
+    if constexpr (std::is_arithmetic_v<std::remove_cvref_t<decltype (v)>>)
+      a += ^^{ \(reflect_constant (v)) };
+    else
+      a += wire_token (v);
+  };
+  (add (args), ...);
+  token_sequence r = native_call (entry, a);
+  if (r.size () != 1)
+    throw exception (std::string (qname) + ": the native implementation "
+                     "returned " + std::to_string (r.size ())
+                     + " tokens; one value token expected", entry);
+  return wire_value<RR> (r[0]);
+}
+#else
+// The decorator @native_consteval_implementation expands to.
+struct native_consteval_implementation_decorator
+{
+  const char *qname;
+
+  consteval std::meta::decorator_result
+  operator() (info f) const
+  {
+    using namespace std::meta;
+    std::string q = qname;
+    check_function (f, "@native_consteval_implementation", q);
+    std::string sym = entry_symbol (q, f);
+    info ns = parent_of (f);
+    token_sequence out;
+    if (!declares (ns, sym))
+      out += ^^{
+        extern "C" [[gnu::used]] TIN_EXPORT inline ::tin_result
+        \(id (sym)) (const ::tin_api *gtl_api, ::tin_seq gtl_args,
+                     ::tin_seq *gtl_result)
+        {
+          return ::gtl::native::detail::consteval_registry<&\(id (sym))>
+            ::dispatch (\(str_lit (q)), gtl_api, gtl_args, gtl_result);
+        }
+      };
+    std::string reg = sym + "_reg_";
+    out += ^^{
+      static const bool \(id (reg, count_prefixed (ns, reg)))
+        = ::gtl::native::detail::consteval_registry<&\(id (sym))>::add (
+            ::gtl::native::detail::consteval_overload_of<&\(f)> ());
+    };
+    return define_outside (out);
+  }
+};
+#endif
+
+// The path of the class CLS from its enclosing namespace ("outer::inner").
+consteval std::string
+class_path (info cls)
+{
+  using namespace std::meta;
+  std::string out (identifier_of (cls));
+  for (info p = parent_of (cls); is_type (p) && is_class_type (p);
+       p = parent_of (p))
+    out = std::string (identifier_of (p)) + "::" + out;
+  return out;
+}
+
+consteval bool
+has_member (info cls, std::string_view n)
+{
+  for (info m : members_of (cls, std::meta::access_context::unchecked ()))
+    if (has_identifier (m) && identifier_of (m) == n)
+      return true;
+  return false;
+}
+
+} // namespace native_eval_detail
+
+/// @wire: make the class a wire type (see the top of this header).
+consteval std::meta::decorator_result
+wire (std::meta::info cls)
+{
+  using namespace std::meta;
+  using namespace native_eval_detail;
+  if (!is_type (cls) || !is_class_type (cls))
+    throw exception ("@wire applies to a class", cls);
+  std::string q = gtl::native::wire::qualified_name_of (cls);
+  std::string path = class_path (cls);
+  std::string tname (identifier_of (cls));
+  token_sequence members;
+  if (!has_member (cls, "to_wire"))
+    members += ^^{
+      template <int = 0>
+      constexpr auto to_wire () const
+      {
+        const auto &[...gtl_e] = *this;
+        return ::std::tuple<::std::remove_cvref_t<decltype (gtl_e)>...> (gtl_e...);
+      }
+    };
+  if (!has_member (cls, "from_wire"))
+    members += ^^{
+      template <class... GtlA>
+      static constexpr \(id (tname)) from_wire (GtlA &&...gtl_a)
+      { return \(id (tname)) { static_cast<GtlA &&> (gtl_a)... }; }
+    };
+  if (!has_member (cls, "wire_name"))
+    members += ^^{ static constexpr const char *wire_name = \(str_lit (q)); };
+  if (has_member (cls, "wire_check"))
+    return add_members (members);
+  // The check value needs the complete class (to_wire decomposes it): the
+  // member is declared here and defined after the class.
+  members += ^^{ static const unsigned long long wire_check; };
+  return add_members (members).with_next (define_outside (
+    tokenize ("inline const unsigned long long ", path,
+              "::wire_check = ::gtl::native::wire::check< "
+              "::std::remove_cvref_t<decltype (::std::declval<const ",
+              path, " &> ().to_wire ())>> (\"", q, "\");")));
+}
+
+/// @wire_implementation: @wire, for native code (the same members).
+consteval std::meta::decorator_result
+wire_implementation (std::meta::info cls)
+{ return wire (cls); }
+
+#if !defined(TOKEN_INJECTION_RUNTIME)
+/// @native_consteval, @native_consteval (ns::name): see the top of this
+/// header.
+consteval std::meta::token_sequence
+native_consteval (std::meta::token_sequence args, std::meta::info target)
+{
+  return ^^{ @(::gtl::native_eval_detail::native_consteval_decorator {
+    \(std::meta::str_lit (native_eval_detail::name_from (args, target))) }) };
+}
+#else
+/// @native_consteval_implementation, @native_consteval_implementation
+/// (ns::name): see the top of this header.
+consteval std::meta::token_sequence
+native_consteval_implementation (std::meta::token_sequence args,
+                                 std::meta::info target)
+{
+  return ^^{ @(::gtl::native_eval_detail::native_consteval_implementation_decorator {
+    \(std::meta::str_lit (native_eval_detail::name_from (args, target))) }) };
+}
+#endif
+
+} // namespace gtl
+
+#if !defined(GTL_NO_GLOBAL_DECORATORS)
+using gtl::wire;
+using gtl::wire_implementation;
+#if !defined(TOKEN_INJECTION_RUNTIME)
+using gtl::native_consteval;
+#else
+using gtl::native_consteval_implementation;
+#endif
+#endif
+
+#endif // GTL_NATIVE_EVAL

@@ -10,7 +10,8 @@ include(NativeMacros)
 # The native metafunctions: ordinary run-time code, loaded by the compiler.
 # structured.cpp uses the structured interface (<gtl/native.h>
 # and the C++ layer <gtl/native>).
-add_library(example_macros MODULE macros.cpp structured.cpp wire_native.cpp)
+add_library(example_macros MODULE macros.cpp structured.cpp wire_native.cpp
+  native_eval_cxx17.cpp)
 target_include_directories(example_macros PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 # The library is plain C++17; it does not need reflection.
@@ -46,7 +47,7 @@ set_tests_properties(structured_not_class PROPERTIES PASS_REGULAR_EXPRESSION
 add_test(NAME structured_version COMMAND ${compile_check} -DCASE=2
   "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
 set_tests_properties(structured_version PROPERTIES PASS_REGULAR_EXPRESSION
-  "needs version 99 of the structured interface; the compiler provides 3")
+  "needs version 99 of the structured interface; the compiler provides 4")
 add_test(NAME structured_bad_handle COMMAND ${compile_check} -DCASE=3
   "${CMAKE_CURRENT_SOURCE_DIR}/errors.cpp")
 set_tests_properties(structured_bad_handle PROPERTIES PASS_REGULAR_EXPRESSION
@@ -69,6 +70,19 @@ add_test(NAME structured_v3 COMMAND ${compile_check}
 # Wire types: class values as lists, both directions.
 add_test(NAME structured_wire COMMAND ${compile_check}
   "${CMAKE_CURRENT_SOURCE_DIR}/wire.cpp")
+
+# Native consteval functions (<gtl/native_eval>): native_eval_native.cpp is
+# built by this compiler (@wire_implementation,
+# @native_consteval_implementation; the headers are installed with it, no
+# -I); native_eval_cxx17.cpp, in example_macros, is plain C++17 (TIN_WIRE,
+# TIN_CONSTEVAL).
+add_library(native_eval_lib MODULE native_eval_native.cpp)
+target_compile_options(native_eval_lib PRIVATE
+  -freflection -ftoken-injection -fmetaclass -ftoken-reflections)
+add_test(NAME native_eval COMMAND ${compile_check}
+  -freflection -fmetaclass -ftoken-reflections
+  "-fnative-macro-lib=$<TARGET_FILE:native_eval_lib>"
+  "${CMAKE_CURRENT_SOURCE_DIR}/native_eval.cpp")
 # Ninja folds the .d files of the build into .ninja_deps, so compile
 # main.cpp once more with -MD -MF and look at that file.
 add_test(NAME depfile_compile COMMAND ${compile_check}

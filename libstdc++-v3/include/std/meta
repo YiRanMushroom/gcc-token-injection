@@ -1301,7 +1301,25 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	  }
       }
 
-    /// The encoding of the wire type value __v (a list).
+    // The qualified name of the wire type _Tp as it is sent: wire_name
+    // without a leading "::", or "" when _Tp has none.
+    template<class _Tp>
+      consteval string
+      __wire_name()
+      {
+	if constexpr (requires { _Tp::wire_name; })
+	  {
+	    string_view __n = _Tp::wire_name;
+	    while (!__n.empty() && (__n[0] == ':' || __n[0] == ' '))
+	      __n.remove_prefix(1);
+	    return string(__n);
+	  }
+	else
+	  return "";
+      }
+
+    /// The encoding of the wire type value __v (a list, format 2): the
+    /// check value, the qualified name, then the elements.
     template<class _Tp>
       consteval info
       __wire_encode(const _Tp& __v)
@@ -1309,6 +1327,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	vector<info> __out;
 	__out.push_back(reflect_constant(
 	  static_cast<unsigned long long>(_Tp::wire_check)));
+	__out.push_back(reflect_constant_string(__wire_name<_Tp>()));
 	apply([&](const auto&... __e) {
 	    (__out.push_back(__wire_encode_elem(__e)), ...);
 	  }, __v.to_wire());
@@ -1388,38 +1407,54 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	  }
       }
 
-    /// The value of the wire type _Tp that the list __r encodes: the
-    /// check value (unless either side's is 0), the number of elements
-    /// and their kinds must match; otherwise exception.
+    /// The value of the wire type _Tp that the list __r encodes (format 2:
+    /// the check value, the qualified name, the elements): the check value
+    /// (unless either side's is 0), the qualified name (unless either is
+    /// empty), the number of elements and their kinds must match;
+    /// otherwise exception.
     template<class _Tp>
       consteval _Tp
       __wire_decode(info __r)
       {
 	using _Tup = remove_cvref_t<decltype(declval<const _Tp&>().to_wire())>;
 	constexpr size_t _Np = tuple_size_v<_Tup>;
-	string __name = "wire: " + string(display_string_of(^^_Tp));
+	string __mine_name = __wire_name<_Tp>();
+	string __name = "wire: " + (__mine_name.empty()
+				    ? string(display_string_of(^^_Tp))
+				    : __mine_name);
 	if (__wire_kind(__r) != "a list")
 	  throw exception(__name + ": a list expected, " + __wire_kind(__r)
 			  + " received", ^^_Tp);
 	size_t __n = extent(type_of(__r));
 	const info* __p = extract<const info*>(__r);
-	if (__n != _Np + 1)
-	  throw exception(__name + ": " + to_string(_Np + 1)
-			  + " elements expected (the check value and "
-			  + to_string(_Np) + " members), " + to_string(__n)
-			  + " received", ^^_Tp);
-	if (__wire_kind(__p[0]) != "an unsigned integer")
+	if (__n >= 1 && __wire_kind(__p[0]) != "an unsigned integer")
 	  throw exception(__name + ": the check value expected first, "
 			  + __wire_kind(__p[0]) + " received", ^^_Tp);
+	if (__n < 2 || __wire_kind(__p[1]) != "a string")
+	  throw exception(__name + ": the list has no qualified name after "
+			  "the check value: it was made by an older <gtl/wire> "
+			  "(wire format 1, table version 3); rebuild the native "
+			  "library with the current headers", ^^_Tp);
+	string __theirs_name = extract<const char*>(__p[1]);
 	unsigned long long __c = extract<unsigned long long>(__p[0]);
 	unsigned long long __mine = _Tp::wire_check;
+	if (!__theirs_name.empty() && !__mine_name.empty()
+	    && __theirs_name != __mine_name)
+	  throw exception(__name + ": the other side sent " + __theirs_name
+			  + ", a different entity (the qualified names "
+			  "differ)", ^^_Tp);
 	if (__c && __mine && __c != __mine)
 	  throw exception(__name + ": check value " + to_string(__c)
 			  + " does not match " + to_string(__mine)
-			  + " (the members differ)", ^^_Tp);
+			  + " (the element types differ)", ^^_Tp);
+	if (__n != _Np + 2)
+	  throw exception(__name + ": " + to_string(_Np + 2)
+			  + " elements expected (the check value, the name and "
+			  + to_string(_Np) + " members), " + to_string(__n)
+			  + " received", ^^_Tp);
 	return [&]<size_t... _Is>(index_sequence<_Is...>) {
 	    return _Tp::from_wire(__wire_decode_elem<tuple_element_t<_Is, _Tup>>(
-	      __p[_Is + 1], __name + ": element " + to_string(_Is + 1))...);
+	      __p[_Is + 2], __name + ": element " + to_string(_Is + 1))...);
 	  }(make_index_sequence<_Np>());
       }
 
@@ -1483,6 +1518,52 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       {
 	return token(__token_tag(),
 		     __builtin_token_seq(14, ^^_Tp, __wire_encode(__v)));
+      }
+
+    /// The value of type _Tp that the value token __t holds: the inverse of
+    /// wire_token for a wire type _Tp (the list is decoded as by
+    /// __wire_decode: another qualified name, check value, element count or
+    /// kind throws), and for an arithmetic _Tp the value of a value token
+    /// (or of the entity token of a constant, \(reflect_constant(v))) of
+    /// exactly that type.  Anything else throws exception.
+    template<class _Tp>
+      consteval _Tp
+      wire_value(token __t)
+      {
+	string __want = "std::meta::wire_value<"
+			+ string(display_string_of(^^_Tp)) + ">: ";
+	if constexpr (__wire_type<_Tp>)
+	  {
+	    if (!is_value_token(__t))
+	      throw exception(__want + "'" + string(display_string_of(__t))
+			      + "' is not a value token", ^^_Tp);
+	    info __enc = __builtin_token_seq(16, __t._M_info());
+	    if (__enc == info())
+	      throw exception(__want + "the value token does not hold a "
+			      "value of a wire type", ^^_Tp);
+	    return __wire_decode<_Tp>(__enc);
+	  }
+	else if constexpr (is_arithmetic_v<_Tp>)
+	  {
+	    info __c;
+	    if (is_value_token(__t))
+	      __c = constant_of(__t);
+	    else if (is_entity_token(__t) && is_value(entity_of(__t)))
+	      __c = entity_of(__t);
+	    else
+	      throw exception(__want + "'" + string(display_string_of(__t))
+			      + "' is not a value token", ^^_Tp);
+	    if (dealias(remove_cv(type_of(__c))) != ^^_Tp)
+	      throw exception(__want + "a value of type "
+			      + string(display_string_of(^^_Tp))
+			      + " expected, a value of type "
+			      + string(display_string_of(type_of(__c)))
+			      + " received", ^^_Tp);
+	    return extract<_Tp>(__c);
+	  }
+	else
+	  static_assert(false, "std::meta::wire_value: the type must be a "
+			"wire type or an arithmetic type");
       }
 
     // \tokens(s), the P3294R2 spelling.

@@ -13,7 +13,7 @@ namespace geo3
   {
     int id;
     std::string label;
-    TIN_WIRE (tag, id, label)
+    TIN_WIRE ((geo3, tag), id, label)
   };
 
   struct shape
@@ -27,13 +27,13 @@ namespace geo3
     double w;
     bool ok;
     unsigned u;
-    TIN_WIRE (shape, name, n, type, v, t, tags, w, ok, u)
+    TIN_WIRE ((geo3, shape), name, n, type, v, t, tags, w, ok, u)
   };
 
   // For the error tests the two sides see different definitions.
 #ifdef TOKEN_INJECTION_RUNTIME
-  // Another member name: another check value.
-  struct skew { int a; int c; TIN_WIRE (skew, a, c) };
+  // Another member type: another check value.
+  struct skew { int a; long c; TIN_WIRE ((geo3, skew), a, c) };
   // Unchecked (wire_check 0), one element fewer.
   struct few
   {
@@ -54,7 +54,7 @@ namespace geo3
     static kinded from_wire (std::string a, int b) { return { a, b }; }
   };
 #else
-  struct skew { int a; int b; TIN_WIRE (skew, a, b) };
+  struct skew { int a; int b; TIN_WIRE ((geo3, skew), a, b) };
   struct few
   {
     int a;

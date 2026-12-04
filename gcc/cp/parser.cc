@@ -22516,6 +22516,29 @@ native_require_from_call (location_t loc, const std::string &name)
   return cp_native_require_library (loc, name.c_str (), NULL, NULL);
 }
 
+
+/* The qualified name whose native consteval entry (<gtl/native.h>:
+   gtl_consteval__ and the parts of the qualified name joined with __) SYM
+   is, or "" if it is not one.  */
+
+static std::string
+native_consteval_entry_name (const char *sym)
+{
+  const char *prefix = "gtl_consteval__";
+  std::string qname;
+  if (strncmp (sym, prefix, strlen (prefix)) != 0)
+    return qname;
+  for (const char *p = sym + strlen (prefix); *p; ++p)
+    if (p[0] == '_' && p[1] == '_')
+      {
+	qname += "::";
+	++p;
+      }
+    else
+      qname += *p;
+  return qname;
+}
+
 static bool
 native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
 	     vec<cp_token, va_gc> *args, const std::string &text,
@@ -22564,6 +22587,31 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
       break;
   if (!p)
     {
+      std::string libs;
+      for (const char *path : native_macro_libs)
+	{
+	  if (!libs.empty ())
+	    libs += ", ";
+	  libs += path;
+	}
+      std::string qname = native_consteval_entry_name (sym);
+      if (!qname.empty () && !handles.is_empty ())
+	{
+	  /* A native consteval function without an implementation: an
+	     exception, reported where the function is called.  */
+	  message = (qname + ": no native implementation: its entry "
+		     + sym + " is not defined in "
+		     + (libs.empty ()
+			? std::string ("the native macro libraries required by "
+				       "std::meta::require_native_library or "
+				       "imported modules")
+			: "the libraries given with -fnative-macro-lib= ("
+			  + libs + ")")
+		     + "; define it with @native_consteval_implementation or "
+		       "TIN_CONSTEVAL");
+	  ok = false;
+	  return true;
+	}
       if (native_macro_libs.is_empty () && handles.is_empty ())
 	error_at (loc, "%<native_call%>: no native macro library is loaded; "
 		  "use %<-fnative-macro-lib=%> or "
@@ -22575,7 +22623,8 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
 		  fn, sym);
       else
 	error_at (loc, "%<native_call%>: %qD (symbol %qs) is not defined in "
-		  "a library given with %<-fnative-macro-lib=%>", fn, sym);
+		  "a library given with %<-fnative-macro-lib=%> (%s)", fn, sym,
+		  libs.c_str ());
       return false;
     }
 
@@ -22732,6 +22781,9 @@ native_failure_p (vec<cp_token, va_gc> *v)
        15, string: std::meta::require_native_library: load the native
 	  macro library of that name and record it for the CMI; returns an
 	  empty sequence
+       16, info: std::meta::wire_value: the encoding inside the value token
+	  of a wire type (the argument of its __wire_decode), or the null
+	  reflection
      long __builtin_token_query (int op, info)
        0: the number of tokens
        1: the std::meta::token_kind of the first token
@@ -23070,6 +23122,19 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
       return build_token_seq_reflection (loc, seq);
     }
 
+  if (code == CP_BUILT_IN_TOKEN_SEQ && op == 16)
+    {
+      /* std::meta::wire_value: the encoding inside a value token of a wire
+	 type (the argument of its call of std::meta::__wire_decode), or the
+	 null reflection.  */
+      vec<cp_token, va_gc> *v = seq_arg (1);
+      RETURN_IF_FAILED;
+      tree enc = NULL_TREE;
+      if (!vec_safe_is_empty (v) && (*v)[0].type == CPP_PREPARSED_EXPR)
+	enc = native_wire_token_encoding ((*v)[0].u.value);
+      return enc ? enc : get_null_reflection ();
+    }
+
   if (code == CP_BUILT_IN_TOKEN_SEQ && (op == 12 || op == 13))
     {
       /* std::meta::entity_of, constant_of: <meta> has checked the kind
@@ -23280,7 +23345,9 @@ cxx_eval_token_builtin (const constexpr_ctx *ctx, tree t, int code,
 	      r = (op == 9 ? REFLECT_EXPR_P (val)
 		   : (TREE_CODE (val) == INTEGER_CST
 		      || TREE_CODE (val) == REAL_CST
-		      || TREE_CODE (val) == CONSTRUCTOR));
+		      || TREE_CODE (val) == CONSTRUCTOR
+		      /* A value of a wire type (wire_token, seq_append_value).  */
+		      || native_wire_token_encoding (val) != NULL_TREE));
 	    }
 	}
       else if (op == 0)
