@@ -3423,11 +3423,6 @@ cxx_eval_add_base (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
   return r;
 }
 
-/* Evaluate the call T to __builtin_meta_remove (r) (std::meta::remove) or,
-   if IS_OPEN_P, __builtin_meta_is_open (r) (std::meta::is_open).  remove is
-   allowed where annotate is; is_open anywhere.  Both depend on the state of
-   the translation unit: the caller is not cached.  */
-
 /* Evaluate a call T to __builtin_meta_hash (info r): the FNV-1a 64-bit
    hash (offset basis 0xcbf29ce484222325, prime 0x100000001b3) of the bytes
    of the Itanium mangling of R as a template argument, from "Dm" on:
@@ -3483,13 +3478,17 @@ cxx_eval_meta_hash (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
 			   wi::uhwi (h, TYPE_PRECISION (size_type_node)));
 }
 
+/* Evaluate the call T to __builtin_meta_remove (r) (std::meta::remove),
+   allowed where annotate is.  It depends on the state of the translation
+   unit: the caller is not cached.  */
+
 static tree
-cxx_eval_meta_remove (const constexpr_ctx *ctx, tree t, bool is_open_p,
+cxx_eval_meta_remove (const constexpr_ctx *ctx, tree t,
 		      bool *non_constant_p, bool *overflow_p,
 		      tree *jump_target)
 {
   location_t loc = EXPR_LOCATION (t);
-  const char *name = is_open_p ? "is_open" : "remove";
+  const char *name = "remove";
   if (!call_stack.is_empty ())
     if (tree fn = cp_get_callee_fndecl_nofold (call_stack.last ()))
       if (DECL_NAME (fn) && id_equal (DECL_NAME (fn), name))
@@ -3509,10 +3508,6 @@ cxx_eval_meta_remove (const constexpr_ctx *ctx, tree t, bool is_open_p,
       return t;
     }
   ctx->global->state_dependent = true;
-  if (is_open_p)
-    return (cp_meta_is_open (REFLECT_EXPR_HANDLE (arg),
-			     REFLECT_EXPR_KIND (arg))
-	    ? boolean_true_node : boolean_false_node);
   if (ctx->manifestly_const_eval == mce_unknown)
     {
       *non_constant_p = true;
@@ -3939,11 +3934,8 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
 				  jump_target, DECL_FE_FUNCTION_CODE (fun));
 
       case CP_BUILT_IN_META_REMOVE:
-      case CP_BUILT_IN_META_IS_OPEN:
-	return cxx_eval_meta_remove (ctx, t,
-				     DECL_FE_FUNCTION_CODE (fun)
-				     == CP_BUILT_IN_META_IS_OPEN,
-				     non_constant_p, overflow_p, jump_target);
+	return cxx_eval_meta_remove (ctx, t, non_constant_p, overflow_p,
+				     jump_target);
 
       case CP_BUILT_IN_SET_BODY:
       case CP_BUILT_IN_SET_INITIALIZER:

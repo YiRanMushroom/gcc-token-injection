@@ -7418,7 +7418,6 @@ enum cp_built_in_function {
   CP_BUILT_IN_ANNOTATE,
   CP_BUILT_IN_ANNOTATE_DUP,
   CP_BUILT_IN_META_REMOVE,
-  CP_BUILT_IN_META_IS_OPEN,
   CP_BUILT_IN_AT_RUNTIME,
   CP_BUILT_IN_SET_BODY,
   CP_BUILT_IN_SET_INITIALIZER,
@@ -9867,7 +9866,6 @@ extern bool cp_deannotate_entity (location_t, tree, tree);
 extern tree cp_add_base_mem_initializers (tree, tree);
 extern int token_seq_init_kind (tree);
 extern bool cp_meta_remove (location_t, tree, reflect_kind);
-extern bool cp_meta_is_open (tree, reflect_kind);
 extern bool cp_removed_member_p (tree);
 extern GTY(()) tree cp_decorator_owner;
 extern bool cp_discarded_p			(tree);

@@ -7516,7 +7516,8 @@ Branch `meta-remove` on `cf2879792a2`. Tests:
 
 `<meta>`: `consteval void remove(info r)` (`__builtin_meta_remove`,
 `CP_BUILT_IN_META_REMOVE`) and `consteval bool is_open(info r)`
-(`__builtin_meta_is_open`, `CP_BUILT_IN_META_IS_OPEN`), evaluated by
+(`__builtin_meta_is_open`, `CP_BUILT_IN_META_IS_OPEN`; removed 2026-12-04,
+`std::meta::is_open` goes through `cp_entity_open_p`), evaluated by
 `cxx_eval_meta_remove` (constexpr.cc); the work is `cp_meta_remove` and
 `cp_meta_is_open` in reflect.cc. Both mark the evaluation state-dependent
 (the caller is not cached). `remove` is allowed where annotate is (a
@@ -10771,3 +10772,11 @@ string the wire macro emits). Renamed in `contrib/token-injection`
 `tin_api`, `TIN_EXPORT`, `TIN_API_VERSION`, `TIN_WIRE_CONSTEXPR` and the C
 structs of `token_injection_native.h`. Earlier sections of these notes keep
 the old spelling `tin::`.
+
+## `__builtin_meta_is_open` removed 2026-12-04
+
+`cp_meta_is_open` (reflect.cc), its declaration, `CP_BUILT_IN_META_IS_OPEN`
+and the builtin `__builtin_meta_is_open` were dead: nothing in `<meta>`,
+the headers or the testsuite called it; `std::meta::is_open` goes
+through `cp_entity_open_p` (parser.cc). `cxx_eval_meta_remove` lost its
+`is_open_p` parameter.

@@ -5289,36 +5289,6 @@ cp_meta_remove (location_t loc, tree handle, reflect_kind kind)
   return false;
 }
 
-/* std::meta::is_open (r): true for a class that is being defined and not
-   complete yet, and for a function that is not defined yet (its body, if
-   it is written in its class, not parsed yet).  */
-
-bool
-cp_meta_is_open (tree handle, reflect_kind kind)
-{
-  if (kind != REFLECT_UNDEF)
-    return false;
-  tree t = handle;
-  if (BASELINK_P (t))
-    t = BASELINK_FUNCTIONS (t);
-  t = maybe_get_first_fn (t);
-  if (TYPE_P (t))
-    {
-      t = TYPE_MAIN_VARIANT (strip_typedefs (t));
-      return (CLASS_TYPE_P (t) && TYPE_BEING_DEFINED (t)
-	      && !COMPLETE_TYPE_P (t));
-    }
-  t = STRIP_TEMPLATE (t);
-  if (TREE_CODE (t) != FUNCTION_DECL || cp_removed_member_p (t)
-      || !DECL_LANG_SPECIFIC (t) || fndecl_built_in_p (t)
-      || DECL_ARTIFICIAL (t))
-    return false;
-  if (DECL_PENDING_INLINE_P (t))
-    return true;
-  return (!DECL_INITIAL (t) && !DECL_DELETED_FN (t)
-	  && !DECL_DEFAULTED_FN (t));
-}
-
 /* Process std::meta::annotations_of and annotations_of_with_type.
    For a function F, let S(F) be the set of declarations, ignoring any explicit
    instantiations, that declare either F or a templated function of which F is
