@@ -291,7 +291,9 @@ above.
     were each run on one branch. The merged compiler was only run on the
     121 tests with default GC parameters.
 
-42. **Interpolating a `constexpr` local without a capture works only
+42. **Fixed 2026-12-04 for templates** (the operand is finished again at
+    instantiation, `cp_finish_interpolator_operand`); what follows is the
+    old text. **Interpolating a `constexpr` local without a capture works only
     outside templates.** `\(x)` / `$x` / `${x}` where the operand is
     exactly the name of a constexpr variable of an enclosing function is
     replaced by the variable's value (`token_interpolator_constant_operand`),
@@ -304,7 +306,8 @@ above.
     scalars in larger expressions (`\(n + 1)`) need nothing, by the
     ordinary rules.
 
-43. **A value token is not a literal token.** It parses as a finished
+43. *(2026-12-04: `\(5)` is an error now; value tokens come only from
+    `std::meta::wire_token` and the native interface.)* **A value token is not a literal token.** It parses as a finished
     primary-expression, so `\(5)_x` is not a user-defined literal
     ("expected ',' or ';' before '_x'"). String values are real string
     tokens: `extern \("C"sv) { }`, `operator \(""sv) _x` and
@@ -2831,3 +2834,16 @@ cannot (by design, 续三十一), and a specialization cannot be discarded.
 466. **One tag per member-declaration**: `static int a = 1, b = 2;` added
      gives `a` and `b` the tag of the whole member-declaration, so changing
      `b`'s initializer changes `a`'s symbol name too.
+
+## Interpolation takes no plain values (2026-12-04)
+
+467. **Files outside the GCC tree still use the old forms** (not edited, by
+     instruction): plain values `\(v.size())`, `\(42)`, and `[: \(m) :]`,
+     `^^\(f)` meaning the pre-2026-12-04 special cases. Listed in the
+     report of that change.
+468. **A splice used as a template argument needs parentheses**
+     (`get<(\(reflect_constant(i)))>()`), as C++26 requires for
+     `[: r :]`; `get<\(...)>` is an error now that the token is a splice.
+469. **`std::source_location` cannot be interpolated**: it is not a
+     structural type, so `reflect_constant` rejects it; pass
+     `file_name()` / `line()` separately.

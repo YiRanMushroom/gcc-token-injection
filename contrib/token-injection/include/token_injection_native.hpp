@@ -809,7 +809,7 @@ T extract (info r)
     }
 }
 
-/// Version 3: the value of the value token T (\(v) in the argument of
+/// Version 3: the value of the value token T (\(std::meta::wire_token (v)) or \(std::meta::reflect_constant (v)) in the argument of
 /// native_call): arithmetic types and bool, or a wire type.
 template <class T>
 T

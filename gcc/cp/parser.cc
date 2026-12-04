@@ -1578,6 +1578,7 @@ cp_lexer_get_preprocessor_token (unsigned flags, cp_token *token)
   token->purged_p = false;
   token->error_reported = false;
   token->tree_check_p = false;
+  token->splice_operand_p = false;
   /* Usually never see a zero, but just in case ... */
   token->main_source_p = line_table->depth <= 1;
 
@@ -5735,23 +5736,25 @@ cp_macro_element_tokens (vec<tree, va_gc> *argv, location_t loc)
 }
 
 /* Return a fresh copy of the tokens of the TOKEN_SEQ SEQ for an injection
-   queued at SITE, as a range that a lexer can be made from.  CLASS_SCOPE_P
-   is true if the tokens will be parsed as members of current_class_type.
+   queued at SITE, as a range that a lexer can be made from.
 
-   This is where an artificial token carrying a reflection gets its
-   meaning "the entity itself", by being rewritten into tokens the parser
-   knows:
-     the class being defined, in it	its name (so that it can also name
-					a constructor or destructor)
-     another type			one CPP_DECLTYPE token; a class-key,
-					enum or typename before it is dropped
+   This is the one place where an entity token, the interpolation \(r) of
+   a reflection, gets its meaning: the splice [: r :] written where the
+   token is, with typename or template implied by what r is.  It is
+   rewritten into tokens the parser knows:
+     a type				one CPP_DECLTYPE token (typename
+					[: r :]); a typename written before
+					it is the one implied
      a function template		template [: r :]
      a template before < ... > ::	template [: r :]
      a class or alias template before <	typename [: r :]
      another template before <		template [: r :]
      anything else			[: r :]
-   No keyword is added after a typename written in the sequence.
-   In [: \(r) :] and ^^ \(r) the token stays the reflection.
+   No keyword is added after a typename written in the sequence.  Nothing
+   else depends on the context: [: \(r) :] is [: [: r :] :], ^^\(r) is
+   ^^[: r :] and the class being defined is not named by its
+   injected-class-name (IMPLEMENTATION_NOTES, "Interpolated reflections
+   parse as a splice").
 
    MACRO is the name of the macro if this is the expansion of a macro call.
    EXTRA, if not null, is a ';' to add after the tokens unless they end
@@ -5951,8 +5954,7 @@ cp_reject_module_tokens (vec<cp_token, va_gc> *src, unsigned n,
 }
 
 static cp_token_cache *
-cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
-			  tree macro = NULL_TREE,
+cp_materialize_injection (tree seq, location_t site, tree macro = NULL_TREE,
 			  const cp_token *extra = NULL,
 			  bool splice_p = false)
 {
@@ -6054,69 +6056,37 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
 	  vec_safe_push (buf, nt);
 	  continue;
 	}
-      if (tok.type != CPP_PREPARSED_EXPR || !REFLECT_EXPR_P (tok.u.value))
+      if (tok.type != CPP_PREPARSED_EXPR || !REFLECT_EXPR_P (tok.u.value)
+	  || tok.splice_operand_p)
 	{
 	  vec_safe_push (buf, tok);
 	  continue;
 	}
 
+      /* An entity token, the interpolation of a reflection R: the splice
+	 [: R :] with typename or template implied by what R is, and
+	 nothing else (IMPLEMENTATION_NOTES, "Interpolated reflections parse
+	 as a splice").  So [: \(r) :] is [: [: r :] :], ^^\(r) is
+	 ^^[: r :], and the class being defined is not its
+	 injected-class-name.  */
       tree r = tok.u.value;
       tree h = REFLECT_EXPR_HANDLE (r);
       cpp_ttype prev = i > 0 ? (*src)[i - 1].type : CPP_EOF;
       cpp_ttype next = i + 1 < n ? (*src)[i + 1].type : CPP_EOF;
-      if (prev == CPP_OPEN_SPLICE && next == CPP_CLOSE_SPLICE)
-	{
-	  /* [: \(r) :].  When R reflects a value that is itself a
-	     reflection (reflect_constant (c)), the operand of the splice is
-	     that value, as it is written for any other constant.  */
-	  cp_token nt = tok;
-	  if (REFLECT_EXPR_P (h))
-	    nt.u.value = h;
-	  vec_safe_push (buf, nt);
-	  continue;
-	}
-      if (prev == CPP_REFLECT_OP
-	  /* ^^\(tmpl)<args> reflects the template-id: the token stays an
-	     entity token for the template (below).  */
-	  && !(next == CPP_LESS
-	       && (TREE_CODE (h) == TEMPLATE_DECL
-		   || (TREE_CODE (h) == OVERLOAD
-		       && TREE_CODE (OVL_FIRST (h)) == TEMPLATE_DECL))))
-	{
-	  /* ^^ \(r) is r.  */
-	  buf->pop ();
-	  vec_safe_push (buf, tok);
-	  continue;
-	}
       if (REFLECT_EXPR_KIND (r) == REFLECT_UNDEF
 	  && TYPE_P (h)
 	  && h != unknown_type_node)
 	{
+	  /* typename [: R :], as the type itself.  */
 	  cp_token nt = tok;
-	  if (class_scope_p
-	      && h == current_class_type
-	      && !TYPE_UNNAMED_P (h))
-	    {
-	      nt.type = CPP_NAME;
-	      nt.u.value = TYPE_IDENTIFIER (h);
-	      vec_safe_push (buf, nt);
-	      continue;
-	    }
 	  /* A nested class or alias removed by std::meta::remove (the
 	     other entity tokens become splices, which check it).  */
 	  cp_check_removed_use (h, tok.location, tf_warning_or_error);
-	  /* struct \(T), enum \(T), typename \(T): the type is known.  */
-	  if (prev == CPP_KEYWORD)
-	    {
-	      enum rid k = (*src)[i - 1].keyword;
-	      if (((k == RID_CLASS || k == RID_STRUCT || k == RID_UNION
-		    || k == RID_ENUM)
-		   && !(i > 1
-			&& (*src)[i - 2].type == CPP_KEYWORD
-			&& (*src)[i - 2].keyword == RID_USING))
-		  || (k == RID_TYPENAME && next != CPP_SCOPE))
-		buf->pop ();
-	    }
+	  /* typename \(T): the typename that is implied, written.  */
+	  if (prev == CPP_KEYWORD
+	      && (*src)[i - 1].keyword == RID_TYPENAME
+	      && next != CPP_SCOPE)
+	    buf->pop ();
 	  nt.type = CPP_DECLTYPE;
 	  nt.tree_check_p = true;
 	  nt.u.tree_check_value = ggc_cleared_alloc<struct tree_check> ();
@@ -6157,7 +6127,9 @@ cp_materialize_injection (tree seq, location_t site, bool class_scope_p,
       punct.u.value = NULL_TREE;
       punct.type = CPP_OPEN_SPLICE;
       vec_safe_push (buf, punct);
-      vec_safe_push (buf, tok);
+      cp_token op = tok;
+      op.splice_operand_p = true;
+      vec_safe_push (buf, op);
       punct.type = CPP_CLOSE_SPLICE;
       vec_safe_push (buf, punct);
     }
@@ -6323,7 +6295,7 @@ cp_parse_base_initializer (tree seq, tree type)
 {
   location_t saved_loc = input_location;
   cp_token_cache *cache
-    = cp_materialize_injection (seq, token_seq_location (seq), false);
+    = cp_materialize_injection (seq, token_seq_location (seq));
   cp_lexer *lexer = cp_lexer_new_from_tokens (cache);
   cp_lexer_note_injection (lexer);
   cp_parser *p = cp_parser_new (lexer);
@@ -6475,8 +6447,7 @@ cp_parser_drain_injections (cp_parser *parser, tree queue, bool member_p)
 	temp_override<tree> ob (cp_dump_by, (cp_class_final_dump_p
 					     ? cp_dump_queued_by (seq)
 					     : NULL_TREE));
-	cache = cp_materialize_injection (seq, EXPR_LOCATION (e),
-					  !ns && member_p);
+	cache = cp_materialize_injection (seq, EXPR_LOCATION (e));
       }
       if (ns)
 	{
@@ -6587,7 +6558,7 @@ cp_immediate_injection (tree fn, tree seq, location_t site)
       /* M6: the block is being evaluated by template instantiation.  */
       bool member_p = cp_inst_block_kind == 2;
       if (cp_token_cache *cache
-	  = cp_materialize_injection (seq, site, member_p))
+	  = cp_materialize_injection (seq, site))
 	{
 	  if (member_p)
 	    cp_inject_into_class_instantiation (cache);
@@ -6602,7 +6573,7 @@ cp_immediate_injection (tree fn, tree seq, location_t site)
     return false;
   cp_parser *parser = cur_consteval_block.parser;
   bool member_p = cur_consteval_block.member_p;
-  cp_token_cache *cache = cp_materialize_injection (seq, site, member_p);
+  cp_token_cache *cache = cp_materialize_injection (seq, site);
   if (!cache)
     return true;
   location_t saved_loc = input_location;
@@ -6946,8 +6917,7 @@ cp_inject_at_instantiation (tree queue, bool member_p, tree args)
 	temp_override<tree> ob (cp_dump_by, (cp_class_final_dump_p
 					     ? cp_dump_queued_by (seq)
 					     : NULL_TREE));
-	cache = cp_materialize_injection (seq, EXPR_LOCATION (e),
-					  !ns && member_p);
+	cache = cp_materialize_injection (seq, EXPR_LOCATION (e));
       }
       if (ns)
 	cp_inject_into_namespace (ns, cache);
@@ -8482,7 +8452,7 @@ cp_late_parse_expression (tree seq, location_t loc, tree name, tree parms,
      MODE 2: SEQ is the arguments of an expression macro call; they are
      parsed into ARGV and noted in PIECES.  */
   cp_token_cache *cache
-    = cp_materialize_injection (seq, loc, false, name, semi);
+    = cp_materialize_injection (seq, loc, name, semi);
   if (!cache)
     {
       if (mode)
@@ -9960,6 +9930,7 @@ cp_parser_splice (cp_parser *parser, cp_token *c0, tree seq, location_t site,
       c0->keyword = RID_MAX;
       c0->purged_p = false;
       c0->tree_check_p = false;
+      c0->splice_operand_p = false;
       c0->location = site;
       c0->u.value = dependent ? dependent : error_mark_node;
       lexer->next_token = c0;
@@ -9985,7 +9956,7 @@ cp_parser_splice (cp_parser *parser, cp_token *c0, tree seq, location_t site,
 	  }
       }
   }
-  cp_materialize_injection (seq, site, kind == 2, name, NULL, true);
+  cp_materialize_injection (seq, site, name, NULL, true);
   vec<cp_token, va_gc> *buf = injected_buffers->last ().tokens;
   cp_token *first = buf->address () + 1;
   cp_token *back = buf->address () + buf->length () - 1;
@@ -11828,6 +11799,7 @@ cp_parser_end_tentative_firewall (cp_parser *parser, cp_token_position start,
   token->type = CPP_PREPARSED_EXPR;
   token->u.value = expr;
   token->keyword = RID_MAX;
+  token->splice_operand_p = false;
   cp_lexer_purge_tokens_after (parser->lexer, start);
 }
 
@@ -12807,8 +12779,7 @@ cp_parser_primary_expression (cp_parser *parser,
 		  == cp_parse_context_key ()))
 	    return cp_expr (TREE_VEC_ELT (c, 1), token->location);
 	  cp_token_cache *cache
-	    = cp_materialize_injection (TREE_VEC_ELT (c, 0), token->location,
-					false);
+	    = cp_materialize_injection (TREE_VEC_ELT (c, 0), token->location);
 	  cp_parser_push_lexer_for_tokens (parser, cache);
 	  cp_expr e = cp_parser_expression (parser);
 	  cp_parser_require_end_of_injection (parser);
@@ -16773,6 +16744,97 @@ print_token_seq (cxx_pretty_printer *pp, tree seq)
     }
 }
 
+/* Print V, the value of a character or floating literal token, on PP as
+   a literal of the same type: the encoding prefix of a character literal
+   (u8'b', L'c'), the suffix of a floating literal of an extended type
+   (1.5f16, 1.5bf16; such a value is a conversion of a constant of the
+   type it is evaluated in).  The character itself and the digits are in
+   a canonical form.  Returns false, with nothing printed, for other
+   values.  */
+
+static bool
+print_literal_token_value (cxx_pretty_printer *pp, tree v)
+{
+  tree type = TYPE_MAIN_VARIANT (TREE_TYPE (v));
+  if (TREE_CODE (v) == INTEGER_CST)
+    {
+      const char *prefix;
+      if (type == char_type_node)
+	prefix = "";
+      else if (type == char8_type_node)
+	prefix = "u8";
+      else if (type == char16_type_node)
+	prefix = "u";
+      else if (type == char32_type_node)
+	prefix = "U";
+      else if (type == wchar_type_node)
+	prefix = "L";
+      else
+	return false;
+      unsigned HOST_WIDE_INT c
+	= (TREE_INT_CST_LOW (v)
+	   & (HOST_WIDE_INT_M1U >> (HOST_BITS_PER_WIDE_INT
+				    - TYPE_PRECISION (type))));
+      pp_string (pp, prefix);
+      pp_quote (pp);
+      if (c == '\\' || c == '\'')
+	{
+	  pp_character (pp, '\\');
+	  pp_character (pp, (int) c);
+	}
+      else if (c < 0x80 && ISPRINT ((int) c))
+	pp_character (pp, (int) c);
+      else if (c < 0x80)
+	pp_scalar (pp, "\\%03o", (unsigned) c);
+      else
+	pp_scalar (pp, "\\x" HOST_WIDE_INT_PRINT_HEX_PURE, c);
+      pp_quote (pp);
+      return true;
+    }
+
+  if (!SCALAR_FLOAT_TYPE_P (type)
+      || type == float_type_node
+      || type == double_type_node
+      || type == long_double_type_node)
+    return false;
+  tree r = v;
+  while (CONVERT_EXPR_P (r) || TREE_CODE (r) == NON_LVALUE_EXPR
+	 || TREE_CODE (r) == EXCESS_PRECISION_EXPR)
+    r = TREE_OPERAND (r, 0);
+  if (TREE_CODE (r) != REAL_CST)
+    return false;
+  const char *suffix = NULL;
+  char buf[8];
+  if (type == bfloat16_type_node)
+    suffix = "bf16";
+  else if (type == dfloat32_type_node)
+    suffix = "df";
+  else if (type == dfloat64_type_node)
+    suffix = "dd";
+  else if (type == dfloat128_type_node)
+    suffix = "dl";
+  else
+    for (int i = 0; i < NUM_FLOATN_NX_TYPES; i++)
+      if (type == FLOATN_NX_TYPE_NODE (i))
+	{
+	  snprintf (buf, sizeof buf, "f%d%s", floatn_nx_types[i].n,
+		    floatn_nx_types[i].extended ? "x" : "");
+	  suffix = buf;
+	  break;
+	}
+  if (!suffix)
+    return false;
+  /* As many digits as the literal's own type needs (pp_c_floating_constant).  */
+  const struct real_format *fmt = REAL_MODE_FORMAT (TYPE_MODE (type));
+  REAL_VALUE_TYPE d = TREE_REAL_CST (r);
+  int digits = 2 + (d.decimal ? fmt->p : fmt->p * 643L / 2136);
+  char num[64];
+  real_to_decimal (num, &d, sizeof num, digits, 1);
+  pp_string (pp, num);
+  pp_string (pp, suffix);
+  return true;
+}
+
 /* Print the token TOK on PP.  */
 
 static void
@@ -16812,11 +16874,21 @@ print_token (cxx_pretty_printer *pp, const cp_token *tok)
 	  if (TREE_CODE (v) == USERDEF_LITERAL)
 	    {
 	      suffix = USERDEF_LITERAL_SUFFIX_ID (v);
+	      tree num = USERDEF_LITERAL_NUM_STRING (v);
+	      if (num && TREE_CODE (num) == STRING_CST)
+		{
+		  /* A user-defined numeric literal keeps its spelling.  */
+		  pp_string (pp, TREE_STRING_POINTER (num));
+		  pp_string (pp, IDENTIFIER_POINTER (suffix));
+		  break;
+		}
 	      v = USERDEF_LITERAL_VALUE (v);
 	    }
 	  if (TREE_CODE (v) == STRING_CST)
 	    /* String tokens hold their source spelling.  */
 	    pp_string (pp, TREE_STRING_POINTER (v));
+	  else if (print_literal_token_value (pp, v))
+	    ;
 	  else
 	    {
 	      pp->set_padding (pp_none);
@@ -18765,14 +18837,49 @@ build_std_meta_call (location_t loc, const char *name,
 			   /*koenig_p=*/false, tf_warning_or_error);
 }
 
-/* E is the operand of an interpolator.  If it names a constexpr variable
-   of an enclosing function, return the value of the variable: the operand
-   is passed to std::meta::__interp by reference, which would be an odr-use
-   and need a capture in a lambda or a consteval block.  */
+/* Whether FN, a function or overload set, is one of the functions in
+   <meta> that the compiler calls for an interpolator: std::meta::__interp,
+   __interp_list or __interp_comma.  Their arguments are interpolator
+   operands (cp_finish_interpolator_operand).  */
 
-static tree
-token_interpolator_constant_operand (tree e)
+bool
+cp_interpolator_fn_p (tree fn)
 {
+  if (!fn || !std_meta_node)
+    return false;
+  if (TREE_CODE (fn) == TEMPLATE_ID_EXPR)
+    fn = TREE_OPERAND (fn, 0);
+  if (TREE_CODE (fn) != OVERLOAD && TREE_CODE (fn) != FUNCTION_DECL
+      && TREE_CODE (fn) != TEMPLATE_DECL)
+    return false;
+  fn = OVL_FIRST (fn);
+  if (CP_DECL_CONTEXT (fn) != std_meta_node || !DECL_NAME (fn))
+    return false;
+  tree name = DECL_NAME (fn);
+  return (id_equal (name, "__interp") || id_equal (name, "__interp_list")
+	  || id_equal (name, "__interp_comma"));
+}
+
+/* Finish the operand E of an interpolator at LOC, where it is parsed or,
+   in a template, where the template is instantiated (tsubst of the call
+   of the function cp_interpolator_fn_p says).
+
+   - If E names a constexpr variable of an enclosing function, the result
+     is the value of the variable: the operand is passed to <meta> by
+     reference, which would be an odr-use and need a capture in a lambda
+     or a consteval block.  In a template that is done at instantiation,
+     where the value is known.
+   - Unless E is type-dependent, its type must be one that \( ) takes,
+     std::meta::__interpolable: a token sequence, a token or a reflection.
+     Otherwise this is an error (unless COMPLAIN is quiet) and the result
+     is error_mark_node.  */
+
+tree
+cp_finish_interpolator_operand (tree e, location_t loc,
+				tsubst_flags_t complain)
+{
+  if (error_operand_p (e) || PACK_EXPANSION_P (e))
+    return e;
   tree v = tree_strip_any_location_wrapper (e);
   if (VAR_P (v)
       && !processing_template_decl
@@ -18781,9 +18888,53 @@ token_interpolator_constant_operand (tree e)
     {
       tree c = decl_really_constant_value (v);
       if (c != v)
-	return c;
+	e = c;
     }
-  return e;
+  if (type_dependent_expression_p (e))
+    return e;
+
+  tree concept_tmpl
+    = lookup_qualified_name (std_meta_node, "__interpolable",
+			     LOOK_want::NORMAL, /*complain=*/false);
+  if (TREE_CODE (concept_tmpl) != TEMPLATE_DECL
+      || !concept_definition_p (concept_tmpl))
+    /* An older <meta>: __interp decides.  */
+    return e;
+  /* _Tp as std::meta::__interp (_Tp&&) deduces it.  */
+  tree type = TREE_TYPE (e);
+  if (lvalue_p (e))
+    type = cp_build_reference_type (type, /*rval=*/false);
+  tree check = build_concept_check (concept_tmpl, type, NULL_TREE, tf_none);
+  if (check != error_mark_node
+      && evaluate_concept_check (check) == boolean_true_node)
+    return e;
+  if (complain & tf_error)
+    {
+      auto_diagnostic_group d;
+      error_at (loc, "%<\\( )%> takes a token sequence, a token or a "
+		"reflection, not a value of type %qT", TREE_TYPE (e));
+      inform (loc, "a value is inserted as "
+	      "%<\\(std::meta::reflect_constant(v))%>");
+    }
+  return error_mark_node;
+}
+
+/* Return the call of the function FN in <meta> that makes the tokens of an
+   interpolator at LOC from its operands ARGS, each finished by
+   cp_finish_interpolator_operand.  */
+
+static tree
+build_interpolator_call (location_t loc, const char *fn,
+			 vec<tree, va_gc> **args)
+{
+  for (tree &a : **args)
+    {
+      a = cp_finish_interpolator_operand (a, cp_expr_loc_or_loc (a, loc),
+					  tf_warning_or_error);
+      if (a == error_mark_node)
+	return error_mark_node;
+    }
+  return build_std_meta_call (loc, fn, args);
 }
 
 /* Parse the operand of an interpolator and return the expression, of type
@@ -18816,12 +18967,12 @@ cp_parser_token_interpolator_operand (cp_parser *parser, location_t loc)
       if (e == error_mark_node)
 	return error_mark_node;
       vec_safe_push (args, e);
-      return build_std_meta_call (loc, fn, &args);
+      return build_interpolator_call (loc, fn, &args);
     }
   if (error_operand_p (e))
     return error_mark_node;
-  vec_safe_push (args, token_interpolator_constant_operand (e));
-  return build_std_meta_call (loc, "__interp", &args);
+  vec_safe_push (args, e);
+  return build_interpolator_call (loc, "__interp", &args);
 }
 
 /* Parse an interpolator in a token sequence literal; the next token is
@@ -18888,9 +19039,8 @@ cp_parser_token_interpolator_1 (cp_parser *parser)
 		}
 	      if (!error_operand_p (e))
 		{
-		  e = token_interpolator_constant_operand (e);
 		  releasing_vec args (make_tree_vector_single (e));
-		  e = build_std_meta_call (loc, "__interp", &args);
+		  e = build_interpolator_call (loc, "__interp", &args);
 		}
 	      if (error_operand_p (e))
 		list = error_mark_node;
@@ -18950,7 +19100,7 @@ cp_parser_token_interpolator_1 (cp_parser *parser)
       if (r != error_mark_node)
 	{
 	  releasing_vec args2 (make_tree_vector_single (r));
-	  r = build_std_meta_call (loc, "__interp", &args2);
+	  r = build_interpolator_call (loc, "__interp", &args2);
 	}
     }
   else if (tokens_p)
@@ -19469,7 +19619,7 @@ cp_emit_at_runtime (void)
 	  lex_text_into_tokens (loc, "} (), true);", toks);
 	  tree seq = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc,
 								     toks));
-	  cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+	  cp_token_cache *cache = cp_materialize_injection (seq, loc);
 	  injected_buffers->last ().at_runtime = true;
 	  cp_inject_into_namespace (TREE_OPERAND (e, 0), cache);
 	}
@@ -22028,7 +22178,10 @@ native_invoke (const char *name, const tin_value *args, uint32_t nargs,
 }
 
 /* token_value (version 3): the value of a value token: INT, UINT, BOOL,
-   DOUBLE for the scalars, LIST for a value of a wire type (\(v)).  */
+   DOUBLE for the scalars, LIST for a value of a wire type
+   (\(std::meta::wire_token (v))).  A scalar is also read from the entity
+   token of the reflection of a constant, \(std::meta::reflect_constant (v)),
+   the way a value is interpolated.  */
 
 static int32_t
 native_token_value (tin_token t, tin_value *out)
@@ -22038,6 +22191,10 @@ native_token_value (tin_token t, tin_value *out)
   if (!e)
     return 0;
   tree v = e->tok.type == CPP_PREPARSED_EXPR ? e->tok.u.value : NULL_TREE;
+  if (v && REFLECT_EXPR_P (v)
+      && (TREE_CODE (REFLECT_EXPR_HANDLE (v)) == INTEGER_CST
+	  || TREE_CODE (REFLECT_EXPR_HANDLE (v)) == REAL_CST))
+    v = REFLECT_EXPR_HANDLE (v);
   if (v && TREE_CODE (v) == INTEGER_CST)
     {
       if (TREE_CODE (TREE_TYPE (v)) == BOOLEAN_TYPE)
@@ -40864,7 +41021,7 @@ cp_parser_init_declarator (cp_parser* parser,
 				       parser->lexer->next_token);
 	      }
 	    else if (cp_token_cache *cache
-		     = cp_materialize_injection (seq, site, false))
+		     = cp_materialize_injection (seq, site))
 	      {
 		injected_buffers->last ().set_what = 2;
 		cp_parser_push_lexer_for_tokens (parser, cache);
@@ -45560,7 +45717,7 @@ cp_decorator_define_outside (tree ns, tree tokens, location_t loc)
   if (!cp_injection_depth_ok (loc))
     return;
   temp_override<int> od (decorator_gen_depth, decorator_gen_depth + 1);
-  cp_token_cache *cache = cp_materialize_injection (tokens, loc, false);
+  cp_token_cache *cache = cp_materialize_injection (tokens, loc);
   if (!cache)
     return;
   injected_buffers->last ().decorator = true;
@@ -45627,7 +45784,7 @@ cp_decorator_outside (tree entity, tree ns, tree tokens, location_t loc)
   if (!cp_injection_depth_ok (loc))
     return;
   temp_override<int> od (decorator_gen_depth, decorator_gen_depth + 1);
-  cp_token_cache *cache = cp_materialize_injection (tokens, loc, false);
+  cp_token_cache *cache = cp_materialize_injection (tokens, loc);
   if (!cache)
     return;
   injected_buffers->last ().decorator = true;
@@ -46193,8 +46350,7 @@ cp_open_class_add_members (cp_parser *parser, tree cls, tree tokens,
 			   && TYPE_MAIN_VARIANT (current_class_type) == cls);
       cp_parser_metaclass_final (parser, 1, tokens, loc);
     }
-  else if (cp_token_cache *cache = cp_materialize_injection (tokens, loc,
-							      true))
+  else if (cp_token_cache *cache = cp_materialize_injection (tokens, loc))
     cp_inject_into_class_instantiation (cache);
 }
 
@@ -46505,7 +46661,7 @@ static void
 cp_parser_metaclass_final (cp_parser *parser, int where, tree seq,
 			   location_t loc)
 {
-  cp_token_cache *cache = cp_materialize_injection (seq, loc, where == 1);
+  cp_token_cache *cache = cp_materialize_injection (seq, loc);
   if (!cache)
     return;
   injected_buffers->last ().decorator = true;
@@ -47550,7 +47706,7 @@ cp_replace_specialization (tree type, tree tokens, location_t loc)
   if (cp_injection_dump_p)
     cp_dump_record ("replace", "replace", type, loc,
 		    TOKEN_SEQ_TOKENS (tokens), NULL, "specialization");
-  cp_token_cache *cache = cp_materialize_injection (tokens, loc, false);
+  cp_token_cache *cache = cp_materialize_injection (tokens, loc);
   if (!cache)
     {
       pushclass (type);
@@ -47670,7 +47826,7 @@ cp_replace_template_member (tree member, tree tokens, location_t loc)
   if (cp_injection_dump_p)
     cp_dump_record ("replace", "replace", member, loc,
 		    TOKEN_SEQ_TOKENS (tokens), NULL, NULL);
-  cp_token_cache *cache = cp_materialize_injection (tokens, loc, true);
+  cp_token_cache *cache = cp_materialize_injection (tokens, loc);
   if (!cache)
     return NULL_TREE;
   injected_buffers->last ().decorator = true;
@@ -48014,7 +48170,7 @@ cp_decorators_expand_macros (cp_parser *parser, int where, tree exprs,
       /* The attributes the expansions brought, applied to the entity as
 	 if they had been written on its declaration.  */
       tree seq = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, attrs));
-      if (cp_token_cache *cache = cp_materialize_injection (seq, loc, false))
+      if (cp_token_cache *cache = cp_materialize_injection (seq, loc))
 	{
 	  cp_parser_push_lexer_for_tokens (parser, cache);
 	  tree a = cp_parser_attributes_opt (parser);
@@ -48669,7 +48825,7 @@ cp_set_body (location_t loc, tree h, tree seq)
     }
   /* A member function whose body is parsed at the end of its class: its
      saved tokens are replaced now.  */
-  cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+  cp_token_cache *cache = cp_materialize_injection (seq, loc);
   if (!cache)
     return false;
   injected_buffers->last ().set_what = 1;
@@ -48717,7 +48873,7 @@ cp_set_body_define (tree fn)
   f->parser = p;
   f->prev = injection_parser_frames;
   injection_parser_frames = f;
-  if (cp_token_cache *cache = cp_materialize_injection (seq, site, false))
+  if (cp_token_cache *cache = cp_materialize_injection (seq, site))
     {
       injected_buffers->last ().set_what = 1;
       cp_parser_push_lexer_for_tokens (p, cache);
@@ -48780,7 +48936,7 @@ cp_set_body_instantiate (tree d, tree tmpl, tree args)
   f->prev = injection_parser_frames;
   injection_parser_frames = f;
 
-  if (cp_token_cache *cache = cp_materialize_injection (seq, site, false))
+  if (cp_token_cache *cache = cp_materialize_injection (seq, site))
     {
       injected_buffers->last ().set_what = 1;
       cp_parser_push_lexer_for_tokens (p, cache);
@@ -48862,7 +49018,7 @@ cp_set_init_instantiate (tree d, tree tmpl, tree args, tree *init,
   f->prev = injection_parser_frames;
   injection_parser_frames = f;
 
-  if (cp_token_cache *cache = cp_materialize_injection (seq, site, false))
+  if (cp_token_cache *cache = cp_materialize_injection (seq, site))
     {
       injected_buffers->last ().set_what = 2;
       cp_parser_push_lexer_for_tokens (p, cache);
@@ -48993,7 +49149,7 @@ cp_set_initializer (location_t loc, tree h, tree seq)
 	}
       return true;
     }
-  cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+  cp_token_cache *cache = cp_materialize_injection (seq, loc);
   if (!cache)
     return false;
   injected_buffers->last ().set_what = 2;
@@ -49096,7 +49252,7 @@ cp_parser_static_member_initializer (cp_parser *parser, tree decl,
 	    cp_lexer_consume_token (parser->lexer);
 	  cp_token_cache *cache = NULL;
 	  if (!vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
-	    cache = cp_materialize_injection (seq, site, false);
+	    cache = cp_materialize_injection (seq, site);
 	  if (cache)
 	    {
 	      injected_buffers->last ().set_what = 2;
@@ -49199,7 +49355,7 @@ cp_set_nsdmi_instantiate (tree member)
   location_t site = tree_to_uhwi (TREE_PURPOSE (*e));
   if (vec_safe_is_empty (TOKEN_SEQ_TOKENS (seq)))
     return NULL_TREE;
-  cp_token_cache *cache = cp_materialize_injection (seq, site, false);
+  cp_token_cache *cache = cp_materialize_injection (seq, site);
   if (!cache)
     return error_mark_node;
   injected_buffers->last ().set_what = 2;
@@ -49479,7 +49635,7 @@ cp_set_default_argument (location_t loc, tree parm, tree seq)
   tree def = NULL_TREE;
   if (t0)
     {
-      cp_token_cache *cache = cp_materialize_injection (seq, loc, false);
+      cp_token_cache *cache = cp_materialize_injection (seq, loc);
       if (!cache)
 	return false;
       injected_buffers->last ().set_what = 2;
@@ -49820,8 +49976,7 @@ cp_parse_replacement (cp_parser *parser, decorator_pending *p)
 		name, DECORATOR_QUEUE_ROUNDS);
       return;
     }
-  cp_token_cache *cache = cp_materialize_injection (p->replace_tokens, loc,
-						    p->where == 1);
+  cp_token_cache *cache = cp_materialize_injection (p->replace_tokens, loc);
   if (!cache)
     return;
   ++replace_depth;
@@ -50211,7 +50366,7 @@ cp_decorator_expand (cp_parser *parser, tree item, tree target,
   if (TREE_CODE (fn) == TEMPLATE_ID_EXPR)
     fn = TREE_OPERAND (fn, 0);
   cp_token_cache *cache
-    = cp_materialize_injection (seq, mloc, false, OVL_NAME (fn));
+    = cp_materialize_injection (seq, mloc, OVL_NAME (fn));
   if (!cache)
     return;
   cp_parser_push_lexer_for_tokens (parser, cache);
@@ -50504,7 +50659,7 @@ cp_inject_into_named_class (tree cls, tree seq, location_t loc, bool own)
   tree saved_fields = TYPE_FIELDS (cls);
   tree saved_last = saved_fields ? tree_last (saved_fields) : NULL_TREE;
 
-  cp_token_cache *cache = cp_materialize_injection (seq, loc, true);
+  cp_token_cache *cache = cp_materialize_injection (seq, loc);
   cp_lexer *lexer = NULL;
   cp_parser *p = NULL;
   injection_parser_frame *f = NULL;
@@ -57252,7 +57407,7 @@ cp_parser_function_definition_from_specifiers_and_declarator
 	  /* set_body: the new body is parsed instead of the written one.  */
 	  while (parser->lexer->next_token < body_last)
 	    cp_lexer_consume_token (parser->lexer);
-	  cache = cp_materialize_injection (new_body, new_body_site, false);
+	  cache = cp_materialize_injection (new_body, new_body_site);
 	}
       if (cache)
 	{

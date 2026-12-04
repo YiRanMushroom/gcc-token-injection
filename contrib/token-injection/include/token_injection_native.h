@@ -124,7 +124,7 @@ typedef struct tin_result
 } tin_result;
 
 /* token_kind: the values of std::meta::token_kind.  An entity token
-   (an interpolated reflection, \(^^T)), a value token (\(42)) and other
+   (an interpolated reflection, \(^^T)), a value token and other
    bound elements are TIN_TOKEN_ANNOTATION.  */
 enum
 {
@@ -308,7 +308,7 @@ typedef struct tin_api
      of elements or a wrong kind is a failure ("wire: S: check value 1
      does not match 2 (the members differ)").  Where they cross: a LIST
      argument of invoke / invoke_info for a parameter of a wire type; a
-     result of a wire type is a LIST; \(v) of a wire type in the
+     result of a wire type is a LIST; std::meta::wire_token (v) in the
      argument of native_call is a value token that token_value reads;
      seq_append_value makes a value token from a LIST.  */
   tin_list (*list_new) (void);

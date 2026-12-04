@@ -59,7 +59,12 @@ struct GTY (()) cp_token {
   bool purged_p : 1;
   bool tree_check_p : 1;
   bool main_source_p : 1;
-  /* 3 unused bits.  */
+  /* True for the reflection token that cp_materialize_injection put
+     between [: and :] for an entity token: an operand of a splice, not an
+     entity token any more, so that a later injection of the same tokens
+     (a nested literal) leaves it alone.  */
+  bool splice_operand_p : 1;
+  /* 2 unused bits.  */
 
   /* The location at which this token was found.  */
   location_t location;

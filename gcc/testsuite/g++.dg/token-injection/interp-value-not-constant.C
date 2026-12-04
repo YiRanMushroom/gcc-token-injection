@@ -6,5 +6,4 @@
 #include <meta>
 
 int n = 3;
-constexpr auto t = ^^{ int x = \(n); };  // { dg-message "in 'constexpr' expansion" }
-// { dg-error "'n' is not usable in a constant expression" "" { target *-*-* } 0 }
+constexpr auto t = ^^{ int x = \(std::meta::reflect_constant(n)); };  // { dg-error "the value of 'n' is not usable in a constant expression" }

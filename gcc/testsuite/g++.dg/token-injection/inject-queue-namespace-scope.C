@@ -6,7 +6,7 @@
 #include <string_view>
 
 consteval auto decl(std::meta::info r, int val, std::string_view name) {
-  return ^^{ constexpr \(r) \(std::meta::id(name)) = \(val); };
+  return ^^{ constexpr \(r) \(std::meta::id(name)) = \(std::meta::reflect_constant(val)); };
 }
 
 consteval {

@@ -30,7 +30,7 @@ wire_facts (const tin_api *api, tin_seq args, tin_seq *result)
       text (name, msg);
     };
 
-    // Compile time -> native: the value token of \(s).
+    // Compile time -> native: the value token of std::meta::wire_token (s).
     geo3::shape s = tin::value_of<geo3::shape> (in[0]);
     text ("s_name", s.name);
     num ("s_n", s.n);

@@ -9795,6 +9795,8 @@ extern bool compare_reflections (tree, tree) ATTRIBUTE_PURE;
 
 extern tree build_token_seq_reflection (location_t, vec<cp_token, va_gc> *);
 extern tree finish_token_seq_expr (location_t, tree, tree);
+extern bool cp_interpolator_fn_p (tree);
+extern tree cp_finish_interpolator_operand (tree, location_t, tsubst_flags_t);
 extern tree cxx_eval_token_seq_expr (const constexpr_ctx *, tree, bool *,
 				     bool *, tree *);
 extern tree cxx_eval_token_builtin (const constexpr_ctx *, tree, int, bool *,

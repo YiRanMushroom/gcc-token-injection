@@ -23163,6 +23163,17 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	releasing_vec call_args;
 	tsubst_call_args (t, args, complain, in_decl, call_args);
 
+	/* The operands of an interpolator \( ), finished as where a
+	   non-template is parsed.  */
+	if (cp_interpolator_fn_p (function))
+	  for (tree &a : *call_args)
+	    {
+	      a = cp_finish_interpolator_operand (a, cp_expr_loc_or_input_loc
+						     (t), complain);
+	      if (a == error_mark_node)
+		RETURN (error_mark_node);
+	    }
+
 	/* Stripped-down processing for a call in a thunk.  Specifically, in
 	   the thunk template for a generic lambda.  */
 	if (call_from_lambda_thunk_p (t))

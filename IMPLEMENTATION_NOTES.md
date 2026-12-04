@@ -402,7 +402,7 @@ Not in M2: injection of any kind, macros, hooks, cloning,
 | Token | Stored as |
 |---|---|
 | entity, `\(^^int)` | `CPP_PREPARSED_EXPR` whose value is the `REFLECT_EXPR` |
-| value, `\(42)`, `\(1.5)`, `\(true)`, `\(E::a)` | `CPP_PREPARSED_EXPR` whose value is the constant (with its type) |
+| value (2026-12-04: only `wire_token` and the native interface; `\(42)` is an error) | `CPP_PREPARSED_EXPR` whose value is the constant (with its type) |
 | string value, `\("abc"sv)`, `str_lit(...)` | ordinary `CPP_STRING` token, spelling rebuilt with escapes |
 | identifier, `id(...)`, `\$name` | ordinary `CPP_NAME` |
 | `\(operators)`, `\(punctuator)` | the ordinary punctuator / keyword tokens |
@@ -520,7 +520,7 @@ Interpolation (§2)
 - Values that can become a token: arithmetic and enumeration types, and
   strings (string literal, or a class with `size()` and `data()`, `char`
   or `char8_t` only). Pointers, `nullptr` and other classes are an error
-  ("a value of type 'T' cannot become a token").
+  ("a value of type 'T' cannot become a token"). *(Superseded 2026-12-04: see "Interpolation takes no plain values; interpolated reflections parse as a splice".)*
 - `\(e...)`: the separator is a comma. `\(e...; sep)`: `sep` is an
   assignment-expression interpolated like `\(sep)`, evaluated once per
   evaluation of the literal. The separator is emitted between all elements,
@@ -649,7 +649,7 @@ The kind of token is decided in two steps.
 
 Open points in the paper, and what was chosen:
 
-- *What is a value token?* P4380R1 says the token means the value and is not
+- *What is a value token?* *(Superseded 2026-12-04: see "Interpolation takes no plain values; interpolated reflections parse as a splice".)* P4380R1 says the token means the value and is not
   a literal spelling. Here an integer or floating value becomes the same
   token a literal of that type and value would be (`CPP_NUMBER`, or a
   character token for character types), so `^^{ \(42) } == ^^{ 42 }` and
@@ -897,7 +897,6 @@ function was changed.
 
 | The reflection is | It becomes |
 |---|---|
-| the class being defined, in a class-scope injection | the identifier of the class (its injected-class-name), so that `\(cls)(int) { }` declares a constructor |
 | any other type | one `CPP_DECLTYPE` token carrying the type; a `class`/`struct`/`union`/`enum` (not after `using`) or a `typename` not followed by `::` written before it is dropped |
 | a function template | `template [: r :]` |
 | a template followed by `< ... > ::` | `template [: r :]` |
@@ -905,9 +904,11 @@ function was changed.
 | another template followed by `<` | `template [: r :]` |
 | anything else: variable, function, member, enumerator, namespace, base class, value, ... | `[: r :]` |
 
-Exceptions: after a `typename` written in the sequence no keyword is added;
-`[: \(r) :]` is left as it is, so the P3294R2 way of writing a splice keeps
-working; `^^ \(r)` becomes `r`.
+Exception: after a `typename` written in the sequence no keyword is added.
+(Until 2026-12-04 `[: \(r) :]` was left as it is, `^^ \(r)` became `r`,
+the class being defined became its injected-class-name and a class-key
+before a type was dropped; all removed, see "Interpolation takes no plain
+values; interpolated reflections parse as a splice".)
 
 Consequences:
 
@@ -5630,7 +5631,7 @@ buffer ends with a jump that leads to that token.
 
 ### 5. Minor
 
-- In injected tokens, `[: \(r) :]` where `r` reflects a value that is
+- *(Superseded 2026-12-04: see "Interpolation takes no plain values; interpolated reflections parse as a splice".)* In injected tokens, `[: \(r) :]` where `r` reflects a value that is
   itself a reflection (`reflect_constant(c)`) puts the value `c` in the
   splice: the same as `[: \(c) :]` (`cp_materialize_injection`).
 - The receiver form as a type-id (`using X = obj.type_of!();`): at the
@@ -6377,7 +6378,7 @@ Commit "Merge fix: annotate-extras with decorator-grammar":
 
 ## Entity tokens for member templates in template arguments
 
-`^^\(r)` in injected tokens becomes the token `r` itself: a REFLECT_EXPR
+*(Superseded 2026-12-04: see "Interpolation takes no plain values; interpolated reflections parse as a splice".)* `^^\(r)` in injected tokens became the token `r` itself: a REFLECT_EXPR
 whose handle is the bare TEMPLATE_DECL. As a template argument inside a template, e.g.
 `template <class... A> void k(A&&...) { this->h<^^\(r)>(); }`,
 `convert_nontype_argument` calls `instantiate_non_dependent_expr`, which
@@ -8126,7 +8127,7 @@ KNOWN_ISSUES 410-420.
 | Order for macros | the macro's record after its evaluation (it carries the expansion); what the evaluation did comes first, one level deeper |
 | `queue_injection` | recorded at the call, with the tokens (not when the queue is parsed); in a decorator not repeated as `op:add_members` |
 | `keep` | recorded (`op:keep`) |
-| Entity and value tokens | `Name /*entity*/`, `42 /*value*/`, also in `pretty_string_of` |
+| Entity and value tokens | `Name /*entity*/`, `42 /*value*/`, also in `pretty_string_of`; a constant reflection `std::meta::reflect_constant(42) /*entity*/` |
 | Implicit instantiations | `template<> struct S<int>` too; members from GCC's declaration printer |
 | Template patterns | printed when touched (decorator before the template-head), head `template<parameters>` without default arguments |
 | Access | labels computed from the members (an injected `private:` shows as a label before the member) |
@@ -9985,15 +9986,16 @@ collision is an ODR violation, not a security issue).
      `vr <name>`, `ns <prefix> <unqualified-name>`, ...); a type is
      `^^ty` and its `<type>` (`^^tyl` for `long`); substitutions start
      afresh for each token;
-   - value token (an interpolated constant, `\(42)`): `#` followed by the
+   - value token (from `wire_token` or the native interface; an
+     interpolated constant is an entity token since 2026-12-04): `#` followed by the
      `<template-arg>` of the value (`#Li42E`; a class-type value `#tl...E`
      as for a class-type template argument).
    - floating values, literal or interpolated, are never printed in
      decimal: the Itanium `<float>` is the bit pattern of the value in the
      target's format as lower-case hex digits, most significant first
      (`float` `#Lf` + 8 digits, `double` `#Ld` + 16 digits; `long double`
-     on x86-64 is the 80-bit format, `#Le` + 20 digits; `0.1` interpolated
-     is `#Ld3fb999999999999aE`), so the hash depends on the exact value,
+     on x86-64 is the 80-bit format, `#Le` + 20 digits; `0.1` is
+     `#Ld3fb999999999999aE`), so the hash depends on the exact value,
      and a target with another format gives another tag.
    `#` and `^^` followed directly by a letter are not the spelling of any
    token, so these forms cannot be confused with spelled tokens.
@@ -10036,14 +10038,17 @@ scan-assembler; `added-hash-node.C`, `added-hash-node-b.C`,
        bytes: struct Node { int a ; virtual int get ( ) const { return a + #Li1E ; } }
        tag:   inja25f043d2220f0ae   (_ZTVN1S4NodeB19inja25f043d2220f0aeE)
 
-5. `double k () const { return \(tenth); }` with `constexpr double
-   tenth = 0.1;` (a value token)
+5. `double k () const { return \(std::meta::reflect_constant(tenth)); }`
+   with `constexpr double tenth = 0.1;` (an entity token; since 2026-12-04
+   it is hashed as the splice `[: r :]` it becomes, the reflection of the
+   value `vl <expr-primary>`)
 
-       bytes: double k ( ) const { return #Ld3fb999999999999aE ; }
+       bytes: double k ( ) const { return [: ^^vlLd3fb999999999999aE :] ; }
        hex:   64 6f 75 62 6c 65 20 6b 20 28 20 29 20 63 6f 6e 73 74 20 7b
-              20 72 65 74 75 72 6e 20 23 4c 64 33 66 62 39 39 39 39 39 39
-              39 39 39 39 39 39 61 45 20 3b 20 7d
-       tag:   inj77075afb0949d4f4   (_ZNK1V1kB19inj77075afb0949d4f4Ev)
+              20 72 65 74 75 72 6e 20 5b 3a 20 5e 5e 76 6c 4c 64 33 66 62
+              39 39 39 39 39 39 39 39 39 39 39 39 61 45 20 3a 5d 20 3b 20
+              7d
+       tag:   injf6ec1b676d17fa39   (_ZNK1V1kB19injf6ec1b676d17fa39Ev)
 
 What is not compiler-independent (GCC hashes something, but another
 compiler cannot be expected to produce the same bytes; KNOWN_ISSUES 461):
@@ -10511,3 +10516,104 @@ declarations are ordinary syntax errors); new `macro-expr-annotation-neg.C`
 (operator spellings, `this`, class scope, templates, `^^operator@`).
 48 files changed (token-injection, modules `tokseq-1`/`-2`/`-5`,
 decorators `integration-friend-macros.C`), 2 new.
+
+## Interpolation takes no plain values; interpolated reflections parse as a splice 2026-12-04
+
+Spec: `recon/milestones-r1.md` Part 40, "Interpolation takes no plain
+values" and "Interpolated reflections parse strictly as a splice".
+
+### 1. Rule
+
+- `\( e )` (and `$e`, `${e}`, the pack forms, the separator of
+  `\(e...; sep)`) takes a token sequence (inserted), one token (`token`,
+  `operators`, `punctuator`) or a reflection (`info`, or a class implicitly
+  convertible to it). Anything else is an error:
+  "'\( )' takes a token sequence, a token or a reflection, not a value of
+  type 'T'", with the note "a value is inserted as
+  '\(std::meta::reflect_constant(v))'". Strings: `\(std::meta::str_lit(s))`.
+- An interpolated reflection `r` parses exactly as `[: r :]` written at that
+  place, with `typename` / `template` implied by what `r` is. So
+  `[: \(r) :]` is `[: [: r :] :]` and `^^\(r)` is `^^[: r :]` (valid for a
+  type, `^^typename [: r :]`; for a variable "'^^' cannot be applied").
+  A reflection of the class being defined is not its injected-class-name
+  any more, and a class-key or `enum` written before a type token is not
+  dropped (`struct \(T) x;` is an error, as `struct [: r :] x;` is). It is
+  never a declarator-id; no access checking (as for splices); constructors
+  and destructors follow `-fsplice-ctor-dtor`. A constructor is declared by
+  name: `\(std::meta::id(identifier_of(^^S)))(int)`.
+- Kept: `typename \(T)` not followed by `::` is the implied `typename` (the
+  written one is dropped, the type token already means the type).
+
+### 2. Implementation: one place decides
+
+- `<meta>`: the concept `std::meta::__interpolable<T>` is the rule
+  (convertible to `token_sequence` or `info`, or `token` / `operators` /
+  `punctuator`, or a class with an `info` conversion so that an ambiguous
+  conversion is the usual ambiguity error). `__interp` dispatches on it and
+  has a `static_assert` with the same message as a backstop; the value
+  branches (kind 0 value token, kind 14 wire) are gone.
+- parser.cc: `cp_finish_interpolator_operand (e, loc, complain)` checks an
+  operand against the concept (`build_concept_check` +
+  `evaluate_concept_check`, the type an lvalue reference for an lvalue) and
+  replaces a constexpr local of an enclosing function by its value (the old
+  `token_interpolator_constant_operand`). Every interpolator call is built by
+  `build_interpolator_call`, which finishes each argument: `\(e)`, the pack
+  forms, the separator, `$name`, `${e}`, `\id`. `cp_interpolator_fn_p (fn)`
+  recognises the three `std::meta::__interp*` functions.
+- pt.cc, `tsubst_expr` CALL_EXPR: after the arguments are substituted, an
+  interpolator call finishes its arguments the same way. That gives the
+  check at instantiation, and fixes defect 13: in a template the operand is
+  replaced by the value of a local constexpr `token_sequence` / `token` /
+  `info` at instantiation instead of being an uncaptured local.
+- `cp_materialize_injection` is the one place where entity tokens get their
+  meaning. Removed: the `[: \(r) :]` and `^^ \(r)` special cases, the
+  injected-class-name, the class-key / enum dropping, and the
+  `class_scope_p` parameter (all ~22 callers).
+- The reflection token that materialization puts between `[:` and `:]`
+  is marked (`cp_token::splice_operand_p`): it is the operand of a splice,
+  not an entity token, so when the same tokens are injected again (an
+  entity token put into a nested literal by `\^(r)`, injected once with
+  the outer tokens and again with the inner literal's) the splice stays
+  `[: r :]`. The removed `[: \(r) :]` special case used to hide this
+  (`entity-token-nested-reinject.C`, `decorators/diag-reserved-names.C`).
+- A constant reflection interpolated (`\(reflect_constant(42))`) is an
+  entity token; it parses as `[: r :]`, i.e. the constant.
+  `display_string_of` and `__report_tokens` print it as
+  `std::meta::reflect_constant(42)`, `pretty_string_of` adds `/*entity*/`.
+  The native interface's `token_value` reads an entity token whose
+  reflection is an integer or floating constant as that scalar.
+- Value tokens remain only from `std::meta::wire_token(v)` (new, for a wire
+  type: what `\(v)` of a wire value used to do) and from the native
+  interface (`append_value`).
+
+### 3. Display fixes
+
+- Character constants print with their encoding prefix and an escaped
+  character: `u8'b'`, `u'c'`, `U'd'`, `L'c'` (they printed as 98 / 99).
+- Extended floating literals print as a literal with suffix
+  (`1.5e+0f16`, `1.5e+0bf16`, `df`/`dd`/`dl`, `fN`/`fNx`), the digits
+  canonical with max_digits10 of the type, not as a cast.
+- A numeric user-defined literal keeps its spelling and suffix (`1.5_x`).
+  All in `print_token` / `print_literal_token_value`.
+
+### 4. Decisions where the spec was silent
+
+- Strings are inserted with `str_lit`, values with `reflect_constant`; a
+  `std::source_location` value is not a structural type, so the tests pass
+  its file and line instead.
+- A splice as a template argument needs parentheses in C++26:
+  `get<(\(reflect_constant(i)))>()`; the tests were changed accordingly.
+- `wire_token` was added rather than letting `reflect_constant` of a wire
+  value make a value token: the wire encoding stays explicit.
+- Constant reflections print as the call that makes them, so the text
+  parses again.
+
+### 5. Tests
+
+`interp-value-bad-type.C` (the errors, in templates too, `$k`, `${k+1}`,
+packs), `interp-value.C`, `interp-info-other.C`, `splice-interpolated-constant.C`
+(`[: \(^^C1) :]`, `[: \(^^rk) :]`), `inject-entity-more.C`,
+`inject-value-roundtrip.C`, `token-bound-elements.C`, `wire-compile-time.C`,
+`printing.C`. Every test and library file using a plain-value interpolation
+was migrated (about 90 token-injection tests, modules `tokseq-*`,
+token-reflections, `contrib/token-injection`).

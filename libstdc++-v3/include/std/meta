@@ -1093,7 +1093,9 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     { (void) __builtin_token_seq(15, __name); }
 
     /// Whether __t is an entity token (made by interpolating a reflection,
-    /// \(r)) or a value token (made by interpolating a constant, \(42)).
+    /// \(r)) or a value token (made by wire_token, or by the native interface).
+    /// Interpolating a constant reflection, \(reflect_constant(42)), gives
+    /// an entity token.
     /// An element of the parse cache is neither.
     consteval bool
     is_entity_token(token __t)
@@ -1421,9 +1423,29 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	  }(make_index_sequence<_Np>());
       }
 
+    // What the interpolator \(v) takes, _Tp being deduced as for a
+    // forwarding reference: a token sequence (inserted), one token
+    // (token, operators, punctuator) or a reflection (info, or a class
+    // with a conversion function to info, whatever its access or
+    // ambiguity: the conversion is what the interpolation means and it
+    // gives the usual error).  Nothing else: a value is inserted as
+    // \(std::meta::reflect_constant(v)).  The compiler checks an operand
+    // against this concept (cp_finish_interpolator_operand) where it is
+    // parsed and again where a template is instantiated.
+    template<typename _Tp>
+      concept __interpolable
+	= is_convertible_v<_Tp, token_sequence> || is_convertible_v<_Tp, info>
+	  || same_as<remove_cvref_t<_Tp>, token>
+	  || same_as<remove_cvref_t<_Tp>, operators>
+	  || same_as<remove_cvref_t<_Tp>, punctuator>
+	  || (is_class_v<remove_cvref_t<_Tp>>
+	      && __has_info_conversion(^^remove_cvref_t<_Tp>));
+
     // What the compiler calls for the interpolator \(v).  The operand is
     // passed as it is written (an lvalue stays non-const), so that a class
-    // operand is converted to info exactly as by static_cast<info>(v).
+    // operand is converted to info exactly as by static_cast<info>(v).  A
+    // reflection becomes one entity token, which is parsed as the splice
+    // [: r :] where it is injected (cp_materialize_injection).
     template<typename _Tp>
       consteval token_sequence
       __interp(_Tp&& __v)
@@ -1431,11 +1453,6 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	using _Up = remove_cvref_t<_Tp>;
 	if constexpr (is_convertible_v<_Tp, token_sequence>)
 	  return __v;
-	else if constexpr (is_convertible_v<_Tp, info>)
-	  {
-	    info __r = __v;
-	    return token_sequence(__token_tag(), __builtin_token_seq(1, __r));
-	  }
 	else if constexpr (same_as<_Up, token>)
 	  return token_sequence(__token_tag(), __v._M_info());
 	else if constexpr (same_as<_Up, operators>)
@@ -1444,20 +1461,28 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	else if constexpr (same_as<_Up, punctuator>)
 	  return token_sequence(__token_tag(),
 				__builtin_token_seq(5, int(__v)));
-	else if constexpr (__wire_type<_Up>)
-	  return token_sequence(__token_tag(),
-				__builtin_token_seq(14, ^^_Up,
-						    __wire_encode(__v)));
-	else if constexpr (is_class_v<_Up> && __has_info_conversion(^^_Up))
+	else if constexpr (__interpolable<_Tp>)
 	  {
-	    // A conversion to info that is ambiguous or not accessible: the
-	    // conversion is still what the interpolation means, and it gives
-	    // the usual error.
 	    info __r = __v;
 	    return token_sequence(__token_tag(), __builtin_token_seq(1, __r));
 	  }
 	else
-	  return token_sequence(__token_tag(), __builtin_token_seq(0, __v));
+	  static_assert(false, "\\( ) takes a token sequence, a token or a "
+			"reflection; insert a value with "
+			"\\(std::meta::reflect_constant(v))");
+      }
+
+    /// The value token of the wire value __v: injected, it is that value
+    /// (std::meta::__wire_decode of its encoding).  \( ) takes no values,
+    /// and a wire type is in general not structural, so
+    /// \(reflect_constant(v)) cannot stand in for it.
+    template<class _Tp>
+      requires __wire_type<_Tp>
+      consteval token
+      wire_token(const _Tp& __v)
+      {
+	return token(__token_tag(),
+		     __builtin_token_seq(14, ^^_Tp, __wire_encode(__v)));
       }
 
     // \tokens(s), the P3294R2 spelling.
@@ -1543,7 +1568,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     /// otherwise (when the expansion is evaluated, so it can be caught).
     consteval token_sequence
     reflect_module(token_sequence, token_sequence __name)
-    { return ^^{ ::std::meta::reflect_module(\(display_string_of(__name))) }; }
+    { return ^^{ ::std::meta::reflect_module(\(str_lit(display_string_of(__name)))) }; }
 
     // X2: add the annotation __value (a reflection of a value, as
     // reflect_constant gives) to __entity, as if [[=v]] had been written on

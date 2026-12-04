@@ -5,6 +5,6 @@
 
 #include <meta>
 
-constexpr auto t = ^^{ { \(1) } \(2) };
+constexpr auto t = ^^{ { \(std::meta::reflect_constant(1)) } \(std::meta::reflect_constant(2)) };
 constexpr int y = \ 3;		// { dg-error "stray '\\\\' in program" }
 int f () { return \ 4; }	// { dg-error "stray '\\\\' in program" }

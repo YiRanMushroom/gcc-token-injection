@@ -33,12 +33,12 @@ consteval
   geo3::shape s { "box", 3, ^^int, { 1, 2 }, { 7, "seven" },
 		  { { 1, "a" } }, 2.5, true, 9 };
   std::meta::queue_injection (std::meta::native_call (^^wire_facts,
-						      ^^{ \(s) }));
+						      ^^{ \(std::meta::wire_token (s)) }));
 }
 
 using sv = std::string_view;
 
-// Compile time -> native (the value token of \(s)).
+// Compile time -> native (the value token of std::meta::wire_token (s)).
 static_assert (sv (s_name) == "box" && s_n == 3 && s_type_int && s_v == 12);
 static_assert (sv (s_tag) == "7:seven" && s_tags == 1 && s_w_x4 == 10
 	       && s_ok && s_u == 9);
