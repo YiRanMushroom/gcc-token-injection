@@ -60,6 +60,9 @@ along with GCC; see the file COPYING3.  If not see
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+/* system.h maps mkdir (a, b) to mkdir (a) on mingw; <direct.h> declares
+   mkdir itself.  Only _mkdir is used here.  */
+#undef mkdir
 #include <direct.h>
 #endif
 
