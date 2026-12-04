@@ -37,6 +37,19 @@
    compiler: the function returns 0 / NULL and last_error gives the message
    std::meta::exception would carry.
 
+   Exports.  The compiler looks a native function up by its name in the
+   shared library (the plain name for extern "C", the mangled name
+   otherwise), so the library must export it.  TIN_EXPORT does that:
+
+     extern "C" TIN_EXPORT tin_result my_macro (const tin_api *api,
+                                                tin_seq args,
+                                                tin_seq *result);
+
+   It is dllexport on Windows and default visibility elsewhere
+   (so -fvisibility=hidden builds work).  Define TIN_EXPORT before
+   including this header to replace it.  The library never links against
+   the compiler: everything it calls is reached through the tin_api table.
+
    Version 2 adds: invoke, which calls any std::meta function by name
    through the constant evaluator (the per-function members of version 1
    stay as fast paths); arrays of reflections (what a std::meta function
@@ -57,6 +70,23 @@
 #define TOKEN_INJECTION_NATIVE_H
 
 #include <stdint.h>
+
+/* Export a native function from its shared library (see "Exports").  The
+   GNU attribute spelling where it is understood (GCC, Clang and clang-cl,
+   with or without Microsoft extensions), __declspec for MSVC.  */
+#ifndef TIN_EXPORT
+#if defined(_WIN32) || defined(__CYGWIN__)
+#if defined(__GNUC__) || defined(__clang__)
+#define TIN_EXPORT __attribute__((dllexport))
+#else
+#define TIN_EXPORT __declspec(dllexport)
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
+#define TIN_EXPORT __attribute__((visibility("default")))
+#else
+#define TIN_EXPORT
+#endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {
