@@ -188,6 +188,73 @@ signature_text ()
   return s;
 }
 
+/// The template arguments of a specialization of a native consteval
+/// function template: value types (arithmetic or wire types), and
+/// std::integral_constant<T, v> for a non-type argument v.
+template <class... A> struct targs { };
+
+namespace detail {
+
+template <class A> struct targ
+{
+  static constexpr std::uint64_t kind (std::uint64_t h)
+  { return detail::kind<A> (h); }
+  static TIN_WIRE_CONSTEXPR std::string text () { return type_name<A> (); }
+};
+template <class T, T V> struct targ<std::integral_constant<T, V>>
+{
+  static constexpr std::uint64_t kind (std::uint64_t h)
+  {
+    return fnv_number (fnv (detail::kind<T> (h), '='),
+                       static_cast<std::uint64_t> (V));
+  }
+  static TIN_WIRE_CONSTEXPR std::string text ()
+  {
+    if constexpr (std::is_same_v<T, bool>)
+      return V ? "true" : "false";
+    else
+      return std::to_string (V);
+  }
+};
+
+} // namespace detail
+
+/// signature_check, for the specialization with the template arguments
+/// TARGS (a targs<...>) of a function template; the same as
+/// signature_check<R, P...> with no template arguments.
+template <class TArgs, class R, class... P>
+struct template_signature;
+template <class... A, class R, class... P>
+struct template_signature<targs<A...>, R, P...>
+{
+  static constexpr unsigned long long check ()
+  {
+    std::uint64_t h = signature_check<R, P...> ();
+    if constexpr (sizeof... (A) > 0)
+      {
+        h = detail::fnv (h, '<');
+        ((h = detail::targ<A>::kind (h), h = detail::fnv (h, ',')), ...);
+        h = detail::fnv (h, '>');
+      }
+    return h ? h : 1;
+  }
+  /// "double<float, 3>(geo::vec)".
+  static TIN_WIRE_CONSTEXPR std::string text ()
+  {
+    std::string s = signature_text<R, P...> ();
+    if constexpr (sizeof... (A) > 0)
+      {
+        std::string t = "<";
+        bool first = true;
+        ((t += first ? "" : ", ", t += detail::targ<A>::text (),
+          first = false), ...);
+        t += '>';
+        s.insert (s.find ('('), t);
+      }
+    return s;
+  }
+};
+
 #if defined(__cpp_impl_token_injection)
 /// The fully qualified name of the entity R: its enclosing namespaces and
 /// classes joined with "::", without a leading "::"; inline namespaces are

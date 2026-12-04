@@ -50583,7 +50583,14 @@ cp_decorator_expand (cp_parser *parser, tree item, tree target,
     {
       if (cp_lexer_next_token_is (parser->lexer, CPP_ATSIGN))
 	{
-	  tree e = cp_parser_decorator (parser);
+	  /* The decorators of the expansion are evaluated like the written
+	     ones before a template-head: not as template code, even when the
+	     declaration is a template's.  */
+	  tree e;
+	  {
+	    processing_template_decl_sentinel ptds;
+	    e = cp_parser_decorator (parser);
+	  }
 	  vec_safe_push (decorator_roots, e);
 	  cp_decorator_expand (parser, e, target, loc, depth + 1, true, final,
 			       attrs);

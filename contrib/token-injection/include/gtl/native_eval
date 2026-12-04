@@ -60,6 +60,16 @@
 //     (gtl::native::wire::signature_check): a call whose signature the
 //     library does not have fails, listing the ones it has.
 //
+//   Function templates: @native_consteval template <class T, int N>
+//   consteval R f (params) declares one native function per
+//   specialization.  The signature check includes the template arguments
+//   (value types, or integral non-type arguments).  Template and function
+//   parameters must be named; packs are not supported.  The native side
+//   puts @native_consteval_implementation on the template definition and
+//   provides the specializations it explicitly instantiates
+//   (template double f<double, 3> (...);).  Calling one it does not
+//   provide is an error that lists the ones it has.
+//
 //   @native_consteval_implementation, ... (ns::name)
 //     On an ordinary function at namespace scope in native code built by
 //     this compiler: defines the exported entry of the qualified name (by
@@ -204,6 +214,164 @@ count_prefixed (info ns, std::string_view prefix)
   return n;
 }
 
+// Function templates: the declaration as written, taken apart as text
+// (template-head, the rest up to the body, the body) with the names of
+// the template parameters and of the function parameters.
+struct template_decl
+{
+  std::string head;     // template <class T, int N>
+  std::string sig;      // double norm (const vec<T> &v, int k)
+  std::string body;     // { ... }, or empty
+  std::string tnames;   // T, N
+  std::string targs;    // T, ::std::integral_constant<decltype (N), N>
+  std::string params;   // v, k
+};
+
+consteval bool
+ident_char (char c)
+{
+  return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+         || (c >= 'A' && c <= 'Z');
+}
+
+// The index of the bracket that closes the one at OPEN in S.
+consteval std::size_t
+closing (const std::string &s, std::size_t open)
+{
+  int depth = 0;
+  for (std::size_t i = open; i < s.size (); ++i)
+    {
+      char c = s[i];
+      if (c == '<' || c == '(' || c == '[' || c == '{')
+        ++depth;
+      else if ((c == '>' && (i == 0 || s[i - 1] != '-'))
+               || c == ')' || c == ']' || c == '}')
+        {
+          if (--depth == 0)
+            return i;
+        }
+    }
+  return std::string::npos;
+}
+
+// S split at the commas outside brackets, each piece without a default
+// argument (= ...).
+consteval std::vector<std::string>
+split_top (const std::string &s)
+{
+  std::vector<std::string> out;
+  std::string cur;
+  int depth = 0;
+  bool dflt = false;
+  for (std::size_t i = 0; i < s.size (); ++i)
+    {
+      char c = s[i];
+      if (c == '<' || c == '(' || c == '[' || c == '{')
+        ++depth;
+      else if (c == '>' || c == ')' || c == ']' || c == '}')
+        --depth;
+      if (depth == 0 && c == ',')
+        {
+          out.push_back (cur);
+          cur.clear ();
+          dflt = false;
+          continue;
+        }
+      if (depth == 0 && c == '=')
+        dflt = true;
+      if (!dflt)
+        cur += c;
+    }
+  bool blank = true;
+  for (char c : cur)
+    if (c != ' ')
+      blank = false;
+  if (!blank || !out.empty ())
+    out.push_back (cur);
+  return out;
+}
+
+// The identifier at the end of S, or "".
+consteval std::string
+last_ident (const std::string &s)
+{
+  std::size_t e = s.size ();
+  while (e && s[e - 1] == ' ')
+    --e;
+  std::size_t b = e;
+  while (b && ident_char (s[b - 1]))
+    --b;
+  std::string id = s.substr (b, e - b);
+  if (id.empty () || (id[0] >= '0' && id[0] <= '9'))
+    return "";
+  return id;
+}
+
+consteval template_decl
+split_template (info f, const char *what, const std::string &q)
+{
+  using namespace std::meta;
+  std::string s (display_string_of (declaration_tokens_of (f)));
+  std::string name (identifier_of (f));
+  auto fail = [&] (const std::string &why) {
+    return exception (std::string (what) + ": " + q + ": " + why, f);
+  };
+  std::size_t lt = s.find ('<');
+  std::size_t gt = lt == std::string::npos ? lt : closing (s, lt);
+  if (s.compare (0, 8, "template") != 0 || gt == std::string::npos)
+    throw fail ("cannot read the template-head");
+  template_decl t;
+  t.head = s.substr (0, gt + 1);
+  for (std::string p : split_top (s.substr (lt + 1, gt - lt - 1)))
+    {
+      std::string n = last_ident (p);
+      if (n.empty () || p.find ("...") != std::string::npos)
+        throw fail ("every template parameter needs a name, and packs are "
+                    "not supported");
+      std::size_t b = p.find_first_not_of (' ');
+      bool type = (p.compare (b, 6, "class ") == 0
+                   || p.compare (b, 9, "typename ") == 0);
+      t.tnames += (t.tnames.empty () ? "" : ", ") + n;
+      t.targs += (t.targs.empty () ? "" : ", ")
+                 + (type ? n : "::std::integral_constant<decltype (" + n
+                               + "), " + n + ">");
+    }
+  // The function's own name followed by its parameter list.
+  std::size_t open = std::string::npos;
+  for (std::size_t i = s.find (name, gt); i != std::string::npos;
+       i = s.find (name, i + 1))
+    {
+      std::size_t j = i + name.size ();
+      while (j < s.size () && s[j] == ' ')
+        ++j;
+      if ((i == 0 || !ident_char (s[i - 1])) && j < s.size () && s[j] == '(')
+        {
+          open = j;
+          break;
+        }
+    }
+  std::size_t close = open == std::string::npos ? open : closing (s, open);
+  if (close == std::string::npos)
+    throw fail ("cannot read the parameter list");
+  for (std::string p : split_top (s.substr (open + 1, close - open - 1)))
+    {
+      std::string n = last_ident (p);
+      if (n.empty () || n == "void")
+        {
+          if (n == "void")
+            continue;
+          throw fail ("every parameter of a function template needs a name");
+        }
+      t.params += (t.params.empty () ? "" : ", ") + n;
+    }
+  std::size_t brace = s.find ('{', close);
+  t.sig = s.substr (gt + 1, (brace == std::string::npos ? s.size () : brace)
+                              - gt - 1);
+  if (brace != std::string::npos)
+    t.body = s.substr (brace);
+  return t;
+}
+
 #if !defined(TOKEN_INJECTION_RUNTIME)
 // The decorator @native_consteval expands to.
 struct native_consteval_decorator
@@ -215,6 +383,24 @@ struct native_consteval_decorator
   {
     using namespace std::meta;
     std::string q = qname;
+    if (is_function_template (f))
+      {
+        // Each specialization calls the native specialization with its
+        // template arguments (explicitly instantiated there).
+        template_decl t = split_template (f, "@native_consteval", q);
+        if (!t.body.empty ())
+          throw exception ("@native_consteval: " + q + " must be declared "
+                           "without a body", f);
+        std::string sym = entry_symbol (q, f);
+        std::string name (identifier_of (f));
+        return define_outside (tokenize (
+          "extern \"C\" ::tin_result ", sym,
+          " (const ::tin_api *, ::tin_seq, ::tin_seq *); ", t.head, " ", t.sig,
+          " { return ::gtl::native_eval_detail::call<decltype (", name, "<",
+          t.tnames, "> (", t.params, ")), ::gtl::native::wire::targs<",
+          t.targs, ">> (^^", sym, ", \"", q, "\"",
+          t.params.empty () ? "" : ", ", t.params, "); }"));
+      }
     check_function (f, "@native_consteval", q);
     if (has_definition (f))
       throw exception ("@native_consteval: " + q
@@ -246,15 +432,15 @@ struct native_consteval_decorator
 // The body of a function declared with @native_consteval: pass the
 // signature check value, the signature text and ARGS as value tokens to
 // the entry ENTRY of QNAME, and decode the one value token it returns.
-template <class R, class... P>
+template <class R, class TArgs = gtl::native::wire::targs<>, class... P>
 consteval R
 call (info entry, const char *qname, const P &...args)
 {
   using namespace std::meta;
   using RR = std::remove_cv_t<std::remove_reference_t<R>>;
-  token_sequence a = ^^{ \(reflect_constant (
-    gtl::native::wire::signature_check<RR, P...> ())) };
-  a += str_lit (gtl::native::wire::signature_text<RR, P...> ());
+  using sig = gtl::native::wire::template_signature<TArgs, RR, P...>;
+  token_sequence a = ^^{ \(reflect_constant (sig::check ())) };
+  a += str_lit (sig::text ());
   auto add = [&] (const auto &v) {
     if constexpr (std::is_arithmetic_v<std::remove_cvref_t<decltype (v)>>)
       a += ^^{ \(reflect_constant (v)) };
@@ -280,10 +466,32 @@ struct native_consteval_implementation_decorator
   {
     using namespace std::meta;
     std::string q = qname;
-    check_function (f, "@native_consteval_implementation", q);
     std::string sym = entry_symbol (q, f);
     info ns = parent_of (f);
     token_sequence out;
+    template_decl t;
+    bool tmpl = is_function_template (f);
+    if (tmpl)
+      {
+        // The template, declared first, then the entry, then the template
+        // again with a body that registers each instantiation.
+        t = split_template (f, "@native_consteval_implementation", q);
+        // The body is not parsed yet; its tokens are kept.
+        try
+          {
+            t.body = std::string (display_string_of (
+              body_tokens_of (function_body_of (f))));
+          }
+        catch (const std::meta::exception &)
+          {
+          }
+        if (t.body.empty ())
+          throw exception ("@native_consteval_implementation: " + q
+                           + " needs its definition", f);
+        out = tokenize (t.head, " ", t.sig, ";");
+      }
+    else
+      check_function (f, "@native_consteval_implementation", q);
     if (!declares (ns, sym))
       out += ^^{
         extern "C" [[gnu::used]] TIN_EXPORT inline ::tin_result
@@ -294,6 +502,16 @@ struct native_consteval_implementation_decorator
             ::dispatch (\(str_lit (q)), gtl_api, gtl_args, gtl_result);
         }
       };
+    if (tmpl)
+      {
+        std::string name (identifier_of (f));
+        out += tokenize (
+          t.head, " ", t.sig,
+          " { (void) ::gtl::native::detail::instantiation_reg<&", sym, ", &",
+          name, "<", t.tnames, ">, ::gtl::native::wire::targs<", t.targs,
+          ">>::done; ", t.body.substr (1));
+        return replace (out);
+      }
     std::string reg = sym + "_reg_";
     out += ^^{
       static const bool \(id (reg, count_prefixed (ns, reg)))

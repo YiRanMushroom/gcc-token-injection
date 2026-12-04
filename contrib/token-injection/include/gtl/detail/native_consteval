@@ -48,17 +48,18 @@ consteval_call (R (*f) (P...), const token_sequence &in, token_sequence &out,
   append_value (out, result_type<plain_t<R>> (), r);
 }
 
-template <auto F> struct consteval_impl;
-template <class R, class... P, R (*F) (P...)>
-struct consteval_impl<F>
+template <auto F, class TArgs = wire::targs<>> struct consteval_impl;
+template <class R, class... P, R (*F) (P...), class TArgs>
+struct consteval_impl<F, TArgs>
 {
+  using sig = wire::template_signature<TArgs, plain_t<R>, plain_t<P>...>;
   static_assert (!std::is_void_v<R>,
                  "a native consteval function returns a value");
   static_assert ((wire::is_value_type_v<R> && ... && wire::is_value_type_v<P>),
                  "the parameters and the result of a native consteval "
                  "function are arithmetic types or wire types");
   static std::string signature ()
-  { return wire::signature_text<plain_t<R>, plain_t<P>...> (); }
+  { return sig::text (); }
   static void call (const token_sequence &in, token_sequence &out)
   {
     if (in.size () != 2 + sizeof... (P))
@@ -69,22 +70,22 @@ struct consteval_impl<F>
   }
   static consteval_overload get ()
   {
-    return { wire::signature_check<plain_t<R>, plain_t<P>...> (), &signature,
-             &call };
+    return { sig::check (), &signature, &call };
   }
 };
 
-/// The implementation F (a function, or a pointer to one).
-template <auto F>
+/// The implementation F (a function, or a pointer to one); TARGS: the
+/// template arguments of F, a specialization of a function template.
+template <auto F, class TArgs = wire::targs<>>
 inline consteval_overload
 consteval_overload_of ()
-{ return consteval_impl<F>::get (); }
+{ return consteval_impl<F, TArgs>::get (); }
 
 /// "double(int)" for QNAME geo::f: "double geo::f(int)".
 inline std::string
 consteval_signature (const std::string &qname, const std::string &sig)
 {
-  std::size_t p = sig.find ('(');
+  std::size_t p = sig.find_first_of ("<(");
   if (p == std::string::npos)
     return qname + sig;
   return sig.substr (0, p) + " " + qname + sig.substr (p);
@@ -150,6 +151,18 @@ struct consteval_registry
     return consteval_dispatch (qname, list ().data (), list ().size (), api,
                                args, result);
   }
+};
+
+/// A specialization F (template arguments TARGS) of a function template
+/// with @native_consteval_implementation: the body of the template
+/// odr-uses done, so each instantiation (an explicit instantiation
+/// definition, typically) registers itself with the entry Entry when the
+/// library is loaded.
+template <auto Entry, auto F, class TArgs>
+struct instantiation_reg
+{
+  static inline const bool done
+    = consteval_registry<Entry>::add (consteval_overload_of<F, TArgs> ());
 };
 
 /// The entry of the implementations Fs... (TIN_CONSTEVAL).
