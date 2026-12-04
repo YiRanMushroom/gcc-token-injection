@@ -2132,6 +2132,26 @@ fnative-macro-path=
 C++ ObjC++ Joined RejectNegative
 -fnative-macro-path=<dir>	Search <dir> for the native macro libraries that std::meta::require_native_library and imported modules name.  Implies -fnative-call.
 
+fnative-source=
+C++ ObjC++ Joined RejectNegative
+-fnative-source=<file>	Compile <file> with this compiler into the native library of this translation unit (built at the first std::meta::native_call, cached).  Implies -fnative-call.
+
+fnative-source-options=
+C++ ObjC++ Joined RejectNegative
+-fnative-source-options=<options>	Options for compiling and linking the files of -fnative-source=.
+
+fnative-cache=
+C++ ObjC++ Joined RejectNegative
+-fnative-cache=<dir>	The cache of native objects and libraries built from -fnative-source= (default: $XDG_CACHE_HOME/gtl-native, ~/.cache/gtl-native, %LOCALAPPDATA%\gtl-native).
+
+fnative-jobs=
+C++ ObjC++ Joined RejectNegative UInteger Var(flag_native_jobs) Init(0)
+-fnative-jobs=<n>	Compile at most <n> files of -fnative-source= at once (default: the number of processors).
+
+fnative-source-verbose
+C++ ObjC++ Var(flag_native_source_verbose) Init(0)
+Report how the files of -fnative-source= are built or found in the cache.
+
 fnew-inheriting-ctors
 C++ ObjC++ Var(flag_new_inheriting_ctors) Init(1)
 Implement C++17 inheriting constructor semantics.

@@ -1,17 +1,15 @@
-// The native implementations of native_eval.cpp, built by this compiler:
-// the same qualified names, declared with the native-side decorators.
+// The native implementations of native_eval.cpp, built by this compiler
+// (-fnative-source=, which defines TOKEN_INJECTION_RUNTIME, or as the
+// prebuilt library native_eval_lib): the same qualified names, the wire
+// types of the shared header geo.hpp.
+#ifndef TOKEN_INJECTION_RUNTIME
 #define TOKEN_INJECTION_RUNTIME
-#include <gtl/native_eval>
+#endif
+#include "geo.hpp"
 #include <cmath>
-#include <string>
-#include <tuple>
-#include <vector>
 
 namespace geo
 {
-  @wire_implementation struct point { double x, y; };
-  @wire_implementation struct shape { std::string name; std::vector<point> pts; };
-
   @native_consteval_implementation double
   area (const shape &s)
   {
@@ -43,17 +41,6 @@ namespace geo
 
 namespace bank
 {
-  @wire_implementation class money
-  {
-    long long cents_;
-
-  public:
-    explicit money (long long c) : cents_ (c) { }
-    long long cents () const { return cents_; }
-    std::tuple<long long> to_wire () const { return { cents_ }; }
-    static money from_wire (long long c) { return money (c); }
-  };
-
   @native_consteval_implementation money
   with_interest (const money &m, double rate)
   { return money (std::llround (m.cents () * (1 + rate))); }

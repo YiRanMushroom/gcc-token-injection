@@ -1,11 +1,18 @@
 // gtl/native_eval: calling native code during constant evaluation.
 //
-// Compile time (the translation unit that calls):
+// A header shared by both sides (geo.hpp):
 //
 //   namespace geo
 //   {
 //     @wire struct point { double x, y; };
 //     @wire struct shape { std::string name; std::vector<point> pts; };
+//   }
+//
+// Compile time (the translation unit that calls):
+//
+//   #include "geo.hpp"
+//   namespace geo
+//   {
 //     @native_consteval consteval double area (const shape &);
 //     @native_consteval consteval shape scale (const shape &, double);
 //     @native_consteval (geo::impl::fast_area)
@@ -15,10 +22,9 @@
 //
 // Native code built by this compiler (TOKEN_INJECTION_RUNTIME defined):
 //
+//   #include "geo.hpp"
 //   namespace geo
 //   {
-//     @wire_implementation struct point { double x, y; };
-//     @wire_implementation struct shape { ... };
 //     @native_consteval_implementation double area (const shape &s) { ... }
 //   }
 //
@@ -29,16 +35,19 @@
 // Entities match by their fully qualified name (namespaces and enclosing
 // classes, no leading ::, inline namespaces left out), never by layout:
 //
-//   @wire, @wire_implementation (class decorators, the same on both sides)
-//     Make the class a wire type (<gtl/wire>).  Unless the class declares
-//     them itself: to_wire () decomposes *this like a structured binding
-//     into a std::tuple of its elements (so any class a structured binding
-//     works on, private members included), from_wire (e...) is T { e... },
-//     wire_name is the qualified name and wire_check its check value (a
-//     hash of the qualified name and of the element kinds, defined after
-//     the class).  A class with its own to_wire and from_wire gets only
-//     the missing wire_name / wire_check.  TIN_WIRE gives the same check
-//     value for the same qualified name and element types.
+//   @wire (class decorator, the same on both sides and in shared headers)
+//     Make the class a wire type (<gtl/wire>) in both directions, wherever
+//     it is compiled (nothing tells at compile time which side is which).
+//     Unless the class declares them itself: to_wire () decomposes *this
+//     like a structured binding into a std::tuple of its elements (so any
+//     class a structured binding works on, private members included),
+//     from_wire (e...) is T { e... }, wire_name is the qualified name and
+//     wire_check its check value (a hash of the qualified name and of the
+//     element kinds, defined after the class).  A class with its own
+//     to_wire and from_wire gets only the missing wire_name / wire_check;
+//     one with only one of them is an error (both or neither).  TIN_WIRE
+//     gives the same check value for the same qualified name and element
+//     types.
 //
 //   @native_consteval, @native_consteval (ns::name)
 //     On a consteval function declared without a body at namespace scope:
@@ -56,6 +65,12 @@
 //     this compiler: defines the exported entry of the qualified name (by
 //     default the function's own) once, and registers the function as one
 //     of its overloads.  TIN_CONSTEVAL makes the same entry.
+//
+// Future work kept open: native code calling back into a compile-time
+// implementation (e.g. a lambda of the calling translation unit) through an
+// opaque compiler handle, a new value kind next to the existing ones of the
+// table (tin_value kinds are open-ended; gtl::native::invoke is the likely
+// basis), so nothing here assumes the set of value kinds is closed.
 //
 // The entry of ns::name is the extern "C" symbol gtl_consteval__ns__name
 // (<gtl/native.h>); the parts of the name must not begin or end with _
@@ -324,8 +339,16 @@ wire (std::meta::info cls)
   std::string q = gtl::native::wire::qualified_name_of (cls);
   std::string path = class_path (cls);
   std::string tname (identifier_of (cls));
+  bool own_to = has_member (cls, "to_wire");
+  bool own_from = has_member (cls, "from_wire");
+  if (own_to != own_from)
+    throw exception (std::string ("@wire: ") + q + " declares "
+                     + (own_to ? "to_wire but not from_wire"
+                               : "from_wire but not to_wire")
+                     + "; declare both or neither (@wire then generates "
+                       "both)", cls);
   token_sequence members;
-  if (!has_member (cls, "to_wire"))
+  if (!own_to)
     members += ^^{
       template <int = 0>
       constexpr auto to_wire () const
@@ -334,7 +357,7 @@ wire (std::meta::info cls)
         return ::std::tuple<::std::remove_cvref_t<decltype (gtl_e)>...> (gtl_e...);
       }
     };
-  if (!has_member (cls, "from_wire"))
+  if (!own_from)
     members += ^^{
       template <class... GtlA>
       static constexpr \(id (tname)) from_wire (GtlA &&...gtl_a)
@@ -353,11 +376,6 @@ wire (std::meta::info cls)
               "::std::remove_cvref_t<decltype (::std::declval<const ",
               path, " &> ().to_wire ())>> (\"", q, "\");")));
 }
-
-/// @wire_implementation: @wire, for native code (the same members).
-consteval std::meta::decorator_result
-wire_implementation (std::meta::info cls)
-{ return wire (cls); }
 
 #if !defined(TOKEN_INJECTION_RUNTIME)
 /// @native_consteval, @native_consteval (ns::name): see the top of this
@@ -384,7 +402,6 @@ native_consteval_implementation (std::meta::token_sequence args,
 
 #if !defined(GTL_NO_GLOBAL_DECORATORS)
 using gtl::wire;
-using gtl::wire_implementation;
 #if !defined(TOKEN_INJECTION_RUNTIME)
 using gtl::native_consteval;
 #else

@@ -21,6 +21,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "config.h"
 #include "omp-selectors.h"
 #define INCLUDE_STRING
+#define INCLUDE_VECTOR
 #define INCLUDE_DLFCN_H
 #include "system.h"
 #include "coretypes.h"
@@ -56,6 +57,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "diagnostics/file-cache.h"
 #include "diagnostics/buffering.h"
 #include "mkdeps.h"
+#include "native-build.h"
 /* X4: the C interface of structured native functions; plain C.  */
 #include "../../contrib/token-injection/include/token_injection_native.h"
 
@@ -22539,6 +22541,11 @@ native_consteval_entry_name (const char *sym)
   return qname;
 }
 
+/* The library built from -fnative-source= (empty: none yet), and whether
+   building it failed.  */
+static std::string native_source_lib;
+static bool native_source_failed;
+
 static bool
 native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
 	     vec<cp_token, va_gc> *args, const std::string &text,
@@ -22573,7 +22580,22 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
       for (const char *path : native_macro_libs)
 	if (void *h = native_lib_open (loc, path))
 	  native_handles.safe_push (h);
+      /* The library of -fnative-source=, built now or found in the cache
+	 (native-build.cc).  */
+      if (!native_sources.is_empty ())
+	{
+	  native_source_lib = native_source_library (loc);
+	  if (native_source_lib.empty ())
+	    native_source_failed = true;
+	  else if (void *h = native_lib_open (loc, native_source_lib.c_str ()))
+	    native_handles.safe_push (h);
+	  else
+	    native_source_failed = true;
+	}
     }
+  /* Reported once, where the build failed.  */
+  if (native_source_failed)
+    return false;
   vec<void *> &handles = native_handles;
 
   /* An extern "C" function is found by its plain name, so that a library
@@ -22594,19 +22616,27 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
 	    libs += ", ";
 	  libs += path;
 	}
+      std::string where
+	= (!libs.empty () ? "the libraries given with -fnative-macro-lib= ("
+			    + libs + ")"
+	   : std::string ("the native macro libraries required by "
+			  "std::meta::require_native_library or imported "
+			  "modules"));
+      if (!native_source_lib.empty ())
+	{
+	  std::string srcs;
+	  for (const char *src : native_sources)
+	    srcs += std::string (srcs.empty () ? "" : ", ") + src;
+	  where = ("the library built from -fnative-source= (" + srcs + ")"
+		   + (libs.empty () ? std::string () : " or " + where));
+	}
       std::string qname = native_consteval_entry_name (sym);
       if (!qname.empty () && !handles.is_empty ())
 	{
 	  /* A native consteval function without an implementation: an
 	     exception, reported where the function is called.  */
 	  message = (qname + ": no native implementation: its entry "
-		     + sym + " is not defined in "
-		     + (libs.empty ()
-			? std::string ("the native macro libraries required by "
-				       "std::meta::require_native_library or "
-				       "imported modules")
-			: "the libraries given with -fnative-macro-lib= ("
-			  + libs + ")")
+		     + sym + " is not defined in " + where
 		     + "; define it with @native_consteval_implementation or "
 		       "TIN_CONSTEVAL");
 	  ok = false;
@@ -22618,9 +22648,7 @@ native_call (const constexpr_ctx *ctx, location_t loc, tree fn,
 		  "%<std::meta::require_native_library%>");
       else if (native_macro_libs.is_empty ())
 	error_at (loc, "%<native_call%>: %qD (symbol %qs) is not defined in "
-		  "the native macro libraries required by "
-		  "%<std::meta::require_native_library%> or imported modules",
-		  fn, sym);
+		  "%s", fn, sym, where.c_str ());
       else
 	error_at (loc, "%<native_call%>: %qD (symbol %qs) is not defined in "
 		  "a library given with %<-fnative-macro-lib=%> (%s)", fn, sym,

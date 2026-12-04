@@ -10,7 +10,7 @@
 
 namespace geo
 {
-  @wire_implementation struct point { double x, y; };
+  @wire struct point { double x, y; };
 
   // Two overloads of one qualified name: one entry, dispatched by
   // signature.

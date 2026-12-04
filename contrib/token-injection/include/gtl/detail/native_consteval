@@ -42,7 +42,7 @@ result_type ()
     {
       static_assert (wire::detail::has_name<T>::value,
                      "the result type of a native consteval function needs "
-                     "wire_name (TIN_WIRE, @wire_implementation)");
+                     "wire_name (TIN_WIRE, @wire)");
       return lookup (wire::name_of<T> ());
     }
 }

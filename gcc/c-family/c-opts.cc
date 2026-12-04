@@ -19,6 +19,7 @@ along with GCC; see the file COPYING3.  If not see
 <http://www.gnu.org/licenses/>.  */
 
 #define INCLUDE_VECTOR
+#define INCLUDE_STRING
 #include "config.h"
 #include "system.h"
 #include "coretypes.h"
@@ -50,6 +51,11 @@ along with GCC; see the file COPYING3.  If not see
 vec<const char *> native_macro_libs;
 /* The arguments of -fnative-macro-path=, in order.  */
 vec<const char *> native_macro_paths;
+/* The arguments of -fnative-source=, in order; the options of
+   -fnative-source-options= (joined with spaces); -fnative-cache=.  */
+vec<const char *> native_sources;
+std::string native_source_options;
+const char *native_cache_dir;
 
 #ifndef DOLLARS_IN_IDENTIFIERS
 # define DOLLARS_IN_IDENTIFIERS true
@@ -578,6 +584,21 @@ c_common_handle_option (size_t scode, const char *arg, HOST_WIDE_INT value,
     case OPT_fnative_macro_lib_:
       native_macro_libs.safe_push (arg);
       flag_native_call = 1;
+      break;
+
+    case OPT_fnative_source_:
+      native_sources.safe_push (arg);
+      flag_native_call = 1;
+      break;
+
+    case OPT_fnative_source_options_:
+      if (!native_source_options.empty ())
+	native_source_options += ' ';
+      native_source_options += arg;
+      break;
+
+    case OPT_fnative_cache_:
+      native_cache_dir = arg;
       break;
 
     case OPT_fnative_macro_path_:

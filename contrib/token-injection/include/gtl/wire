@@ -34,8 +34,7 @@
 //
 // Three ways to write the members, all with the same check value:
 //
-//   @wire struct shape { ... };              compile time, <gtl/native_eval>
-//   @wire_implementation struct shape {...}; native code built by this
+//   @wire struct shape { ... };              either side built by this
 //                                            compiler, <gtl/native_eval>
 //   struct shape                             native code built by any
 //   {                                        C++17 compiler: the qualified

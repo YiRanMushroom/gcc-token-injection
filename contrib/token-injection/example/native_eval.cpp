@@ -1,18 +1,14 @@
-// Not part of the program: compiled by the test "native_eval" with the
-// libraries native_eval_lib (native_eval_native.cpp, built by this
-// compiler with @wire_implementation and @native_consteval_implementation)
-// and example_macros (native_eval_cxx17.cpp, plain C++17 with TIN_WIRE and
-// TIN_CONSTEVAL).  It compiles iff every check holds.
-#include <gtl/native_eval>
-#include <string>
-#include <tuple>
-#include <vector>
+// Not part of the program: compiled by the tests "native_eval" (the
+// compiler builds native_eval_native.cpp itself, -fnative-source=) and
+// "native_eval_prebuilt" (the same code as the library native_eval_lib,
+// -fnative-macro-lib=), both with example_macros (native_eval_cxx17.cpp,
+// plain C++17 with TIN_WIRE and TIN_CONSTEVAL).  The wire types are in
+// geo.hpp, shared with native_eval_native.cpp.  It compiles iff every
+// check holds.
+#include "geo.hpp"
 
 namespace geo
 {
-  @wire struct point { double x, y; };
-  @wire struct shape { std::string name; std::vector<point> pts; };
-
   // The native implementations of the same qualified names.
   @native_consteval consteval double area (const shape &);
   @native_consteval consteval shape scale (const shape &, double);
@@ -25,17 +21,6 @@ namespace geo
 
 namespace bank
 {
-  // Its own to_wire / from_wire: @wire adds only wire_name and wire_check.
-  @wire class money
-  {
-    long long cents_;
-
-  public:
-    constexpr explicit money (long long c) : cents_ (c) { }
-    constexpr long long cents () const { return cents_; }
-    constexpr std::tuple<long long> to_wire () const { return { cents_ }; }
-    static constexpr money from_wire (long long c) { return money (c); }
-  };
   @native_consteval consteval money with_interest (const money &, double);
 }
 

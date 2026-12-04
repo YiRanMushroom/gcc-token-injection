@@ -1,6 +1,6 @@
 // A native consteval function in plain C++17 (any compiler): TIN_WIRE and
 // TIN_CONSTEVAL take the qualified name as parenthesized parts and give the
-// same check values and the same entry as @wire_implementation and
+// same check values and the same entry as @wire and
 // @native_consteval_implementation.  Called from native_eval.cpp.
 #define TOKEN_INJECTION_RUNTIME
 #include <gtl/native>
