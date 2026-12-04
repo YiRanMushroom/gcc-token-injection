@@ -2078,8 +2078,10 @@ reflection_type_linkage_name (tree t)
 /* The declaration whose name the has_*_linkage queries ask about, for a
    reflection R of a variable, function, type, template or namespace;
    NULL_TREE when R is none of those or the entity has no name that could
-   have linkage: an unnamed type, a typedef, or the global namespace
-   ([basic.link] gives linkage to names; ^^:: has no identifier).  */
+   have linkage: an unnamed type, a typedef, a namespace alias, or the
+   global namespace ([basic.link] gives linkage to names; ^^:: has no
+   identifier).  An alias template is a template and so keeps its
+   TEMPLATE_DECL, which decl_linkage handles; its result is a typedef.  */
 
 static tree
 reflection_linkage_decl (tree r, reflect_kind kind)
@@ -2092,6 +2094,10 @@ reflection_linkage_decl (tree r, reflect_kind kind)
     return NULL_TREE;
   if (r == global_namespace)
     return NULL_TREE;
+  if (TREE_CODE (r) == NAMESPACE_DECL && DECL_NAMESPACE_ALIAS (r))
+    return NULL_TREE;
+  if (DECL_ALIAS_TEMPLATE_P (r))
+    return r;
   r = maybe_get_first_fn (r);
   r = STRIP_TEMPLATE (r);
   if (TYPE_P (r))
