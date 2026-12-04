@@ -3299,7 +3299,10 @@ struct GTY(()) lang_decl_base {
   /* VAR_DECL being used to represent an OpenMP declared mapper.  */
   unsigned omp_declare_mapper_p : 1;
 
-  /* 10 spare bits.  */
+  /* Block-scope VAR_DECL declared with the hiding marker `new'.  */
+  unsigned hiding_decl_p : 1;
+
+  /* 9 spare bits.  */
 };
 
 /* True for DECL codes which have template info and access.  */
@@ -4954,6 +4957,16 @@ get_vec_init_expr (tree t)
    #pragma omp declare mapper.  */
 #define DECL_OMP_DECLARE_MAPPER_P(NODE) \
   (DECL_LANG_SPECIFIC (VAR_DECL_CHECK (NODE))->u.base.omp_declare_mapper_p)
+
+/* Nonzero if the block-scope variable NODE was declared with the hiding
+   marker (`auto new v = f (v);', -ftoken-injection): it may redeclare a
+   visible variable of the same name, and in its initializer that name
+   still denotes the earlier variable.  */
+#define DECL_HIDING_P(NODE) \
+  (VAR_P (NODE) && DECL_LANG_SPECIFIC (NODE) \
+   && DECL_LANG_SPECIFIC (NODE)->u.base.hiding_decl_p)
+#define SET_DECL_HIDING_P(NODE) \
+  (DECL_LANG_SPECIFIC (VAR_DECL_CHECK (NODE))->u.base.hiding_decl_p = true)
 
 /* Nonzero if DECL has been declared threadprivate by
    #pragma omp threadprivate.  */
@@ -7210,6 +7223,9 @@ struct cp_declarator {
   /* Whether we parsed an ellipsis (`...') just before the declarator,
      to indicate this is a parameter pack.  */
   bool parameter_pack_p : 1;
+  /* For cdk_id, whether the hiding marker `new' preceded the
+     declarator-id (-ftoken-injection).  */
+  bool hiding_p : 1;
   /* If this declarator is parenthesized, this the open-paren.  It is
      UNKNOWN_LOCATION when not parenthesized.  */
   location_t parenthesized;

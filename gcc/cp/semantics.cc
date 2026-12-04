@@ -3194,6 +3194,11 @@ finish_stmt_expr (tree stmt_expr, bool has_no_scope)
 	 statement-expression.  */
       result = force_target_expr (type, result, tf_warning_or_error);
     }
+  else if (flag_token_injection && glvalue_p (result))
+    /* A block expression is a prvalue.  pop_stmt_list returns a
+       one-statement list as that statement, so `({ a; })' would be the
+       lvalue `a'.  */
+    result = rvalue (result);
 
   return result;
 }

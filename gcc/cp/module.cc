@@ -6136,6 +6136,7 @@ trees_out::lang_decl_bools (tree t, bits_out& bits)
   WB (lang->u.base.module_keyed_decls_p);
 
   WB (lang->u.base.omp_declare_mapper_p);
+  WB (lang->u.base.hiding_decl_p);
 
   switch (lang->u.base.selector)
     {
@@ -6217,6 +6218,7 @@ trees_in::lang_decl_bools (tree t, bits_in& bits)
   RB (lang->u.base.module_keyed_decls_p);
 
   RB (lang->u.base.omp_declare_mapper_p);
+  RB (lang->u.base.hiding_decl_p);
 
   switch (lang->u.base.selector)
     {

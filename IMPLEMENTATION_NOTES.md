@@ -10267,3 +10267,119 @@ except two separate differences, not changed here: the cv-qualification of
 array elements in the object's value (`A3_Kc` vs `A3_c`, the divergence
 recorded next to this one), and a subobject reference (GCC `dt L_ZTA...E
 1i`, Clang `so Ki L_ZTA...E E`).
+
+## Hiding declarations and block expressions 2026-12-03
+
+User decision of 2026-12-03, paper §"Blocks as expressions"
+(`paper/token-injection.tex`): two core-language additions for macros,
+both enabled by `-ftoken-injection` (no flag of their own).
+
+### 1. The hiding marker `new`
+
+`new` written immediately before a declarator-id (after the
+decl-specifiers and any ptr-operators: `auto new v = f (v);`,
+`int *new p = p + 1;`, `int &new r = r;`; in a structured binding before
+each name, after a pack's `...`: `auto [new a, b] = ...`) marks that
+declarator only. A marked variable may redeclare any visible variable of
+the same name in the function body: a parameter, an init-statement or
+condition name, a variable of the same or an enclosing block. In its
+initializer the name denotes the earlier variable; if none is visible it
+denotes the variable being declared, as today. `new` with nothing to hide
+is accepted and has no effect. Unmarked declarations are unchanged.
+
+Fix points:
+
+- Parsing: `cp_parser_hiding_marker_p` (parser.cc) is the one test,
+  `new` followed by an identifier, under `-ftoken-injection`.
+  `cp_parser_direct_declarator` consumes it just before the
+  declarator-id and sets `cp_declarator::hiding_p` on the `cdk_id`;
+  `cp_parser_decomposition_declaration` records it per name. Whether a
+  statement is a declaration is decided before the declarator is reached
+  (by the first name being a type), so `t * new P;` with a variable `t`
+  stays an expression and a statement beginning with `new` stays a
+  new-expression; no new tentative parse was added.
+- Marking: `start_decl` (decl.cc) turns the declarator flag into
+  `DECL_HIDING_P` (`lang_decl_base::hiding_decl_p`, streamed by
+  module.cc) on a non-extern variable at function scope, before
+  `pushdecl`; anything else declared through `start_decl` (namespace or
+  block-scope function, typedef, extern, namespace-scope variable) gets
+  "`new` can only mark a variable declared in a block scope of a function
+  body". `grokdeclarator` gives the same error for every other context
+  (parameters, members, handlers, template parameters). Template
+  instantiation copies the flag with the decl (`tsubst_decl`).
+- Binding: `pushdecl` (name-lookup.cc). For a `DECL_HIDING_P` variable
+  whose scope already binds a variable of that name, it skips
+  `duplicate_decls` and pushes a second `cxx_binding` for the same scope
+  above the first, so both variables are in the scope's names (and the
+  BLOCK): two objects, destroyed in reverse order by their own cleanups.
+  `pop_local_binding` finds a binding below the innermost one of the same
+  scope (poplevel pops in forward order when asked to reverse).
+  `check_local_shadow` returns at once for a hiding declaration: no
+  [basic.scope.block]/[basic.scope.param]/handler errors and no
+  `-Wshadow` (the marker says the hiding is meant; unmarked declarations
+  warn as before).
+- Initializer: if lookup of the name finds a block-scope variable or
+  parameter (of this function or, from a lambda, of an enclosing one,
+  capture proxies included) when the marked variable is pushed, the
+  variable goes on `hiding_init_pending`; `lookup_name` skips its binding
+  while it is there, so the initializer (including lambda captures and
+  implicit captures in it) finds the earlier variable. `cp_finish_decl`
+  takes it off (for a structured binding, every name; range-for reaches
+  `cp_finish_decl` after the range), and so does `pop_local_binding`.
+  Names in templates are bound when the template is parsed, so
+  instantiation needs nothing more.
+- Binding order: an implicit capture made in such an initializer
+  (`auto new outer = outer + k;` in a lambda, capturing the enclosing
+  `outer`) pushes the capture proxy into the outermost block of the
+  lambda body while the pending inner binding of the same name already
+  exists. `create_local_binding` put every new binding on top of the
+  identifier's stack, which was harmless only because a proxy for X was
+  never made while an inner binding of X existed; it now inserts a
+  binding for an enclosing scope below the bindings of the scopes nested
+  in it (`do_pushdecl_with_scope` records the real current scope in
+  `pushdecl_inner_level`). Without that, popping the inner block hit the
+  assertion in `pop_local_binding`.
+
+Decisions where the rule was open: the earlier variable is whatever
+block-scope variable or parameter unqualified lookup finds, which includes
+an enclosing function's variable seen from a lambda body and a lambda's
+captures; static locals may be marked; handler parameters and
+init-captures cannot be marked (the latter are not declarators); marked
+declarations do not get `-Wshadow`.
+
+### 2. Block expressions
+
+GNU statement expressions already are the paper's block expressions in
+almost everything: block scope, value of the last expression statement
+with array/function decay and `void` otherwise, locals destroyed when the
+block ends after the value is initialized, jumps out allowed (they run
+the cleanups of the enclosing full-expression's temporaries, which are
+`TRY_FINALLY` after gimplification), jumps in diagnosed ("enters
+statement expression"), constant evaluation including `return`,
+`break` and `continue` out of the block inside a constexpr function. Under
+`-ftoken-injection` four differences are removed:
+
+- constant evaluation of a block expression that declares a variable
+  outside a constexpr function (`static_assert (({ int n = 3; n * 2; })
+  == 6);`, a template argument, a `constexpr` variable's initializer):
+  `potential_constant_expression_1` rejected reading `n` because its
+  function is not constexpr, although its lifetime begins within the
+  evaluation. Variables whose `DECL_EXPR` the check walks are recorded in
+  `pce_local_vars` (constexpr.cc) and reading them is accepted; the
+  evaluator itself already handled them;
+
+- no `-Wpedantic` "ISO C++ forbids braced-groups within expressions"
+  (cp_parser_primary_expression);
+- allowed in a template-argument list inside a function body
+  (`I<({ int n = 3; n * 2; })>`, `is_same_v<decltype (({ a; })), int>`);
+  outside function bodies still an error;
+- the value is always a prvalue: a block of one expression statement
+  naming an lvalue (`({ a; })`) was an lvalue in GNU C++, because
+  `pop_stmt_list` returns a one-statement list as that statement, so
+  `({ a; }) = 5` assigned to `a` and `decltype (({ a; }))` was `int&`.
+  `finish_stmt_expr` (semantics.cc) wraps a glvalue result in `rvalue`.
+
+Tests: `token-injection/shadow-new-basic.C`, `shadow-new-cond.C`,
+`shadow-new-template.C`, `shadow-new-parse.C`, `shadow-new-neg.C`,
+`shadow-new-wshadow.C`, `stmtexpr-value.C`, `stmtexpr-jump.C`,
+`stmtexpr-neg.C`.

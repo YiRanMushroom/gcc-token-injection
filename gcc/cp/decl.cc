@@ -6826,6 +6826,18 @@ groktypename (cp_decl_specifier_seq *type_specifiers,
   return type;
 }
 
+/* The id declarator of DECLARATOR if it carries the hiding marker
+   (`auto new v'), otherwise NULL.  */
+
+static const cp_declarator *
+hiding_id_declarator (const cp_declarator *declarator)
+{
+  for (; declarator; declarator = declarator->declarator)
+    if (declarator->kind == cdk_id)
+      return declarator->hiding_p ? declarator : NULL;
+  return NULL;
+}
+
 /* Process a DECLARATOR for a function-scope or namespace-scope
    variable or function declaration.
    (Function definitions go through start_function; class member
@@ -7082,6 +7094,26 @@ start_decl (const cp_declarator *declarator,
 	error_at (declarator->id_loc,
 		  "block-scope extern declaration %q#D must not be"
 		  " attached to a named module", decl);
+    }
+
+  /* The hiding marker (`auto new v = f (v);') applies only to a variable
+     declared in a block scope of a function body.  pushdecl does the
+     rest.  */
+  if (const cp_declarator *id = hiding_id_declarator (declarator))
+    {
+      if (VAR_P (decl)
+	  && !DECL_EXTERNAL (decl)
+	  && !DECL_LOCAL_DECL_P (decl)
+	  && at_function_scope_p ()
+	  && !template_parm_scope_p ())
+	{
+	  retrofit_lang_decl (decl);
+	  SET_DECL_HIDING_P (decl);
+	}
+      else
+	error_at (id->id_loc,
+		  "%<new%> can only mark a variable declared in a block "
+		  "scope of a function body");
     }
 
   /* Enter this declaration into the symbol table.  Don't push the plain
@@ -9894,6 +9926,16 @@ cp_finish_decl (tree decl, tree init, bool init_const_expr_p,
       if (init)
 	error ("assignment (not initialization) in declaration");
       return;
+    }
+
+  /* The initializer of a hiding declaration is over: from here on its
+     name denotes the new variable.  */
+  hiding_init_done (decl);
+  if (decomp)
+    {
+      tree d = decomp->decl;
+      for (unsigned i = 0; i < decomp->count && d; ++i, d = DECL_CHAIN (d))
+	hiding_init_done (d);
     }
 
   gcc_assert (TREE_CODE (decl) != RESULT_DECL);
@@ -14777,6 +14819,14 @@ grokdeclarator (const cp_declarator *declarator,
      explicitly (since current_class_name is not yet alive).
 
      We also want to avoid calling this a PARM if it is in a namespace.  */
+
+  /* start_decl checks the hiding marker on what it declares; anywhere
+     else (parameters, members, handlers, type-ids) it is wrong.  */
+  if (decl_context != NORMAL)
+    if (const cp_declarator *id = hiding_id_declarator (declarator))
+      error_at (id->id_loc,
+		"%<new%> can only mark a variable declared in a block "
+		"scope of a function body");
 
   if (decl_context == NORMAL && !toplevel_bindings_p ())
     {

@@ -13748,6 +13748,15 @@ check_for_return_continue (tree *tp, int *walk_subtrees, void *data)
   return NULL_TREE;
 }
 
+/* Automatic variables whose DECL_EXPR potential_constant_expression_1
+   has walked (-ftoken-injection): such a variable, declared in a block
+   expression, begins its lifetime within the evaluation, so reading it
+   does not make the expression non-constant even when its function is
+   not constexpr.  Its name can only be used inside its block, so the
+   set never needs pruning.  */
+
+static GTY(()) hash_set<tree> *pce_local_vars;
+
 /* Return true if T denotes a potentially constant expression.  Issue
    diagnostic as appropriate under control of FLAGS.  If WANT_RVAL is true,
    an lvalue-rvalue conversion is implied.  If NOW is true, we want to
@@ -14086,6 +14095,7 @@ potential_constant_expression_1 (tree t, bool want_rval, bool strict, bool now,
 	  && !type_dependent_expression_p (t)
 	  && !decl_maybe_constant_var_p (t)
 	  && !is_local_temp (t)
+	  && !(pce_local_vars && pce_local_vars->contains (t))
 	  && (strict
 	      || !CP_TYPE_CONST_NON_VOLATILE_P (TREE_TYPE (t))
 	      || (DECL_INITIAL (t)
@@ -14611,6 +14621,15 @@ potential_constant_expression_1 (tree t, bool want_rval, bool strict, bool now,
 	  else if (!check_for_uninitialized_const_var
 		   (tmp, /*constexpr_context_p=*/true, flags))
 	    return false;
+	}
+      /* A variable declared in a block expression begins its lifetime
+	 within the evaluation of the expression, so reading it below is
+	 fine wherever the enclosing function is (-ftoken-injection).  */
+      if (flag_token_injection && VAR_P (tmp) && !TREE_STATIC (tmp))
+	{
+	  if (!pce_local_vars)
+	    pce_local_vars = hash_set<tree>::create_ggc (16);
+	  pce_local_vars->add (tmp);
 	}
       if (VAR_P (tmp))
 	return RECUR (DECL_INITIAL (tmp), want_rval);

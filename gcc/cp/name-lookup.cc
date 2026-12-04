@@ -72,6 +72,11 @@ stat_hack (tree decl = NULL_TREE, tree type = NULL_TREE)
   return result;
 }
 
+/* The scope do_pushdecl_with_scope was called in, while it pushes into an
+   enclosing one, or NULL.  */
+
+static cp_binding_level *pushdecl_inner_level;
+
 /* Create a local binding level for NAME.  */
 
 static cxx_binding *
@@ -81,9 +86,27 @@ create_local_binding (cp_binding_level *level, tree name)
 
   LOCAL_BINDING_P (binding) = true;
   binding->scope = level;
-  binding->previous = IDENTIFIER_BINDING (name);
 
-  IDENTIFIER_BINDING (name) = binding;
+  /* LEVEL may be outside the current scope (a lambda's capture proxy goes
+     into the outermost block of its body).  Keep the bindings of scopes
+     nested in LEVEL above the new one: there is such a binding when the
+     proxy is made in the initializer of a hiding declaration of the same
+     name (`auto new x = x + 1;' capturing the enclosing x).  */
+  cxx_binding **p = &IDENTIFIER_BINDING (name);
+  cp_binding_level *inner = (pushdecl_inner_level ? pushdecl_inner_level
+			     : current_binding_level);
+  if (level != inner)
+    while (*p)
+      {
+	cp_binding_level *s = inner;
+	while (s && s != level && s != (*p)->scope)
+	  s = s->level_chain;
+	if (!s || s == level)
+	  break;
+	p = &(*p)->previous;
+      }
+  binding->previous = *p;
+  *p = binding;
 
   return binding;
 }
@@ -2844,6 +2867,39 @@ push_binding (tree id, tree decl, cp_binding_level* level)
   IDENTIFIER_BINDING (id) = binding;
 }
 
+/* Hiding declarations (`auto new v = f (v);', -ftoken-injection) whose
+   initializer is being parsed and which hide an earlier variable: until
+   cp_finish_decl, lookup of their name skips them and finds the earlier
+   variable.  Usually empty; a lambda in an initializer can nest them.  */
+
+static GTY(()) vec<tree, va_gc> *hiding_init_pending;
+
+/* True if DECL is a hiding declaration whose initializer is pending.  */
+
+static bool
+hiding_init_pending_p (tree decl)
+{
+  if (!hiding_init_pending || !DECL_HIDING_P (decl))
+    return false;
+  for (tree d : *hiding_init_pending)
+    if (d == decl)
+      return true;
+  return false;
+}
+
+/* The initializer of DECL is over (or DECL goes out of scope): its name
+   denotes DECL from now on.  */
+
+void
+hiding_init_done (tree decl)
+{
+  if (!hiding_init_pending || !DECL_HIDING_P (decl))
+    return;
+  for (unsigned i = hiding_init_pending->length (); i--;)
+    if ((*hiding_init_pending)[i] == decl)
+      hiding_init_pending->ordered_remove (i);
+}
+
 /* Remove the binding for DECL which should be the innermost binding
    for ID.  */
 
@@ -2861,6 +2917,27 @@ pop_local_binding (tree id, tree decl)
 
   /* The name should be bound.  */
   gcc_assert (binding != NULL);
+
+  if (VAR_P (decl))
+    {
+      hiding_init_done (decl);
+
+      /* A hiding declaration (`auto new v') gives one scope several
+	 bindings for ID; when the scope's decls are popped in forward
+	 order, DECL's binding may be below the innermost one.  */
+      if (binding->value != decl && binding->type != decl
+	  && (!binding->value || TREE_CODE (binding->value) != TREE_LIST))
+	for (cxx_binding **p = &binding->previous;
+	     *p && (*p)->scope == binding->scope; p = &(*p)->previous)
+	  if ((*p)->value == decl)
+	    {
+	      cxx_binding *b = *p;
+	      gcc_checking_assert (!b->type);
+	      *p = b->previous;
+	      cxx_binding_free (b);
+	      return;
+	    }
+    }
 
   /* The DECL will be either the ordinary binding or the type binding
      for this identifier.  Remove that binding.  We don't have to
@@ -3651,6 +3728,12 @@ check_local_shadow (tree decl)
   if (TREE_CODE (decl) == PARM_DECL && !DECL_CONTEXT (decl))
     return NULL_TREE;
 
+  /* A hiding declaration (`auto new v') says it means to hide: no
+     redeclaration errors ([basic.scope.block], [basic.scope.param]) and
+     no -Wshadow.  */
+  if (DECL_HIDING_P (decl))
+    return NULL_TREE;
+
   if (DECL_FUNCTION_SCOPE_P (decl))
     {
       tree ctx = DECL_CONTEXT (decl);
@@ -4326,6 +4409,25 @@ pushdecl (tree decl, bool hiding)
 	  if (binding)
 	    old = binding->value;
 	  name_independent_p = name_independent_decl_p (decl);
+
+	  if (DECL_HIDING_P (decl))
+	    {
+	      /* A hiding declaration (`auto new v = f (v);').  If lookup
+		 of its name finds a block-scope variable or parameter,
+		 that one is hidden, and the initializer still sees it.  */
+	      cxx_binding *earlier = outer_binding (name, NULL, true);
+	      if (earlier && LOCAL_BINDING_P (earlier) && earlier->value
+		  && (VAR_P (earlier->value)
+		      || TREE_CODE (earlier->value) == PARM_DECL))
+		vec_safe_push (hiding_init_pending, decl);
+	      /* A variable of the same scope keeps its own binding below
+		 the new one; nothing is merged or diagnosed.  */
+	      if (old && VAR_P (old))
+		{
+		  binding = NULL;
+		  old = NULL_TREE;
+		}
+	    }
 	}
 
       if (old == error_mark_node)
@@ -5713,9 +5815,12 @@ do_pushdecl_with_scope (tree x, cp_binding_level *level, bool hiding = false)
       if (level->kind == sk_namespace)
 	current_function_decl = NULL_TREE;
       b = current_binding_level;
+      cp_binding_level *saved_inner = pushdecl_inner_level;
+      pushdecl_inner_level = b;
       current_binding_level = level;
       x = pushdecl (x, hiding);
       current_binding_level = b;
+      pushdecl_inner_level = saved_inner;
       current_function_decl = function_decl;
     }
   return x;
@@ -8803,6 +8908,11 @@ lookup_name (tree name, LOOK_where where, LOOK_want want)
 	/* Skip entities we don't want.  */
 	if (!bool (where & (LOCAL_BINDING_P (iter)
 			    ? LOOK_where::BLOCK : LOOK_where::CLASS)))
+	  continue;
+
+	/* In the initializer of a hiding declaration its name denotes the
+	   variable it hides.  */
+	if (iter->value && hiding_init_pending_p (iter->value))
 	  continue;
 
 	/* If this is the kind of thing we're looking for, we're done.  */

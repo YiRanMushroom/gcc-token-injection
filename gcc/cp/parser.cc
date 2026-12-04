@@ -2372,6 +2372,7 @@ make_declarator (cp_declarator_kind kind)
   declarator->std_attributes = NULL_TREE;
   declarator->declarator = NULL;
   declarator->parameter_pack_p = false;
+  declarator->hiding_p = false;
   declarator->id_loc = UNKNOWN_LOCATION;
   declarator->init_loc = UNKNOWN_LOCATION;
 
@@ -2414,6 +2415,19 @@ make_id_declarator (tree qualifying_scope, tree unqualified_name,
   declarator->id_loc = id_location;
 
   return declarator;
+}
+
+/* True if the next tokens are the hiding marker of a declarator-id,
+   `new' followed by an identifier (-ftoken-injection).  A new-expression
+   never follows a decl-specifier or a ptr-operator, so in a declarator
+   this is unambiguous.  */
+
+static bool
+cp_parser_hiding_marker_p (cp_parser *parser)
+{
+  return (flag_token_injection
+	  && cp_lexer_next_token_is_keyword (parser->lexer, RID_NEW)
+	  && cp_lexer_peek_nth_token (parser->lexer, 2)->type == CPP_NAME);
 }
 
 /* Make a declarator for a pointer to TARGET.  CV_QUALIFIERS is a list
@@ -12716,18 +12730,23 @@ cp_parser_primary_expression (cp_parser *parser,
       if (cp_parser_allow_gnu_extensions_p (parser)
 	  && cp_lexer_nth_token_is (parser->lexer, 2, CPP_OPEN_BRACE))
 	{
-	  /* Statement-expressions are not allowed by the standard.  */
-	  pedwarn (token->location, OPT_Wpedantic,
-		   "ISO C++ forbids braced-groups within expressions");
+	  /* Statement-expressions are not allowed by the standard.  Under
+	     -ftoken-injection they are the proposal's block expressions.  */
+	  if (!flag_token_injection)
+	    pedwarn (token->location, OPT_Wpedantic,
+		     "ISO C++ forbids braced-groups within expressions");
 
 	  /* And they're not allowed outside of a function-body; you
 	     cannot, for example, write:
 
 	     int i = ({ int j = 3; j + 1; });
 
-	     at class or namespace scope.  */
+	     at class or namespace scope.  A block expression may appear
+	     wherever an expression may appear in a function body,
+	     template-argument lists included.  */
 	  if (!parser->in_function_body
-	      || parser->in_template_argument_list_p)
+	      || (parser->in_template_argument_list_p
+		  && !flag_token_injection))
 	    {
 	      error_at (token->location,
 			"statement-expressions are not allowed outside "
@@ -32365,6 +32384,7 @@ cp_parser_decomposition_declaration (cp_parser *parser,
 
   /* Parse the sb-identifier-list.  */
   auto_vec<cp_expr, 10> v;
+  auto_vec<bool, 10> hiding;
   bool attr_diagnosed = false;
   int first_attr = -1;
   int pack = -1;
@@ -32392,9 +32412,14 @@ cp_parser_decomposition_declaration (cp_parser *parser,
 	      }
 	    cp_lexer_consume_token (parser->lexer);
 	  }
+	/* The hiding marker marks this name only.  */
+	bool hiding_p = cp_parser_hiding_marker_p (parser);
+	if (hiding_p)
+	  cp_lexer_consume_token (parser->lexer);
 	cp_expr e = cp_parser_identifier (parser);
 	if (e.get_value () == error_mark_node)
 	  break;
+	hiding.safe_push (hiding_p);
 	tree attr = NULL_TREE;
 	if (cp_next_tokens_can_be_std_attribute_p (parser))
 	  {
@@ -32483,6 +32508,7 @@ cp_parser_decomposition_declaration (cp_parser *parser,
 	  declarator->u.id.unqualified_name = e.get_value ();
 	  declarator->id_loc = e.get_location ();
 	}
+      declarator->hiding_p = hiding[j];
       tree elt_pushed_scope;
       tree attr = NULL_TREE;
       if (first_attr != -1 && i >= (unsigned) first_attr)
@@ -41371,6 +41397,7 @@ cp_parser_direct_declarator (cp_parser* parser,
 	    special_function_kind sfk;
 	    bool abstract_ok;
 	    bool pack_expansion_p = false;
+	    bool hiding_p = false;
 	    cp_token *declarator_id_start_token;
 
 	    /* Parse a declarator-id */
@@ -41388,6 +41415,17 @@ cp_parser_direct_declarator (cp_parser* parser,
 
 		    pack_expansion_p = true;
 		  }
+	      }
+
+	    /* The hiding marker: `new' immediately before an unqualified
+	       declarator-id (`auto new v = f (v);').  grokdeclarator and
+	       start_decl reject it on anything but a block-scope
+	       variable.  */
+	    if (cp_parser_hiding_marker_p (parser))
+	      {
+		cp_lexer_consume_token (parser->lexer);
+		token = cp_lexer_peek_token (parser->lexer);
+		hiding_p = true;
 	      }
 
 	    declarator_id_start_token = cp_lexer_peek_token (parser->lexer);
@@ -41564,6 +41602,7 @@ cp_parser_direct_declarator (cp_parser* parser,
 					     sfk, token->location);
 	    declarator->std_attributes = attrs;
 	    declarator->parameter_pack_p = pack_expansion_p;
+	    declarator->hiding_p = hiding_p;
 
 	    if (pack_expansion_p)
 	      maybe_warn_variadic_templates ();
