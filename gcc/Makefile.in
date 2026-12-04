@@ -502,6 +502,7 @@ GTL_H = $(GTL_SRCDIR)/gtl/native \
 	$(GTL_SRCDIR)/gtl/map \
 	$(GTL_SRCDIR)/gtl/detail/hash \
 	$(GTL_SRCDIR)/gtl/detail/native_consteval \
+	$(GTL_SRCDIR)/gtl/detail/wire_access \
 	$(GTL_SRCDIR)/gtl/native_eval
 
 USER_H_INC_NEXT_PRE = @user_headers_inc_next_pre@

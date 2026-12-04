@@ -40,7 +40,9 @@
 #define TOKEN_INJECTION_NATIVE_HPP
 
 #include "native.h"
+#include "detail/wire_access"
 
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
@@ -314,15 +316,12 @@ api3 (const char *what)
 
 } // namespace detail
 
-/// Version 3: whether T is a wire type (to_wire, from_wire, wire_check;
-/// TIN_WIRE in <gtl/wire> writes them).  A wire type crosses
-/// the boundary as a TIN_VALUE_LIST: gtl::native::invoke arguments and results,
+/// Version 3: whether T is a wire type (to_wire, from_wire, wire_check, its
+/// own or those of gtl::wire<T>; <gtl/wire>).  A wire type crosses the
+/// boundary as a TIN_VALUE_LIST: gtl::native::invoke arguments and results,
 /// value_of (token) and append_value.
-template <class T, class = void> struct is_wire : std::false_type { };
 template <class T>
-struct is_wire<T, std::void_t<decltype (std::declval<const T &> ().to_wire ()),
-                              decltype (T::wire_check)>>
-  : std::true_type { };
+struct is_wire : std::bool_constant<wire::is_wire_v<T>> { };
 
 namespace detail {
 
@@ -330,24 +329,12 @@ template <class T> struct is_std_vector : std::false_type { };
 template <class T, class A>
 struct is_std_vector<std::vector<T, A>> : std::true_type { };
 
-template <class T, class = void> struct has_wire_name : std::false_type { };
-template <class T>
-struct has_wire_name<T, std::void_t<decltype (T::wire_name)>>
-  : std::true_type { };
-
 template <class T>
 std::string
 wire_name ()
 {
-  if constexpr (has_wire_name<T>::value)
-    {
-      const char *n = T::wire_name;
-      while (*n == ':' || *n == ' ')
-        ++n;
-      return std::string ("wire: ") + n;
-    }
-  else
-    return "wire: a wire type";
+  const char *n = wire::access<T>::name ();
+  return *n ? std::string ("wire: ") + n : "wire: a wire type";
 }
 
 inline const char *
@@ -428,17 +415,7 @@ api4 (const char *what)
 template <class T>
 std::string
 wire_qname ()
-{
-  if constexpr (has_wire_name<T>::value)
-    {
-      const char *n = T::wire_name;
-      while (*n == ':' || *n == ' ')
-        ++n;
-      return n;
-    }
-  else
-    return "";
-}
+{ return wire::access<T>::name (); }
 
 /// The list of the wire type value V (format 2): the check value, the
 /// qualified name, then the elements of to_wire.
@@ -450,10 +427,10 @@ wire_encode (const T &v)
   tin_value out {};
   out.kind = TIN_VALUE_LIST;
   out.handle = a.list_new ();
-  wire_append (out.handle, static_cast<unsigned long long> (T::wire_check));
+  wire_append (out.handle, wire::access<T>::check ());
   wire_append (out.handle, wire_qname<T> ());
   std::apply ([&] (const auto &...e) { (wire_append (out.handle, e), ...); },
-              v.to_wire ());
+              wire::to_wire_of (v));
   return out;
 }
 
@@ -514,7 +491,7 @@ T
 wire_build (const std::vector<tin_value> &xs, const std::string &name,
             std::index_sequence<I...>)
 {
-  return T::from_wire (wire_elem<std::tuple_element_t<I, Tuple>> (
+  return wire::access<T>::from_wire (wire_elem<std::tuple_element_t<I, Tuple>> (
     xs[I + 2], name + ": element " + std::to_string (I + 1))...);
 }
 
@@ -526,8 +503,7 @@ template <class T>
 T
 wire_decode (const tin_value &v)
 {
-  using Tuple = std::remove_cv_t<std::remove_reference_t<
-    decltype (std::declval<const T &> ().to_wire ())>>;
+  using Tuple = typename wire::access<T>::tuple;
   constexpr std::size_t n = std::tuple_size_v<Tuple>;
   const tin_api &a = api4 ("wire");
   std::string name = wire_name<T> ();
@@ -553,7 +529,7 @@ wire_decode (const tin_value &v)
       && theirs_name != mine_name)
     throw exception (name + ": the other side sent " + theirs_name
                      + ", a different entity (the qualified names differ)");
-  unsigned long long theirs = xs[0].v.u, mine = T::wire_check;
+  unsigned long long theirs = xs[0].v.u, mine = wire::access<T>::check ();
   if (theirs && mine && theirs != mine)
     throw exception (name + ": check value " + std::to_string (theirs)
                      + " does not match " + std::to_string (mine)
@@ -835,6 +811,76 @@ info reflect_constant (T v)
 /// std::meta::extract<T> (r) for an arithmetic T or bool, and for
 /// std::string_view / std::string (extract<const char *> of a reflection
 /// of a string, as reflect_constant_string makes it).  Implemented with
+namespace detail {
+
+template <class T, class = void> struct value_type_reflection
+{
+  static info get ()
+  {
+    if constexpr (std::is_arithmetic_v<T>)
+      return reflect_type<T> ();
+    else if constexpr (std::is_same_v<T, std::string>)
+      return lookup ("std::string");
+    else
+      {
+        static_assert (wire::is_wire_v<T>, "not a value type");
+        const char *n = wire::access<T>::name ();
+        if (!*n)
+          throw exception ("a wire type without wire_name has no name to "
+                           "find its type by on the other side");
+        return lookup (n);
+      }
+  }
+};
+template <class T, class A> struct value_type_reflection<std::vector<T, A>>
+{ static info get (); };
+template <class A, class B> struct value_type_reflection<std::pair<A, B>>
+{ static info get (); };
+template <class... T> struct value_type_reflection<std::tuple<T...>>
+{ static info get (); };
+template <class T> struct value_type_reflection<std::optional<T>>
+{ static info get (); };
+template <class T, std::size_t N>
+struct value_type_reflection<std::array<T, N>>
+{ static info get (); };
+
+} // namespace detail
+
+/// The reflection of the value type T (arithmetic, std::string, a vector,
+/// pair, tuple, optional or array of such, or a wire type found by its
+/// qualified name), e.g. for the type of a result value token.
+template <class T>
+info
+reflect_value_type ()
+{ return detail::value_type_reflection<T>::get (); }
+
+namespace detail {
+
+template <class T, class A>
+info value_type_reflection<std::vector<T, A>>::get ()
+{ return substitute (lookup ("std::vector"), { reflect_value_type<T> () }); }
+template <class A, class B>
+info value_type_reflection<std::pair<A, B>>::get ()
+{
+  return substitute (lookup ("std::pair"),
+                     { reflect_value_type<A> (), reflect_value_type<B> () });
+}
+template <class... T>
+info value_type_reflection<std::tuple<T...>>::get ()
+{ return substitute (lookup ("std::tuple"), { reflect_value_type<T> ()... }); }
+template <class T>
+info value_type_reflection<std::optional<T>>::get ()
+{ return substitute (lookup ("std::optional"), { reflect_value_type<T> () }); }
+template <class T, std::size_t N>
+info value_type_reflection<std::array<T, N>>::get ()
+{
+  return substitute (lookup ("std::array"),
+                     { reflect_value_type<T> (),
+                       reflect_constant<std::size_t> (N) });
+}
+
+} // namespace detail
+
 /// substitute and invoke by reflection (version 3).
 template <class T>
 T extract (info r)

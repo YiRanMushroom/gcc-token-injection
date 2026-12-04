@@ -1255,11 +1255,43 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     // reflection); reflect_constant of bool, long long, unsigned long long,
     // double, info; reflect_constant_string of a string.  The compiler
     // converts it to and from TIN_VALUE_LIST for native code.
+    //
+    // A type that cannot be changed is a wire type through a specialization
+    // of wire_traits<_Tp> with the same members as static functions,
+    //   static constexpr std::tuple<_Es...> to_wire(const _Tp&);
+    //   static constexpr _Tp from_wire(_Es...);
+    //   static constexpr unsigned long long wire_check;
+    //   static constexpr const char* wire_name;           // optional
+    // (<gtl/wire> makes one for every gtl::wire<_Tp>).  _Tp's own members
+    // come first.
+    template<class _Tp> struct wire_traits { };
+
     template<class _Tp>
-      concept __wire_type = requires (const _Tp& __t) {
+      concept __wire_own = requires (const _Tp& __t) {
 	__t.to_wire();
 	{ _Tp::wire_check } -> convertible_to<unsigned long long>;
       };
+
+    template<class _Tp>
+      concept __wire_type = __wire_own<_Tp> || requires (const _Tp& __t) {
+	wire_traits<_Tp>::to_wire(__t);
+	{ wire_traits<_Tp>::wire_check } -> convertible_to<unsigned long long>;
+      };
+
+    // Where the wire members of _Tp are: _Tp or wire_traits<_Tp>.
+    template<class _Tp>
+      using __wire_holder = conditional_t<__wire_own<_Tp>, _Tp,
+					  wire_traits<_Tp>>;
+
+    template<class _Tp>
+      constexpr auto
+      __wire_to(const _Tp& __v)
+      {
+	if constexpr (__wire_own<_Tp>)
+	  return __v.to_wire();
+	else
+	  return wire_traits<_Tp>::to_wire(__v);
+      }
 
     template<class _Tp> struct __wire_vector : false_type { };
     template<class _Tp, class _Ap>
@@ -1307,9 +1339,9 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       consteval string
       __wire_name()
       {
-	if constexpr (requires { _Tp::wire_name; })
+	if constexpr (requires { __wire_holder<_Tp>::wire_name; })
 	  {
-	    string_view __n = _Tp::wire_name;
+	    string_view __n = __wire_holder<_Tp>::wire_name;
 	    while (!__n.empty() && (__n[0] == ':' || __n[0] == ' '))
 	      __n.remove_prefix(1);
 	    return string(__n);
@@ -1326,11 +1358,11 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       {
 	vector<info> __out;
 	__out.push_back(reflect_constant(
-	  static_cast<unsigned long long>(_Tp::wire_check)));
+	  static_cast<unsigned long long>(__wire_holder<_Tp>::wire_check)));
 	__out.push_back(reflect_constant_string(__wire_name<_Tp>()));
 	apply([&](const auto&... __e) {
 	    (__out.push_back(__wire_encode_elem(__e)), ...);
-	  }, __v.to_wire());
+	  }, __wire_to(__v));
 	return reflect_constant_array(__out);
       }
 
@@ -1416,7 +1448,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       consteval _Tp
       __wire_decode(info __r)
       {
-	using _Tup = remove_cvref_t<decltype(declval<const _Tp&>().to_wire())>;
+	using _Tup = remove_cvref_t<decltype(__wire_to(declval<const _Tp&>()))>;
 	constexpr size_t _Np = tuple_size_v<_Tup>;
 	string __mine_name = __wire_name<_Tp>();
 	string __name = "wire: " + (__mine_name.empty()
@@ -1437,7 +1469,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 			  "library with the current headers", ^^_Tp);
 	string __theirs_name = extract<const char*>(__p[1]);
 	unsigned long long __c = extract<unsigned long long>(__p[0]);
-	unsigned long long __mine = _Tp::wire_check;
+	unsigned long long __mine = __wire_holder<_Tp>::wire_check;
 	if (!__theirs_name.empty() && !__mine_name.empty()
 	    && __theirs_name != __mine_name)
 	  throw exception(__name + ": the other side sent " + __theirs_name
@@ -1453,7 +1485,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 			  + to_string(_Np) + " members), " + to_string(__n)
 			  + " received", ^^_Tp);
 	return [&]<size_t... _Is>(index_sequence<_Is...>) {
-	    return _Tp::from_wire(__wire_decode_elem<tuple_element_t<_Is, _Tup>>(
+	    return __wire_holder<_Tp>::from_wire(__wire_decode_elem<tuple_element_t<_Is, _Tup>>(
 	      __p[_Is + 2], __name + ": element " + to_string(_Is + 1))...);
 	  }(make_index_sequence<_Np>());
       }

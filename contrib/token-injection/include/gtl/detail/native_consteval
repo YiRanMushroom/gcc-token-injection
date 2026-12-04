@@ -36,15 +36,7 @@ template <class T>
 info
 result_type ()
 {
-  if constexpr (std::is_arithmetic_v<T>)
-    return reflect_type<T> ();
-  else
-    {
-      static_assert (wire::detail::has_name<T>::value,
-                     "the result type of a native consteval function needs "
-                     "wire_name (TIN_WIRE, @wire)");
-      return lookup (wire::name_of<T> ());
-    }
+  return reflect_value_type<T> ();
 }
 
 template <class R, class... P, std::size_t... I>

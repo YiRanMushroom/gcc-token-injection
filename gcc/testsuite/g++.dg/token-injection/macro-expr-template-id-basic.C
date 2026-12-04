@@ -4,7 +4,7 @@
 // specialization; the annotation is taken from the SELECTED SPECIALIZATION,
 // with its template arguments substituted: `^^cast_impl<T>` becomes
 // `^^cast_impl<long>`, and that impl is evaluated.
-// Raw-token macros keep the simple-identifier restriction.
+// Raw-token macros take template arguments only as templates (macro-raw-template-id.C).
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 

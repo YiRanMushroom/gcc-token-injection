@@ -76,7 +76,7 @@
 // (<gtl/native.h>); the parts of the name must not begin or end with _
 // nor contain __.
 //
-// The decorators are declared in namespace gtl and, unless
+// The decorators are declared in namespace gtl::decorators and, unless
 // GTL_NO_GLOBAL_DECORATORS is defined, made visible at global scope, so
 // that @wire works in any namespace.  Requires -freflection
 // -ftoken-injection -fmetaclass.
@@ -328,6 +328,10 @@ has_member (info cls, std::string_view n)
 
 } // namespace native_eval_detail
 
+// The decorators are in gtl::decorators: gtl::wire is the class template of
+// <gtl/wire> (wire members of types that cannot be changed).
+namespace decorators {
+
 /// @wire: make the class a wire type (see the top of this header).
 consteval std::meta::decorator_result
 wire (std::meta::info cls)
@@ -398,14 +402,15 @@ native_consteval_implementation (std::meta::token_sequence args,
 }
 #endif
 
+} // namespace decorators
 } // namespace gtl
 
 #if !defined(GTL_NO_GLOBAL_DECORATORS)
-using gtl::wire;
+using gtl::decorators::wire;
 #if !defined(TOKEN_INJECTION_RUNTIME)
-using gtl::native_consteval;
+using gtl::decorators::native_consteval;
 #else
-using gtl::native_consteval_implementation;
+using gtl::decorators::native_consteval_implementation;
 #endif
 #endif
 

@@ -7445,6 +7445,71 @@ cp_raw_macro_fn_p (tree fn)
   return true;
 }
 
+/* True if DECL, what the lookup of a macro name found, has a function
+   template whose specializations are raw-token macros: name<args>!(...)
+   is then a raw-token macro call with explicit template arguments.  */
+
+static bool
+cp_raw_macro_template_p (tree decl)
+{
+  if (!decl || decl == error_mark_node || !is_overloaded_fn (decl))
+    return false;
+  for (lkp_iterator it (get_fns (decl)); it; ++it)
+    if (TREE_CODE (*it) == TEMPLATE_DECL
+	&& cp_raw_macro_fn_p (DECL_TEMPLATE_RESULT (*it)))
+      return true;
+  return false;
+}
+
+/* name<TARGS>!(...) of the raw-token macro templates in DECL: the
+   templates whose template parameters TARGS gives all (template argument
+   deduction does not apply to macros; defaulted parameters and packs may
+   be left out), as a template-id; error_mark_node after an error at
+   LOC.  */
+
+static tree
+cp_raw_macro_template_id (tree decl, tree targs, tree name, location_t loc)
+{
+  int given = targs ? TREE_VEC_LENGTH (targs) : 0;
+  tree fns = NULL_TREE;
+  tree first = NULL_TREE;
+  for (lkp_iterator it (get_fns (decl)); it; ++it)
+    {
+      if (TREE_CODE (*it) != TEMPLATE_DECL
+	  || !cp_raw_macro_fn_p (DECL_TEMPLATE_RESULT (*it)))
+	continue;
+      if (!first)
+	first = *it;
+      tree parms = INNERMOST_TEMPLATE_PARMS (DECL_TEMPLATE_PARMS (*it));
+      int required = 0;
+      for (int i = 0; i < TREE_VEC_LENGTH (parms); ++i)
+	{
+	  tree parm = TREE_VEC_ELT (parms, i);
+	  if (!TREE_PURPOSE (parm)
+	      && !template_parameter_pack_p (TREE_VALUE (parm)))
+	    required = i + 1;
+	}
+      if (given >= required)
+	fns = lookup_add (*it, fns);
+    }
+  if (!fns)
+    {
+      auto_diagnostic_group d;
+      error_at (loc, "%<%E<...>!%>: every template argument of a macro "
+		"template is given explicitly (template argument deduction "
+		"does not apply to macros)", name);
+      inform (DECL_SOURCE_LOCATION (first), "%qD declared here", first);
+      return error_mark_node;
+    }
+  if (processing_template_decl && any_dependent_template_arguments_p (targs))
+    {
+      error_at (loc, "%<%E<...>!%>: the template arguments of a raw-token "
+		"macro call depend on a template parameter", name);
+      return error_mark_node;
+    }
+  return lookup_template_function (fns, targs);
+}
+
 /* True if the entity IMPL (the operand of ^^ in the declaration of an
    expression or operator macro) can implement a macro: a single
    function that can be called as a raw-token macro.  */
@@ -8892,6 +8957,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
   tree qual_class = NULL_TREE;
   tree mem_annotated = NULL_TREE, mem_raw = NULL_TREE;
   tree targs = NULL_TREE;
+  bool raw_template_p = false;
   *name = NULL_TREE;
   if (cp_macro_name_bang (name_tok, false, true) == bang)
     {
@@ -9099,6 +9165,15 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	  targs = cp_parser_enclosed_template_argument_list (parser);
 	  template_id_p = true;
 	}
+      /* name<args>!(...) of a raw-token macro template: a raw-token macro
+	 call with explicit template arguments.  */
+      raw_template_p = (template_id_p
+			&& targs != error_mark_node
+			&& !member_error_p
+			&& !mem_annotated
+			&& decl != error_mark_node
+			&& (k == MNK_RAW || mem_raw)
+			&& cp_raw_macro_template_p (decl));
       /* A raw-token macro waits with its arguments as written; an
 	 expression macro waits below, after its arguments have been
 	 parsed.  */
@@ -9108,14 +9183,14 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 	  && mem_raw != error_mark_node
 	  && decl != error_mark_node
 	  && !(flag_macro_lookup != 1
-	       && (template_id_p
+	       && ((template_id_p && !raw_template_p)
 		   || (object ? member_p || k != MNK_RAW
 		       : (k == MNK_EXPR || (k == MNK_NONE && !qualified_p))))))
 	defer_p = true;
       if (defer_p || mem_raw == error_mark_node)
 	;
       else if (flag_macro_lookup != 1
-	       && (template_id_p
+	       && ((template_id_p && !raw_template_p)
 	       || (object ? member_p || k != MNK_RAW
 		   : (k == MNK_EXPR || (k == MNK_NONE && !qualified_p)))))
 	expr_macro_p = true;
@@ -9321,6 +9396,12 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
     }
   if (!ok || decl == error_mark_node)
     return NULL_TREE;
+  if (raw_template_p)
+    {
+      decl = cp_raw_macro_template_id (decl, targs, *name, name_loc);
+      if (decl == error_mark_node)
+	return NULL_TREE;
+    }
 
   /* Evaluate name (receiver, args).  The arguments are constants, so
      this is done now also in a template.  */
@@ -21225,13 +21306,34 @@ native_wire_type_p (tree type)
   type = TYPE_MAIN_VARIANT (type);
   if (!CLASS_TYPE_P (type) || !COMPLETE_TYPE_P (complete_type (type)))
     return false;
-  for (const char *n : { "to_wire", "from_wire", "wire_check" })
+  auto has_members = [] (tree holder)
     {
-      tree m = lookup_member (type, get_identifier (n), 0, false, tf_none);
-      if (!m || m == error_mark_node)
-	return false;
-    }
-  return true;
+      for (const char *n : { "to_wire", "from_wire", "wire_check" })
+	{
+	  tree m = lookup_member (holder, get_identifier (n), 0, false,
+				  tf_none);
+	  if (!m || m == error_mark_node)
+	    return false;
+	}
+      return true;
+    };
+  if (has_members (type))
+    return true;
+  /* A type that cannot be changed: std::meta::wire_traits<TYPE> has the
+     members (<meta>; <gtl/wire> makes it from gtl::wire<TYPE>).  */
+  tree tmpl = lookup_qualified_name (std_meta_node,
+				     get_identifier ("wire_traits"),
+				     LOOK_want::NORMAL, false);
+  if (!tmpl || !DECL_TYPE_TEMPLATE_P (tmpl))
+    return false;
+  tree args = make_tree_vec (1);
+  TREE_VEC_ELT (args, 0) = type;
+  tree traits = lookup_template_class (tmpl, args, NULL_TREE, NULL_TREE,
+				       tf_none);
+  if (traits == error_mark_node
+      || !COMPLETE_TYPE_P (complete_type (traits)))
+    return false;
+  return has_members (traits);
 }
 
 /* std::meta::NAME<TARG> (ARG) (no template argument if TARG is NULL),
