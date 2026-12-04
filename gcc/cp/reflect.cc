@@ -11394,7 +11394,20 @@ consteval_only_p (tree t, hash_set<tree> &seen)
   /* Pull out the initializer.  Don't call fold_non_dependent_expr and
      similar here because that could prematurely instantiate things.  */
   if (VAR_P (t))
-    t = DECL_INITIAL (t);
+    {
+      /* A constexpr variable may hold a pointer or pointer-to-member to an
+	 immediate function (cxx_eval_outermost_constant_expr allows it);
+	 its value is a consteval-only value.  Only constexpr variables are
+	 checked: their DECL_INITIAL is the constant value, whereas that of
+	 another variable can still contain an unevaluated immediate
+	 invocation.  A bare &fn expression is diagnosed separately
+	 (taking_address_of_imm_fn_error).  */
+      if (DECL_DECLARED_CONSTEXPR_P (t)
+	  && DECL_INITIAL (t)
+	  && find_immediate_fndecl_in (DECL_INITIAL (t)))
+	return true;
+      t = DECL_INITIAL (t);
+    }
 
   if (t && TREE_CODE (t) == TARGET_EXPR)
     t = TARGET_EXPR_INITIAL (t);

@@ -1124,12 +1124,32 @@ store_init_value (tree decl, tree init, vec<tree, va_gc>** cleanups, int flags)
       if (!const_init)
 	value = oldval;
     }
+  /* Detect stuff like 'info r = ^^int;' outside a manifestly
+     constant-evaluated context, see below.  Check before folding too:
+     folding replaces a constexpr variable holding a pointer to an immediate
+     function (P4101) with that pointer, which cp_fold_immediate_r would
+     diagnose again as taking the address of an immediate function.  */
+  const bool check_consteval_only_p = (flag_reflection
+				       && !processing_template_decl
+				       && !DECL_DECLARED_CONSTEXPR_P (decl));
+  bool consteval_only_bad
+    = (check_consteval_only_p
+       && check_out_of_consteval_use (value, /*complain=*/false));
+
   /* Don't fold initializers of automatic variables in constexpr functions,
      that might fold away something that needs to be diagnosed at constexpr
      evaluation time.  */
-  if (!current_function_decl
-      || !maybe_constexpr_fn (current_function_decl)
-      || TREE_STATIC (decl))
+  if (!consteval_only_bad
+      && (!current_function_decl
+	  || !maybe_constexpr_fn (current_function_decl)
+	  || TREE_STATIC (decl))
+      /* A constexpr variable can hold a pointer to an immediate function
+	 (P4101 consteval-only value); its constant value has nothing left to
+	 fold, and cp_fold_immediate_r would reject the address.  */
+      && !(flag_reflection
+	   && DECL_DECLARED_CONSTEXPR_P (decl)
+	   && DECL_INITIALIZED_BY_CONSTANT_EXPRESSION_P (decl)
+	   && find_immediate_fndecl_in (value)))
     value = cp_fully_fold_init (value);
 
   /* Handle aggregate NSDMI in non-constant initializers, too.  */
@@ -1141,15 +1161,14 @@ store_init_value (tree decl, tree init, vec<tree, va_gc>** cleanups, int flags)
 
   /* Detect stuff like 'info r = ^^int;' outside a manifestly
      constant-evaluated context.  */
-  if (flag_reflection
-      && !processing_template_decl
-      && !DECL_DECLARED_CONSTEXPR_P (decl))
+  if (check_consteval_only_p)
     {
       const bool mce_p
 	= (decl_maybe_constant_var_p (decl)
 	   || (TREE_STATIC (decl)
 	       && DECL_INITIALIZED_BY_CONSTANT_EXPRESSION_P (decl)));
-      bool bad = check_out_of_consteval_use (value, /*complain=*/false);
+      bool bad = (consteval_only_bad
+		  || check_out_of_consteval_use (value, /*complain=*/false));
       /* A non-constexpr variable at namespace scope with a constant
 	 initializer has constant initialization, so we check the folded
 	 value not to wrongly reject "int e = (^^int, 42);".  For non-static

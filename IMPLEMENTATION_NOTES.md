@@ -10780,3 +10780,51 @@ and the builtin `__builtin_meta_is_open` were dead: nothing in `<meta>`,
 the headers or the testsuite called it; `std::meta::is_open` goes
 through `cp_entity_open_p` (parser.cc). `cxx_eval_meta_remove` lost its
 `is_open_p` parameter.
+
+## Constexpr variables holding a pointer to an immediate function (P4101R1) 2026-12-04
+
+`constexpr auto b = plus1;` (plus1 consteval), `constexpr auto pm = &O::f;`,
+`constexpr H h{plus1};` are accepted: the value is a consteval-only value,
+like a reflection. Removed the xfails in reflect/value1.C:25, value2.C:14
+(that marker had been commented out), init4.C:52; new test
+reflect/consteval-only-fnptr1.C.
+
+- `cxx_eval_outermost_constant_expr` no longer rejects a result naming an
+  immediate function (with -freflection) when it initializes a constexpr
+  variable (`object`), or when it is a non-manifestly-constant fold that is
+  not an immediate invocation (`cp_fold`'s `maybe_constant_value`). This is
+  how folding a `std::meta::info` variable produces a REFLECT_EXPR. The fold
+  output is checked in genericize. Manifestly constant contexts without an
+  object (template arguments, non-constexpr static initializers) and
+  immediate invocations still reject it.
+- `consteval_only_p (VAR)` is true for a constexpr variable whose
+  `DECL_INITIAL` names an immediate function (`find_immediate_fndecl_in`),
+  so the existing consteval-only machinery applies: no varpool node or
+  assembly, the DECL_EXPR is dropped, and "initialized with a consteval-only
+  value" is given for a non-constexpr variable initialized from it. A bare
+  `&fn` expression stays with "taking address of an immediate function".
+- `store_init_value` also runs the consteval-only check before
+  `cp_fully_fold_init`, and skips the fold when it fails, so `auto r = b;`
+  gets one error, not an extra "taking address". The constant initializer of
+  such a constexpr variable is not passed to `cp_fully_fold_init` (to
+  `cp_fold_immediate_r`) at all.
+- cp-gimplify: `cp_fold_immediate_r` does not walk the initializer of a
+  consteval-only block variable. A leftover ADDR_EXPR/PTRMEM_CST of an
+  immediate function in genericize (the folded value of such a variable)
+  escalates or errors "consteval-only value outside an immediate function
+  context" (`consteval_only_fn_ref_error_p`). A call through one is
+  diagnosed at the call. A consteval-only variable that is still a direct
+  operand (`return h;`, `f (h)` by value) is diagnosed too
+  (`check_consteval_only_var_operands`). That also fixes an existing gimplify
+  ICE for an object with an info member returned by value. The location
+  wrapper's location is moved onto a folded pointer to an immediate function,
+  so errors point at the use.
+- Semantics chosen: a call through such a variable (`b (1)`, `h.fp (i)`,
+  `(O{}.*pm) ()`) is treated like a direct call of the consteval function,
+  i.e. an immediate invocation. It is fine at run time when it is a constant
+  expression and is an error (or escalates) otherwise. Any other run-time use
+  (copying the pointer or the object, passing it, taking its address) is an
+  error. `int m = b (1);` at namespace scope is constant initialization.
+- Not done: a template argument from such a variable (`call<b> ()`;
+  `call<plus1> ()` works). `convert_nontype_argument` evaluates with no
+  object, so the result is still rejected.

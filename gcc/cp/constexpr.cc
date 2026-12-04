@@ -12639,6 +12639,15 @@ find_immediate_fndecl (tree *tp, int *walk_subtrees, void */*data*/)
   return NULL_TREE;
 }
 
+/* Return the immediate function a pointer or pointer-to-member in T
+   points to, if any; reflections are not looked into.  */
+
+tree
+find_immediate_fndecl_in (tree t)
+{
+  return cp_walk_tree_without_duplicates (&t, find_immediate_fndecl, NULL);
+}
+
 /* T has TREE_CONSTANT set but has been deemed not a valid C++ constant
    expression.  Return a version of T that has TREE_CONSTANT cleared.  */
 
@@ -13001,8 +13010,21 @@ cxx_eval_outermost_constant_expr (tree t, bool allow_non_constant,
     }
 
   /* Check that immediate invocation does not return an expression referencing
-     any immediate function decls.  */
-  if (!non_constant_p && cxx_dialect >= cxx20)
+     any immediate function decls.  A pointer or pointer-to-member to an
+     immediate function is a consteval-only value (P4101), which may be the
+     value of a constexpr variable; consteval_only_p then keeps the variable
+     out of codegen.  Folding (not manifestly constant-evaluated) may also
+     produce one, from such a variable, as it produces a REFLECT_EXPR from
+     a std::meta::info variable; cp_genericize_r rejects either outside an
+     immediate function context.  */
+  if (!non_constant_p && cxx_dialect >= cxx20
+      && !(flag_reflection
+	   && ((object
+		&& VAR_P (object)
+		&& DECL_DECLARED_CONSTEXPR_P (object))
+	       || (!is_consteval
+		   && allow_non_constant
+		   && manifestly_const_eval != mce_true))))
     if (tree immediate_fndecl
 	= cp_walk_tree_without_duplicates (&r, find_immediate_fndecl,
 					   NULL))

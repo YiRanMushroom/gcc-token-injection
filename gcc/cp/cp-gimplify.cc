@@ -1361,6 +1361,73 @@ taking_address_of_imm_fn_error (tree expr, tree decl)
   maybe_explain_promoted_consteval (loc, decl);
 }
 
+/* EXPR is an ADDR_EXPR or PTRMEM_CST met while genericizing.  If it points
+   to an immediate function, it is a consteval-only value (P4101) that
+   cp_fold_immediate_r did not see: the folded value of a constexpr variable
+   holding it (constexpr auto p = imm_fn; ... p (1) ...).  Like a leftover
+   REFLECT_EXPR, it must not reach the middle end outside an immediate
+   function context.  Escalate if we can, otherwise diagnose at LOC and
+   return true.  */
+
+static bool
+consteval_only_fn_ref_error_p (tree expr, location_t loc)
+{
+  if (!flag_reflection)
+    return false;
+  tree decl = (TREE_CODE (expr) == PTRMEM_CST
+	       ? PTRMEM_CST_MEMBER (expr)
+	       : TREE_OPERAND (expr, 0));
+  if (TREE_CODE (decl) != FUNCTION_DECL
+      || !DECL_IMMEDIATE_FUNCTION_P (decl)
+      || in_immediate_context ()
+      || (current_function_decl
+	  && DECL_IMMEDIATE_FUNCTION_P (current_function_decl)))
+    return false;
+  if (immediate_escalating_function_p (current_function_decl))
+    {
+      promote_function_to_consteval (current_function_decl);
+      return false;
+    }
+  error_at (loc, "consteval-only value outside an immediate function "
+	    "context");
+  return true;
+}
+
+/* STMT is an expression met while genericizing.  A consteval-only variable
+   that is still a direct operand of it, rather than folded to its value,
+   is used outside an immediate function context: e.g. an object holding
+   a pointer to an immediate function or a reflection, copied at run time
+   (return h;).  Taking its address is checked separately.  Escalate if we
+   can, otherwise diagnose and replace the operand.  */
+
+static void
+check_consteval_only_var_operands (tree stmt)
+{
+  if (!flag_reflection
+      || !EXPR_P (stmt)
+      || TREE_CODE_CLASS (TREE_CODE (stmt)) == tcc_statement
+      || TREE_CODE (stmt) == BIND_EXPR
+      || TREE_CODE (stmt) == ADDR_EXPR
+      || in_immediate_context ()
+      || (current_function_decl
+	  && DECL_IMMEDIATE_FUNCTION_P (current_function_decl)))
+    return;
+  for (int i = 0; i < TREE_OPERAND_LENGTH (stmt); ++i)
+    {
+      tree op = TREE_OPERAND (stmt, i);
+      if (!op || !VAR_P (op) || !consteval_only_p (op))
+	continue;
+      if (immediate_escalating_function_p (current_function_decl))
+	{
+	  promote_function_to_consteval (current_function_decl);
+	  return;
+	}
+      error_at (cp_expr_loc_or_input_loc (stmt),
+		"consteval-only value outside an immediate function context");
+      TREE_OPERAND (stmt, i) = error_mark_node;
+    }
+}
+
 /* Build up an INIT_EXPR to initialize the object of a constructor call that
    has been folded to a constant value.  CALL is the CALL_EXPR for the
    constructor call; INIT is the value.  */
@@ -1442,6 +1509,33 @@ cp_fold_immediate_r (tree *stmt_p, int *walk_subtrees, void *data_)
       if (!ADDR_EXPR_DENOTES_CALL_P (stmt))
 	decl = TREE_OPERAND (stmt, 0);
       break;
+    case BIND_EXPR:
+      /* Like walk_tree, but don't walk the initializer of a consteval-only
+	 variable: it is a constant value that may point to an immediate
+	 function (P4101), and the variable is dropped (see DECL_EXPR).  */
+      if (flag_reflection)
+	{
+	  if (!data->pset.add (stmt))
+	    {
+	      for (tree d = BIND_EXPR_VARS (stmt); d; d = DECL_CHAIN (d))
+		{
+		  if (!(VAR_P (d) && consteval_only_p (d)))
+		    cp_walk_tree (&DECL_INITIAL (d), cp_fold_immediate_r,
+				  data_, nullptr);
+		  cp_walk_tree (&DECL_SIZE (d), cp_fold_immediate_r, data_,
+				nullptr);
+		  cp_walk_tree (&DECL_SIZE_UNIT (d), cp_fold_immediate_r,
+				data_, nullptr);
+		}
+	      cp_walk_tree (&BIND_EXPR_BODY (stmt), cp_fold_immediate_r, data_,
+			    nullptr);
+	    }
+	  *walk_subtrees = 0;
+	  return NULL_TREE;
+	}
+      if (data->pset.add (stmt))
+	*walk_subtrees = 0;
+      return NULL_TREE;
     case IF_STMT:
       if (IF_STMT_CONSTEVAL_P (stmt))
 	{
@@ -2001,6 +2095,8 @@ cp_genericize_r (tree *stmt_p, int *walk_subtrees, void *data)
       SET_DECL_VALUE_EXPR (stmt, ve);
     }
 
+  check_consteval_only_var_operands (stmt);
+
   switch (TREE_CODE (stmt))
     {
     case ADDR_EXPR:
@@ -2012,6 +2108,12 @@ cp_genericize_r (tree *stmt_p, int *walk_subtrees, void *data)
 	    omp_cxx_notice_variable (wtd->omp_ctx, TREE_OPERAND (stmt, 0));
 	  *stmt_p = fold_convert (TREE_TYPE (stmt), TREE_OPERAND (stmt, 0));
 	  *walk_subtrees = 0;
+	}
+      else if (consteval_only_fn_ref_error_p (stmt, EXPR_LOCATION (stmt)))
+	{
+	  *stmt_p = build_zero_cst (TREE_TYPE (stmt));
+	  *walk_subtrees = 0;
+	  break;
 	}
       check_out_of_consteval_use (stmt);
       break;
@@ -2408,6 +2510,12 @@ cp_genericize_r (tree *stmt_p, int *walk_subtrees, void *data)
       break;
 
     case PTRMEM_CST:
+      if (consteval_only_fn_ref_error_p (stmt, PTRMEM_CST_LOCATION (stmt)))
+	{
+	  *stmt_p = build_zero_cst (TREE_TYPE (stmt));
+	  *walk_subtrees = 0;
+	  break;
+	}
       /* By the time we get here we're handing off to the back end, so we don't
 	 need or want to preserve PTRMEM_CST anymore.  */
       *stmt_p = cplus_expand_constant (stmt);
@@ -2474,6 +2582,17 @@ cp_genericize_r (tree *stmt_p, int *walk_subtrees, void *data)
       break;
 
     case CALL_EXPR:
+      /* A call through a constexpr variable that points to an immediate
+	 function: the folded callee has the variable's location, so
+	 diagnose at the call.  */
+      if (tree fn = CALL_EXPR_FN (stmt))
+	{
+	  tree f = tree_strip_nop_conversions (fn);
+	  if (TREE_CODE (f) == ADDR_EXPR
+	      && consteval_only_fn_ref_error_p (f, cp_expr_loc_or_input_loc
+						     (stmt)))
+	    CALL_EXPR_FN (stmt) = build_zero_cst (TREE_TYPE (fn));
+	}
       if (!wtd->no_sanitize_p
 	  && sanitize_flags_p ((SANITIZE_NULL
 				| SANITIZE_ALIGNMENT | SANITIZE_VPTR)))
@@ -3499,7 +3618,26 @@ cp_fold (tree x, fold_flags_t flags)
 	   folding variants, since fold() doesn't do those transformations.  */
 	x = fold (convert (TREE_TYPE (x), op0));
       else if (op0 != TREE_OPERAND (x, 0))
-	x = fold_build1_loc (loc, code, TREE_TYPE (x), op0);
+	{
+	  x = fold_build1_loc (loc, code, TREE_TYPE (x), op0);
+	  /* A use of a constexpr variable whose value points to an immediate
+	     function folds to that pointer; give it the location of the use,
+	     for consteval_only_fn_ref_error_p (a REFLECT_EXPR keeps its
+	     location wrapper instead).  */
+	  if (flag_reflection
+	      && loc != UNKNOWN_LOCATION
+	      && (TREE_CODE (x) == ADDR_EXPR || TREE_CODE (x) == PTRMEM_CST)
+	      && find_immediate_fndecl_in (x))
+	    {
+	      if (TREE_CODE (x) == PTRMEM_CST)
+		{
+		  x = copy_node (x);
+		  PTRMEM_CST_LOCATION (x) = loc;
+		}
+	      else
+		x = protected_set_expr_location_unshare (x, loc);
+	    }
+	}
       else
 	x = fold (x);
 

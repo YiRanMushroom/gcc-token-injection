@@ -22,7 +22,7 @@ constexpr auto basep2 = (S *) &cds;
 
 struct O { consteval int f() const { return 1; } };
 auto pm1 = &O::f;	      // { dg-error "address of an immediate function" }
-constexpr auto pm2 = &O::f;   // { dg-bogus "returns address" "" { xfail *-*-* } }
+constexpr auto pm2 = &O::f;   // { dg-bogus "returns address" }
 
 struct C {
   info r;

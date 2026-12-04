@@ -11,7 +11,7 @@ consteval int plus1(int x) { return x + 1; }
 template <auto V> struct C { };
 
 auto a = plus1; // { dg-error "taking address of an immediate function" }
-constexpr auto b = plus1; // // { dg-bogus "returns address" "" { xfail *-*-* } } OK
+constexpr auto b = plus1; // { dg-bogus "returns address" } OK
 auto c = C<plus1>(); // OK
 
 auto d = ^^int; // { dg-error "initialized with a consteval-only value" }
