@@ -4526,8 +4526,10 @@ annotation whose value is a `TARGET_EXPR` as it is.
 
 **Since the branch `annotate` this rule is behind
 `-fdecorator-eager-instantiation` (default off)**; the default is
-"annotate and query-driven completion" below. With the flag, a
-per-instantiation decorator may also inject into namespaces again.
+"annotate and query-driven completion" below. Namespace injection from a
+per-instantiation decorator no longer depends on the flag (allowed in both
+modes since 2026-12-04, see "Per-instantiation decorators may inject
+outside their class").
 
 Branch `void-decorator-order` on `eb3eedac585`, user decision of
 2026-12-02 (a concrete form of the "partial order over the instantiations
@@ -5741,18 +5743,19 @@ never used before, `members<Box<char>>` in `exit-void-order-annotate.C`.
   class's decorator, a consteval block): "'queue_injection' into the class
   'C' is allowed only from a decorator of that class".
 - A void decorator that runs **per instantiation of a class template** may
-  not inject into a namespace (default target or `queue_injection (ns,
-  seq)`): "a decorator that runs per instantiation may only change its own
-  class; use a partial specialization and 'std::meta::annotate'" — unless
-  `-fdecorator-eager-instantiation`. Non-template class decorators,
-  decorators before the template-head, and per-specialization decorators
-  of function and variable templates keep injecting anywhere.
+  inject into a namespace (default target or `queue_injection (ns, seq)`).
+  This was "a decorator that runs per instantiation may only change its own
+  class; use a partial specialization and 'std::meta::annotate'" unless
+  `-fdecorator-eager-instantiation`; removed 2026-12-04 (see
+  "Per-instantiation decorators may inject outside their class").
 
 ### 4. `-fdecorator-eager-instantiation`
 
 Gates the three hooks of "Instantiation order for void decorators"
 (`grokdeclarator`, `lookup_template_class`, `instantiate_template`) and
-allows namespace injection from per-instantiation decorators. Default off.
+nothing else (it used to also allow namespace injection from
+per-instantiation decorators; that is allowed without it since
+2026-12-04). Default off.
 `exit-void-order.C` uses it (and so keeps `members<Box<char>> == "v w"`);
 `exit-void-order-annotate.C` is the same Box test without it, written with
 `annotate` and a constrained partial specialization of `members<T>`. The
@@ -5857,9 +5860,9 @@ unimplemented: decorators in a templated entity".
   implemented yet", at the instantiation. A replacing decorator would have
   to add members to a complete class.
 - They run per instantiation (`cp_metaclass_run_void` with `member_p`):
-  injecting into a namespace is the error of "annotate and query-driven
-  completion" (unless `-fdecorator-eager-instantiation`); `annotate` on the
-  member (or anything) is the intended use.
+  injecting into a namespace is allowed (it was the error of "annotate and
+  query-driven completion" before 2026-12-04); `annotate` on the member is
+  the way to give information to queries.
 - **Member templates, decorator before the template-head**
   (`@record{1} template <info target> int handler() const;` in a class
   template): runs once per instantiation of the class, on the member
@@ -6207,10 +6210,10 @@ decorators"):
   the void decorators of its members (template-member-decorators), its own
   void decorators. Void decorators run last (KNOWN_ISSUES 300).
 - define_outside from a decorator of a specialization (after the
-  template-head, a `then` of it, `on_instantiation`): allowed with
-  `-fdecorator-eager-instantiation`, else the own-class error
-  (`cp_spec_define_outside_ok`); injected by `cp_spec_define_outside` into
-  the given namespace or the namespace of the class.
+  template-head, a `then` of it, `on_instantiation`): allowed (since
+  2026-12-04 without `-fdecorator-eager-instantiation`; the own-class error
+  `cp_spec_define_outside_ok` is gone); injected by `cp_spec_define_outside`
+  into the given namespace or the namespace of the class.
 - The add_members and define_outside of a decorator after the
   template-head are kept with the prototype they ran on;
   `cp_remap_proto_tokens` makes entity tokens that name the prototype name
@@ -6461,9 +6464,9 @@ the complete class (friends only, `cp_inject_into_class`), internal kind
 class" error. Decorator macros: what `cp_decorator_macro_apply` converts
 is kept in `decorator_macro_ops` and applied by the chain of the
 declaration (also when the macros expand to no decorator). The operation
-carries the location of the `queue_injection` call for the
-per-specialization error. Same legality as define_outside: per
-specialization only with `-fdecorator-eager-instantiation`.
+carries the location of the `queue_injection` call. Same legality as
+define_outside: allowed per specialization (since 2026-12-04 without
+`-fdecorator-eager-instantiation`).
 
 Change for former void decorators: their `queue_injection(ts)` went to the
 global namespace; in an on_finalize metafunction it is define_outside, the
@@ -6801,7 +6804,7 @@ shorthand and `std::meta::when` (field `timing`; kind 1 is now
 |---|---|
 | `keep()` | nothing |
 | `add_members(ts)` | the class must be open (being defined): the tokens are parsed at once as member-declarations at the end of its member-specification (`cp_open_class_add_members`: with the parser at the closing brace, `cp_parser_metaclass_final`; during an instantiation, `cp_inject_into_class_instantiation`). Later decorators and queries see the members; decorators written on them run as they are parsed. Not a class: "'add_members' applies to the definition of a class"; complete: "class 'C' is already complete: 'add_members' after its work queue" |
-| `define_outside(ts, ns)` | after the declaration (for a member: when the outermost class is complete), in the fin queue as before; per specialization only with `-fdecorator-eager-instantiation` |
+| `define_outside(ts, ns)` | after the declaration (for a member: when the outermost class is complete), in the fin queue as before; also per specialization (since 2026-12-04 without `-fdecorator-eager-instantiation`) |
 | `on_finalize(fn)` | after the declaration / outermost class, as before; a class's own run before its members' (inserted at `fin_at`) |
 | `on_definition(fn)` | as before; per specialization it is on_finalize |
 | `on_class_completing(fn)` | joins the **work queue** of the open class: from a decorator of a class definition (new: the class itself) or of a member (the enclosing class); elsewhere an error |
@@ -9660,8 +9663,7 @@ The rules of "Macros in templates (round 3)", R2, apply in detail
    follow I4. (The members of the template itself are instantiated on use
    in the same way.)
 2. A namespace-scope entity declared by `define_outside` of a
-   per-specialization metafunction (it needs
-   `-fdecorator-eager-instantiation`) is declared at that instantiation,
+   per-specialization metafunction is declared at that instantiation,
    after the point of definition of the template. Tokens given for other
    specializations do not find it by its name; use it through
    argument-dependent lookup (a function with a parameter of the
@@ -9735,8 +9737,8 @@ tokens with `cp_inject_into_class_instantiation` with the member's access,
 checks the first new member (`cp_replace_kind`, `cp_replace_name`) and
 moves the new members between the old neighbours. The remaining
 decorators run on the new member. A `discard` becomes a kind-11 entry of
-the member's operations (with the `define_outside` of its result, which
-need `-fdecorator-eager-instantiation`); `cp_metaclass_run_thens` accepts
+the member's operations (with the `define_outside` of its result);
+`cp_metaclass_run_thens` accepts
 it for a member of a specialization (still an error for a specialization)
 and queues it on `pending_discards`; `cp_decorated_class_instantiated`
 runs `cp_run_pending_discards` unless the fin queue is being drained (which
@@ -9790,7 +9792,7 @@ member.
 | Order of hooks around a replace | the hook sees the instantiated template class; after the replace: decorators of the tokens, then the template's decorators/hooks that had not run, then the work queue |
 | Queued work | class-level `on_finalize`/`on_definition`/`define_outside` stay; work of old members and `on_class_completing` for the old definition dropped |
 | Point of the lookup mark | the end of the template's declaration, after the `define_outside` of its own decorators (latest registration point) |
-| Scope of the mark | all tokens given by decorators/hooks of a class template for its specializations, also `add_members` (changed: it used to look up at the instantiation) and `define_outside` with `-fdecorator-eager-instantiation`; not consteval blocks (M6, unchanged) |
+| Scope of the mark | all tokens given by decorators/hooks of a class template for its specializations, also `add_members` (changed: it used to look up at the instantiation) and per-specialization `define_outside`; not consteval blocks (M6, unchanged) |
 | Member function bodies | parsed at first use (earlier user decision of 2026-12-01, "Lazy bodies"); the brief's "at the instantiation" is not what is implemented |
 | Position of a replacing member | the place of the old member |
 | Member discard | the last step after the specialization is complete, as for non-templates |
@@ -10828,3 +10830,37 @@ reflect/consteval-only-fnptr1.C.
 - Not done: a template argument from such a variable (`call<b> ()`;
   `call<plus1> ()` works). `convert_nontype_argument` evaluates with no
   object, so the result is still rejected.
+
+## Per-instantiation decorators may inject outside their class 2026-12-04
+
+User decision (2026-12-02, restated 2026-12-04): a decorator that runs per
+instantiation of a class template (or per specialization of a function or
+variable template) may inject outside its own class: into a namespace
+through the default target, `queue_injection (ns, seq)` (in an on_finalize
+metafunction this is define_outside), or `define_outside (ts, ns)`. This is
+allowed by default, without `-fdecorator-eager-instantiation`.
+
+Timing is the user's responsibility: if instantiating X changes the
+definition of an entity unrelated to X and the program depends on that
+change, the program is ill-formed, no diagnostic required. No extra
+warning is given. GCC's existing "specialization of ... after
+instantiation" error within one translation unit is unchanged.
+
+- `cp_spec_define_outside_ok` and its error ("a decorator that runs per
+  instantiation may only change its own class: 'define_outside' for a
+  specialization needs '-fdecorator-eager-instantiation'", with the note
+  "use a partial specialization and 'std::meta::annotate'") are removed,
+  with their three call sites (`cp_metaclass_run_thens`,
+  `cp_decorator_apply_open` kind 3, the discard of a member of a class
+  template). The location kept only for that error in
+  `cp_metaclass_run_thens`'s deferred define_outside list is dropped.
+- `-fdecorator-eager-instantiation` stays (default off) and gates only the
+  three early-instantiation hooks; its `c.opt` help no longer mentions
+  namespace injection.
+- Tests: `annotate-inject-neg.C`, `member-template-neg.C`,
+  `merge6-own-class-neg.C`, `neg-decorator-result.C` now accept the
+  injection and use the injected entity after the instantiation (their
+  other errors stay); new `per-inst-inject-outside.C` (define_outside
+  after the template-head and from on_instantiation, namespace
+  queue_injection with the default target and an explicit namespace, all
+  without the flag). The annotate tests are unchanged.

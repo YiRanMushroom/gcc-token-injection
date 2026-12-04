@@ -2444,7 +2444,7 @@ C++ ObjC++ Joined RejectNegative UInteger Var(max_injection_depth) Init(256)
 
 fdecorator-eager-instantiation
 C++ ObjC++ Var(flag_decorator_eager_instantiation) Init(0)
-Complete a specialization of a class template with per-instantiation void decorators wherever it is named or mentioned in template arguments, and let those decorators inject into namespaces (extension X2).
+Complete a specialization of a class template with per-instantiation void decorators wherever it is named or mentioned in template arguments (extension X2).
 
 fmetaclass
 C++ ObjC++ Var(flag_metaclass) Init(0)

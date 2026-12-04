@@ -45270,25 +45270,13 @@ cp_metaclass_apply_ops_1 (tree fn, tree entity, location_t loc,
   return injections ();
 }
 
-/* A decorator of a specialization of a class template (after the
-   template-head or attached by on_instantiation) returned define_outside:
-   it runs per instantiation, so it may only change its own class unless
-   -fdecorator-eager-instantiation (as for queue_injection into a namespace
-   from a per-instantiation void decorator).  Returns whether it may.  */
-
-static bool
-cp_spec_define_outside_ok (location_t loc)
-{
-  if (flag_decorator_eager_instantiation)
-    return true;
-  auto_diagnostic_group d;
-  error_at (loc, "a decorator that runs per instantiation may only change "
-	    "its own class: %<define_outside%> for a specialization needs "
-	    "%<-fdecorator-eager-instantiation%>");
-  inform (loc, "use a partial specialization and %<std::meta::annotate%>, "
-	  "or %<define_outside%> from a decorator before the template-head");
-  return false;
-}
+/* A decorator that runs per instantiation of a class template (or per
+   specialization of a function or variable template) may inject outside
+   its own class: define_outside, queue_injection into a namespace (user
+   decision of 2026-12-02).  When it does is the program's business: if
+   instantiating X changes the definition of an entity unrelated to X and
+   the program depends on that change, the program is ill-formed, no
+   diagnostic required.  */
 /* Decorator grammar (user decision): `@' is followed by a name, possibly
    qualified (`ns::d', `::ns::d'), possibly with template arguments
    (`d<A, B>'), possibly followed by one call (`d(1, 2)', `d<A>(x)'), or
@@ -46328,8 +46316,7 @@ cp_define_outside_ns (tree entity)
    queue_injection into the class are errors, the class is complete (user
    decision: a class is frozen once its work queue is done).  SPEC: ENTITY
    is a specialization of a class template or a member of one (per
-   instantiation), where define_outside needs
-   -fdecorator-eager-instantiation.  */
+   instantiation).  */
 
 static void
 cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
@@ -46342,14 +46329,6 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
   if (cls && TREE_CODE (cls) == TEMPLATE_DECL && DECL_CLASS_TEMPLATE_P (cls))
     cls = TREE_TYPE (cls);
   bool class_p = cls && TYPE_P (cls) && CLASS_TYPE_P (cls);
-  auto outside = [&] (tree ns, tree tokens,
-		      location_t l = UNKNOWN_LOCATION)
-    {
-      if (spec && !cp_spec_define_outside_ok (l != UNKNOWN_LOCATION ? l
-					       : loc))
-	return;
-      cp_decorator_outside (entity, ns, tokens, loc);
-    };
   /* The metafunctions that are on_definition, for the dump.  */
   hash_set<tree> defs;
   /* Parallel to QUEUE: from a decorator of a class declaration that is not
@@ -46395,19 +46374,16 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
       }
   /* define_outside: after all the on_finalize (and on_definition)
      metafunctions that can run now (rule 3 of adversarial round 1), in
-     the order they were queued.  TREE_LIST (namespace, tokens), location
-     in TREE_TYPE.  */
+     the order they were queued, as TREE_LIST (namespace, tokens).  */
   tree outsides = NULL_TREE;
-  auto defer_outside = [&] (tree ns, tree tokens, location_t l)
+  auto defer_outside = [&] (tree ns, tree tokens)
     {
-      tree e = build_tree_list (ns, tokens);
-      TREE_TYPE (e) = l == UNKNOWN_LOCATION ? NULL_TREE : size_int (l);
-      outsides = tree_cons (NULL_TREE, e, outsides);
+      outsides = tree_cons (ns, tokens, outsides);
     };
   for (tree t = thens; t; t = TREE_CHAIN (t))
     if (TREE_PURPOSE (t) && tree_to_shwi (TREE_PURPOSE (t)) == 3)
       defer_outside (TREE_PURPOSE (TREE_VALUE (t)),
-		     TREE_VALUE (TREE_VALUE (t)), UNKNOWN_LOCATION);
+		     TREE_VALUE (TREE_VALUE (t)));
   for (tree t = thens; t; t = TREE_CHAIN (t))
     if (!TREE_PURPOSE (t))
       {
@@ -46443,7 +46419,7 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 	  case 0:
 	    break;
 	  case 3:
-	    defer_outside (op.ns, op.tokens, op.where);
+	    defer_outside (op.ns, op.tokens);
 	    break;
 	  case 4:
 	    queue.safe_push (op.metafn);
@@ -46494,12 +46470,7 @@ cp_metaclass_run_thens (cp_parser *, int, tree thens, tree entity,
 	  }
     }
   for (tree e = nreverse (outsides); e; e = TREE_CHAIN (e))
-    {
-      tree o = TREE_VALUE (e);
-      outside (TREE_PURPOSE (o), TREE_VALUE (o),
-	       TREE_TYPE (o) ? (location_t) tree_to_uhwi (TREE_TYPE (o))
-	       : UNKNOWN_LOCATION);
-    }
+    cp_decorator_outside (entity, TREE_PURPOSE (e), TREE_VALUE (e), loc);
   --function_depth;
   /* The lookup mark of a decorated class template: after what its own
      decorators defined outside (Replace at instantiation).  */
@@ -46611,9 +46582,6 @@ cp_decorator_apply_open (cp_parser *parser, int where, tree entity,
 	  }
 	break;
       case 3:
-	if (spec && !cp_spec_define_outside_ok (op.where != UNKNOWN_LOCATION
-						? op.where : loc))
-	  break;
 	*thens = tree_cons (build_int_cst (integer_type_node, 3),
 			    build_tree_list (op.ns, op.tokens), *thens);
 	break;
@@ -47307,11 +47275,7 @@ cp_run_template_member_decorators (tree exprs, tree member, tree args,
 	  unsigned k = 0;
 	  for (unsigned j = 0; j < ops.length (); ++j)
 	    if (ops[j].kind == 3)
-	      {
-		if (cp_spec_define_outside_ok (ops[j].where != UNKNOWN_LOCATION
-					       ? ops[j].where : loc))
-		  outside = tree_cons (ops[j].ns, ops[j].tokens, outside);
-	      }
+	      outside = tree_cons (ops[j].ns, ops[j].tokens, outside);
 	    else if (ops[j].kind != 11)
 	      ops[k++] = ops[j];
 	  ops.truncate (k);
@@ -48303,7 +48267,7 @@ cp_decorated_class_open (tree pattern, tree type, tree args)
 
 /* instantiate_class_template has completed TYPE: run what its decorators
    and those of its members left for the complete class (on_finalize,
-   define_outside with -fdecorator-eager-instantiation, the last step of a
+   define_outside, the last step of a
    member's discard), the class's first, then its members'
    (cp_decorated_class_open).  */
 
