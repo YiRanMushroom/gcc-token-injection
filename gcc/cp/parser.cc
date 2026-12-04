@@ -9150,12 +9150,19 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
     {
       /* obj.name! where no macro is found by name: a static member
 	 `name` of the object's class that is a token sequence constant
-	 replaces name!, and the object stays.  */
-      tree type = error_operand_p (known) ? NULL_TREE : TREE_TYPE (known);
+	 replaces name!, and the object stays.  For ptr->name! the class is
+	 the one `->` reaches: a class's operator-> is applied repeatedly,
+	 as for the built-in `->` (and as cp_macro_object_macros does).  */
+      tree obj = error_operand_p (known) ? NULL_TREE : known;
+      if (obj && arrow && !type_dependent_expression_p (obj))
+	{
+	  obj = build_x_arrow (input_location, obj, tf_none);
+	  if (error_operand_p (obj))
+	    obj = NULL_TREE;
+	}
+      tree type = obj ? TREE_TYPE (obj) : NULL_TREE;
       if (type == error_mark_node)
 	type = NULL_TREE;
-      if (arrow && type && TYPE_PTR_P (type))
-	type = TREE_TYPE (type);
       if (type)
 	type = TYPE_MAIN_VARIANT (non_reference (type));
       tree m = (type && CLASS_TYPE_P (type) && COMPLETE_TYPE_P (type)

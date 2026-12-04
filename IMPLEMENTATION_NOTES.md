@@ -3061,6 +3061,11 @@ the class of the object has a static data member `name` whose constant
 value is a `std::meta::token_sequence`, the tokens of that value replace
 `name !` only; the receiver and the `.` stay (`obj.getter!` with
 `static constexpr auto getter = ^^{ get() };` is `obj.get()`).
+For `ptr->name!` the class searched is the one `->` reaches: a class's
+`operator->` is applied repeatedly, as for the built-in `->`, and the
+member of the final pointee is used, not one of the smart pointer
+(2026-12-04, user decision; the same as the friend-macro lookup of an
+`->` receiver and the Clang port; `bracketless-smart-pointer.C`).
 
 Lexing decides: `x.name! != y` is a bracketless call followed by `!=`;
 `x.name!= y` and `x.name!=y` have the token `!=` and are the comparison
