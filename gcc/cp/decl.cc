@@ -6092,6 +6092,21 @@ cxx_init_decl_processing (void)
       SET_DECL_IMMEDIATE_FUNCTION_P (fn);
     }
 
+  if (flag_reflection)
+    {
+      /* consteval size_t __builtin_meta_hash (info r): FNV-1a 64 of the
+	 mangling of R as a template argument (cxx_eval_meta_hash).  */
+      tree fn
+	= add_builtin_function ("__builtin_meta_hash",
+				build_function_type_list (size_type_node,
+							  meta_info_type_node,
+							  NULL_TREE),
+				CP_BUILT_IN_META_HASH,
+				BUILT_IN_FRONTEND, NULL, NULL_TREE);
+      set_call_expr_flags (fn, ECF_NOTHROW | ECF_LEAF);
+      SET_DECL_IMMEDIATE_FUNCTION_P (fn);
+    }
+
   make_fname_decl = cp_make_fname_decl;
   start_fname_decls ();
 

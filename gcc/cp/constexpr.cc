@@ -3428,6 +3428,61 @@ cxx_eval_add_base (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
    allowed where annotate is; is_open anywhere.  Both depend on the state of
    the translation unit: the caller is not cached.  */
 
+/* Evaluate a call T to __builtin_meta_hash (info r): the FNV-1a 64-bit
+   hash (offset basis 0xcbf29ce484222325, prime 0x100000001b3) of the bytes
+   of the Itanium mangling of R as a template argument, from "Dm" on:
+   "Dm <reflection> E" (the "L" of the <expr-primary> is not hashed),
+   mangled afresh.  Token sequences hash "DmtsE" and annotations "DmanE".
+   The null reflection hashes to 0.  Clang implements the same function, so
+   equal manglings give equal hashes in both compilers.  */
+
+static tree
+cxx_eval_meta_hash (const constexpr_ctx *ctx, tree t, bool *non_constant_p,
+		    bool *overflow_p, tree *jump_target)
+{
+  tree arg = cxx_eval_constant_expression (ctx, CALL_EXPR_ARG (t, 0),
+					   vc_prvalue, non_constant_p,
+					   overflow_p, jump_target);
+  if (*jump_target)
+    return NULL_TREE;
+  if (*non_constant_p)
+    return t;
+  if (!REFLECT_EXPR_P (arg))
+    {
+      if (!ctx->quiet)
+	error_at (EXPR_LOCATION (t),
+		  "argument of %<__builtin_meta_hash%> is not a reflection");
+      *non_constant_p = true;
+      return t;
+    }
+  if (REFLECT_EXPR_HANDLE (arg) == unknown_type_node)
+    return build_zero_cst (size_type_node);
+  /* Kinds whose mangling is not a stable identity hash only "Dm" + a kind
+     tag + "E", as in Clang: a token sequence (its "tk" mangling is a
+     project extension that Clang spells differently) and an annotation
+     (its index depends on mangling order).  */
+  const char *s;
+  if (REFLECT_EXPR_KIND (arg) == REFLECT_TOKENS)
+    s = "DmtsE";
+  else if (REFLECT_EXPR_KIND (arg) == REFLECT_ANNOTATION)
+    s = "DmanE";
+  else
+    {
+      /* A fresh mangling: no substitutions from a surrounding name.  */
+      s = mangle_template_arg_string (arg);
+      gcc_checking_assert (s[0] == 'L' && s[1] == 'D' && s[2] == 'm');
+      ++s;
+    }
+  uint64_t h = HOST_WIDE_INT_UC (0xcbf29ce484222325);
+  for (const unsigned char *p = (const unsigned char *) s; *p; ++p)
+    {
+      h ^= *p;
+      h *= HOST_WIDE_INT_UC (0x100000001b3);
+    }
+  return wide_int_to_tree (size_type_node,
+			   wi::uhwi (h, TYPE_PRECISION (size_type_node)));
+}
+
 static tree
 cxx_eval_meta_remove (const constexpr_ctx *ctx, tree t, bool is_open_p,
 		      bool *non_constant_p, bool *overflow_p,
@@ -3894,6 +3949,10 @@ cxx_eval_builtin_function_call (const constexpr_ctx *ctx, tree t, tree fun,
       case CP_BUILT_IN_SET_INITIALIZER:
 	return cxx_eval_set_body (ctx, t, non_constant_p, overflow_p,
 				  jump_target, DECL_FE_FUNCTION_CODE (fun));
+
+      case CP_BUILT_IN_META_HASH:
+	return cxx_eval_meta_hash (ctx, t, non_constant_p, overflow_p,
+				   jump_target);
 
       case CP_BUILT_IN_AT_RUNTIME:
 	return cxx_eval_at_runtime (ctx, t, non_constant_p, overflow_p,

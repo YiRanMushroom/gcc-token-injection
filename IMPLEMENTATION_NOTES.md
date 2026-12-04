@@ -10730,3 +10730,31 @@ Tests: `reflect/splice-base-derived.C`, `splice-base-derived-neg.C`,
 `namespace-alias-dependent.C`, `namespace-alias-dependent-neg.C`;
 `abi/nttp-subobject1.C` (v22), `nttp-subobject2.C` (v21),
 `nttp-subobject3.C` (`-Wabi=21`); `ext/stmtexpr-constexpr-dtor.C`.
+
+## `__builtin_meta_hash`
+
+`consteval size_t __builtin_meta_hash (std::meta::info r)` (declared under
+`-freflection`, so `__has_builtin` is true there; an immediate function like
+the other reflection builtins). Spec shared with the Clang port:
+
+- FNV-1a 64 (offset basis 0xcbf29ce484222325, prime 0x100000001b3) over the
+  bytes of the Itanium mangling of `r` as a template argument from `Dm` up to
+  and including the reflection's closing `E` (the `L` of the
+  `<expr-primary>` is not hashed), produced by a fresh mangling (no
+  substitutions from a surrounding name): `mangle_template_arg_string`.
+- The null reflection hashes to 0.
+- Kinds without a stable mangling hash `Dm` + kind tag + `E`: token
+  sequences `DmtsE` (GCC's `tk` mangling is a project extension) and
+  annotations `DmanE` (their index depends on mangling order). All other
+  kinds have a mangling.
+- Deterministic (no addresses); equal reflections have equal manglings.
+  An alias and its target are different reflections and hash differently.
+
+Implementation: `cxx_eval_meta_hash` (constexpr.cc), `CP_BUILT_IN_META_HASH`.
+The support library's `ti::hash_code(std::meta::info)` already calls it when
+`__has_builtin (__builtin_meta_hash)`. Values checked equal to Clang's:
+`^^int` DmtyiE 0x6602e6ff9fab351f, `^^ns` Dmns2nsE 0xea3cdb885dc94b51,
+`^^ns::S::mem` Dmdm2ns1S3memE 0xacd69cd6b9aa52bf, `^^ns::fn` (`void(int)`)
+DmfnN2ns2fnEiE 0x24461edafe04ad76, `reflect_constant(42)` DmvlLi42EE
+0x9b814aa047681eb3, null 0, DmtsE 0x41a84a1e9a08c19a, DmanE
+0xb1661b1ed9141bc8. Test: `reflect/meta_hash1.C`.
