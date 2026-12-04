@@ -40,7 +40,7 @@ auto [ decomp ] = arr;
 auto &[ decomp_ref ] = arr;
 
 static_assert (!has_external_linkage (null_reflection));
-static_assert (has_external_linkage (^^::));
+static_assert (!has_external_linkage (^^::));
 static_assert (has_external_linkage (^^ns));
 static_assert (has_external_linkage (^^std));
 static_assert (has_external_linkage (^^std::meta));

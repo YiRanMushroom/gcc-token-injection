@@ -3593,7 +3593,29 @@ finish_class_member_access_expr (cp_expr object, tree name, bool template_p,
   else if (TREE_CODE (name) == TREE_BINFO)
     {
       /* Splicing a base class subobject.  We can only get here via
-	 e1.[:e2:].  */
+	 e1.[:e2:].  NAME, the direct base class relationship (D, B), is
+	 a binfo in D's hierarchy; the class of OBJECT may be D or a class
+	 unambiguously derived from D ([expr.ref]), so convert OBJECT to
+	 its D subobject first.  Like other splices this does not check
+	 access.  */
+      tree derived = direct_base_derived (name);
+      if (!same_type_ignoring_top_level_qualifiers_p (object_type, derived))
+	{
+	  tree dbinfo = lookup_base (object_type, derived, ba_unique,
+				     NULL, complain);
+	  if (dbinfo == error_mark_node)
+	    return error_mark_node;
+	  if (!dbinfo)
+	    {
+	      if (complain & tf_error)
+		error_not_base_type (derived, object_type);
+	      return error_mark_node;
+	    }
+	  object = build_base_path (PLUS_EXPR, object, dbinfo,
+				    /*nonnull=*/true, complain);
+	  if (object == error_mark_node)
+	    return error_mark_node;
+	}
       expr = build_base_path (PLUS_EXPR, object, name, /*nonnull=*/true,
 			      complain);
       if (expr == error_mark_node && (complain & tf_error))

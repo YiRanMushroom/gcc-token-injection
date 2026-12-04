@@ -2075,6 +2075,30 @@ reflection_type_linkage_name (tree t)
   return NULL_TREE;
 }
 
+/* The declaration whose name the has_*_linkage queries ask about, for a
+   reflection R of a variable, function, type, template or namespace;
+   NULL_TREE when R is none of those or the entity has no name that could
+   have linkage: an unnamed type, a typedef, or the global namespace
+   ([basic.link] gives linkage to names; ^^:: has no identifier).  */
+
+static tree
+reflection_linkage_decl (tree r, reflect_kind kind)
+{
+  if (eval_is_variable (r, kind) == boolean_false_node
+      && eval_is_function (r) == boolean_false_node
+      && eval_is_type (r) == boolean_false_node
+      && eval_is_template (r) == boolean_false_node
+      && eval_is_namespace (r) == boolean_false_node)
+    return NULL_TREE;
+  if (r == global_namespace)
+    return NULL_TREE;
+  r = maybe_get_first_fn (r);
+  r = STRIP_TEMPLATE (r);
+  if (TYPE_P (r))
+    r = reflection_type_linkage_name (r);
+  return r;
+}
+
 /* Process std::meta::has_internal_linkage.
    Returns: true if r represents a variable, function, type, template, or
    namespace whose name has internal linkage.  Otherwise, false.  */
@@ -2082,20 +2106,9 @@ reflection_type_linkage_name (tree t)
 static tree
 eval_has_internal_linkage (tree r, reflect_kind kind)
 {
-  if (eval_is_variable (r, kind) == boolean_false_node
-      && eval_is_function (r) == boolean_false_node
-      && eval_is_type (r) == boolean_false_node
-      && eval_is_template (r) == boolean_false_node
-      && eval_is_namespace (r) == boolean_false_node)
+  r = reflection_linkage_decl (r, kind);
+  if (!r)
     return boolean_false_node;
-  r = maybe_get_first_fn (r);
-  r = STRIP_TEMPLATE (r);
-  if (TYPE_P (r))
-    {
-      r = reflection_type_linkage_name (r);
-      if (!r)
-	return boolean_false_node;
-    }
   if (decl_linkage (r) == lk_internal)
     return boolean_true_node;
   else
@@ -2109,20 +2122,9 @@ eval_has_internal_linkage (tree r, reflect_kind kind)
 static tree
 eval_has_module_linkage (tree r, reflect_kind kind)
 {
-  if (eval_is_variable (r, kind) == boolean_false_node
-      && eval_is_function (r) == boolean_false_node
-      && eval_is_type (r) == boolean_false_node
-      && eval_is_template (r) == boolean_false_node
-      && eval_is_namespace (r) == boolean_false_node)
+  r = reflection_linkage_decl (r, kind);
+  if (!r)
     return boolean_false_node;
-  r = maybe_get_first_fn (r);
-  r = STRIP_TEMPLATE (r);
-  if (TYPE_P (r))
-    {
-      r = reflection_type_linkage_name (r);
-      if (!r)
-	return boolean_false_node;
-    }
   if (decl_linkage (r) == lk_module)
     return boolean_true_node;
   else
@@ -2136,20 +2138,9 @@ eval_has_module_linkage (tree r, reflect_kind kind)
 static tree
 eval_has_external_linkage (tree r, reflect_kind kind)
 {
-  if (eval_is_variable (r, kind) == boolean_false_node
-      && eval_is_function (r) == boolean_false_node
-      && eval_is_type (r) == boolean_false_node
-      && eval_is_template (r) == boolean_false_node
-      && eval_is_namespace (r) == boolean_false_node)
+  r = reflection_linkage_decl (r, kind);
+  if (!r)
     return boolean_false_node;
-  r = maybe_get_first_fn (r);
-  r = STRIP_TEMPLATE (r);
-  if (TYPE_P (r))
-    {
-      r = reflection_type_linkage_name (r);
-      if (!r)
-	return boolean_false_node;
-    }
   if (DECL_EXTERNAL_LINKAGE_P (r))
     return boolean_true_node;
   else
@@ -2188,20 +2179,9 @@ eval_has_c_language_linkage (tree r, reflect_kind kind)
 static tree
 eval_has_linkage (tree r, reflect_kind kind)
 {
-  if (eval_is_variable (r, kind) == boolean_false_node
-      && eval_is_function (r) == boolean_false_node
-      && eval_is_type (r) == boolean_false_node
-      && eval_is_template (r) == boolean_false_node
-      && eval_is_namespace (r) == boolean_false_node)
+  r = reflection_linkage_decl (r, kind);
+  if (!r)
     return boolean_false_node;
-  r = maybe_get_first_fn (r);
-  r = STRIP_TEMPLATE (r);
-  if (TYPE_P (r))
-    {
-      r = reflection_type_linkage_name (r);
-      if (!r)
-	return boolean_false_node;
-    }
   if (decl_linkage (r) != lk_none)
     return boolean_true_node;
   else
@@ -3499,7 +3479,10 @@ eval_return_type_of (location_t loc, const constexpr_ctx *ctx, tree r,
   r = MAYBE_BASELINK_FUNCTIONS (r);
   if (TREE_CODE (r) == FUNCTION_DECL)
     r = TREE_TYPE (r);
-  r = TREE_TYPE (r);
+  /* As in type_of: a typedef-name does not introduce a new type
+     ([dcl.typedef]), so the return type is the underlying type even when
+     the declaration spelled it with an alias.  */
+  r = strip_typedefs (TREE_TYPE (r));
   return get_reflection_raw (loc, r, REFLECT_UNDEF);
 }
 
@@ -11495,11 +11478,25 @@ check_out_of_consteval_use_r (tree *tp, int *walk_subtrees, void *pset_)
       void g() { foo (^^void); }
 
       is all good.  */
+  bool immediate_object_p = false;
   if (tree decl = cp_get_callee_fndecl_nofold (t))
     if (immediate_invocation_p (decl))
       {
 	*walk_subtrees = false;
-	return NULL_TREE;
+	/* But the result of an immediate invocation of class type is
+	   a temporary object that outlives the constant evaluation.  If it
+	   has a consteval-only constituent, it is an immediate object
+	   ([expr.const.const]/2), which [expr.const.const]/3 forbids here,
+	   even when only a non-consteval-only member of it is read
+	   (mk ().i): that read is folded away later, so check now.  A scalar
+	   consteval-only result stays in the tree and is found where it is
+	   used.  */
+	if (!CLASS_TYPE_P (TREE_TYPE (t)))
+	  return NULL_TREE;
+	tree v = cxx_constant_value (t, tf_none);
+	if (v == error_mark_node || !consteval_only_p (v))
+	  return NULL_TREE;
+	immediate_object_p = true;
       }
 
   if (TREE_CODE (t) == EXPR_STMT)
@@ -11573,7 +11570,7 @@ check_out_of_consteval_use_r (tree *tp, int *walk_subtrees, void *pset_)
     }
 
   /* If we don't find an immediate object, there's nothing to do.  */
-  if (!consteval_only_p (t))
+  if (!immediate_object_p && !consteval_only_p (t))
     return NULL_TREE;
 
   /* Already escalated?  */
@@ -11717,7 +11714,14 @@ compare_reflections (tree lhs, tree rhs)
       return true;
     }
   else if (lkind == REFLECT_ANNOTATION)
-    return TREE_VALUE (lhs) == TREE_VALUE (rhs);
+    /* The handle is the attribute's TREE_LIST.  Generic tree copying
+       (unshare_expr of a constexpr variable's value, ...) may copy it and
+       its argument list, but never its TREE_PURPOSE (walk_tree does not
+       walk the purpose of a TREE_LIST, and cp_walk_subtrees does not walk
+       into an annotation reflection), and every annotation has its own
+       purpose node (tsubst_attribute makes fresh ones).  */
+    return (TREE_PURPOSE (lhs) == TREE_PURPOSE (rhs)
+	    || TREE_VALUE (lhs) == TREE_VALUE (rhs));
   else if (lkind == REFLECT_BASE)
     return lhs == rhs;
   else if (TYPE_P (lhs) && TYPE_P (rhs))

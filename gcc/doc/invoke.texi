@@ -3142,7 +3142,13 @@ Version 22, which first appeared in G++ 17, fixes the mangling of a
 reference to a C++20 template parameter object within another mangled
 name, for instance a template argument of reference type or a
 reflection of the object: it is now @code{L_ZTA@dots{}E} rather than
-@code{L_Z15_ZTA@dots{}E}.
+@code{L_Z15_ZTA@dots{}E}, sharing substitutions with the enclosing name.
+It also mangles a template argument that refers to a subobject of a
+variable or template parameter object, including a pointer or reference
+member of a class-type template argument, as the Itanium subobject
+expression @code{so @var{type} @var{expr} [@var{offset}]
+@var{union-selector}* E} rather than as a member access or subscript
+expression.
 
 See also @option{-Wabi}.
 

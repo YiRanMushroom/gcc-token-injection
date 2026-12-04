@@ -7350,6 +7350,12 @@ do_namespace_alias (location_t loc, tree alias, tree name_space)
   if (!DECL_P (alias) || !DECL_NAMESPACE_ALIAS (alias))
     return;
 
+  /* A block-scope alias of a dependent splice (namespace A = [:R:]; in a
+     function template) is instantiated with the function: tsubst_stmt
+     checks the splice and makes the alias (tsubst_namespace_alias).  */
+  if (TREE_CODE (name_space) == SPLICE_EXPR && building_stmt_list_p ())
+    add_decl_expr (alias);
+
   set_originating_module (alias);
   check_module_decl_linkage (alias);
 

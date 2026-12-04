@@ -16,8 +16,8 @@ int a = g<C{4}> () + g2<C{5}> () + X<C{6}>::f () + (h<C{7}> () != nullptr);
 
 // { dg-final { scan-assembler "_Z1kIL_ZTAXtl1CLi4EEEEEiv:" } }
 // { dg-final { scan-assembler "_Z1kIL_ZTAXtl1CLi6EEEEEiv:" } }
-// A subobject: the object itself is L_ZTA...E inside the expression.
-// { dg-final { scan-assembler "_Z1qIX\[a-z\]*L_ZTAXtl1CLi5EEEE\[0-9a-zA-Z_\]*Eiv:" } }
+// A subobject: so <type> L_ZTA...E E (the first member, no offset).
+// { dg-final { scan-assembler "_Z1qIXsoKiL_ZTAXtl1CLi5EEEEEEEiv:" } }
 // Names that refer to the object only through its value are unchanged.
 // { dg-final { scan-assembler "_Z1gIXtl1CLi4EEEEiv:" } }
 // { dg-final { scan-assembler "_ZN1XIXtl1CLi6EEEE1fEv:" } }

@@ -10280,7 +10280,9 @@ subobject, `auto` parameter; names that use only the value unchanged),
 except two separate differences, not changed here: the cv-qualification of
 array elements in the object's value (`A3_Kc` vs `A3_c`, the divergence
 recorded next to this one), and a subobject reference (GCC `dt L_ZTA...E
-1i`, Clang `so Ki L_ZTA...E E`).
+1i`, Clang `so Ki L_ZTA...E E`). Both the subobject form and the
+substitutions inside the object's name were changed later, still under
+v22: see "Reflection defect fixes (refl-fixes)", item 12.
 
 ## Hiding declarations and block expressions 2026-12-03
 
@@ -10622,3 +10624,109 @@ packs), `interp-value.C`, `interp-info-other.C`, `splice-interpolated-constant.C
 `printing.C`. Every test and library file using a plain-value interpolation
 was migrated (about 90 token-injection tests, modules `tokseq-*`,
 token-reflections, `contrib/token-injection`).
+
+## Reflection defect fixes (refl-fixes)
+
+Divergences from Clang listed in `recon/clang/gcc-divergences.md` where
+Clang is right. The numbers are that list's.
+
+1. **Alias template specialization mangling**: already fixed by
+   fd9207af59ae (`reflect/mangle-alias-template-args.C`); nothing changed.
+2. **`obj.[:base:]` with `obj` of a class derived from the base-specifier's
+   class** (typeck.cc, `finish_class_member_access_expr`): the binfo
+   designates the B subobject of a D, D being `direct_base_derived`. If the
+   object's class is not D, `lookup_base (object, D, ba_unique)` finds the
+   D subobject first (ambiguous: error; not a base: `error_not_base_type`),
+   then the binfo path applies. Access is not checked, as for the
+   base-specifier itself (the splice already names a specific subobject).
+3. **Value-dependent annotations on base-specifiers** (pt.cc,
+   `tsubst_base_annotations`): annotations of a base-specifier are
+   substituted for every instantiation into fresh nodes; for a pack
+   expansion base, annotations that use the pack are expanded with it and
+   each expanded base gets its own list (mismatched lengths are an error).
+   decl.cc `xref_basetypes` no longer runs the annotation handler on a
+   type-dependent value in the pattern. Previously they were copied
+   unsubstituted (dropped) and the pack form crashed.
+4. **`has_linkage(^^::)`** (reflect.cc, `reflection_linkage_decl`): one
+   helper decides what the four `has_*linkage` queries look at, and gives
+   no entity for the global namespace (it has no name, so no linkage
+   [basic.link]/2), for kinds that cannot have linkage, and for types
+   without a linkage name. `has_linkage1.C` and `has_external_linkage1.C`
+   expected the old answer and were changed.
+5. **`return_type_of` dealiases**, like `type_of`: a typedef-name does not
+   introduce a new type ([dcl.typedef]); a reflection of an alias arises
+   only from naming the alias (or from `members_of`), not from asking for a
+   property of a function type; the std::meta wording for
+   `template_arguments_of` says the result is "never a type alias"; and the
+   `dealias` example shows a function returning the underlying type.
+   `strip_typedefs (TREE_TYPE (r))`.
+6. **`void S::fn([:^^int:])`** (parser.cc, `cp_parser_simple_declaration`):
+   a parameter-declaration of a declarator whose declarator-id is
+   qualified and names a function is a type-only context
+   ([temp.res.general]/4.4.3, P0634). Template declarations already passed
+   `CP_PARSER_FLAGS_TYPENAME_OPTIONAL` to `cp_parser_init_declarator`;
+   simple declarations now do too, and `cp_parser_direct_declarator`
+   already drops it for unqualified names and for names that lookup does
+   not find as functions.
+7. **Annotation identity** (reflect.cc, `compare_reflections`): the
+   annotation is the attribute's TREE_LIST node, but storing a reflection
+   in a constexpr variable goes through `unshare_expr`
+   (`cxx_eval_outermost_constant_expr`), whose `copy_tree_r` copies the
+   TREE_LIST and keeps its TREE_PURPOSE; generic `walk_tree` does not walk
+   TREE_PURPOSE. Equality is now identity of the purpose node (or of the
+   argument list). For that to distinguish annotations, every annotation
+   gets its own purpose node: `attribute_purpose_copy` in
+   `tsubst_attribute` and in base annotations, so instantiations and the
+   elements of an expanded `[[=N...]]` compare unequal.
+   `cp_walk_subtrees` no longer walks into an annotation REFLECT_EXPR.
+8. **`(void)t1<int>()` for an escalated template returning a reflection**
+   and 9. **`mk().i` on a consteval-only class**: the value of an immediate
+   invocation outside an immediate context must not be consteval-only
+   ([expr.const.const]/3). `cp_fold_immediate_r` (cp-gimplify.cc) checks
+   the evaluated value where the call is replaced, with the call's
+   location; this covers calls to functions promoted to consteval only at
+   end of TU (`at_eof > 1`, the caller already genericized) and member
+   reads from a class result, after which only the value's constituents
+   (located in the consteval function) remain. `check_out_of_consteval_use_r`
+   (reflect.cc) also evaluates an immediate invocation of class type whose
+   value is consteval-only, so a variable initializer (`int k = mk().i;`,
+   folded to `1` before genericization) is diagnosed; in an
+   immediate-escalating function it escalates instead.
+10. **Namespace alias to `[:R:]` in a template** and 11. **reflection of a
+    dependent namespace alias**: `do_namespace_alias` adds a DECL_EXPR for
+    a block-scope alias to a splice, and `tsubst_namespace_alias` (pt.cc)
+    instantiates it once per instantiation as a local specialization: a
+    new NAMESPACE_DECL alias of the substituted namespace, or the
+    `check_namespace_splice` diagnostic (non-namespace, global namespace).
+    `^^A` and uses of `A` in the instantiation find that alias.
+12. **Subobject template-parameter-object references** (mangle.cc, ABI v22,
+    the pattern of 8bd752743db: `-fabi-version=21` keeps the old names,
+    `-Wabi=21` warns, the default compat version emits the old names as
+    aliases). `write_subobject_reference` writes Itanium's
+    `so <referent type> <expr> [<offset>] <union-selector>* [p] E`
+    (cxx-abi #47) for a template argument that refers to a subobject: a
+    reference argument, a pointer argument (`ad so ... E`), and a pointer
+    or reference member of a class-type argument's value. The base is any
+    variable (globals too, as Clang and Itanium do) or template parameter
+    object; the offset is the byte offset from COMPONENT_REF and ARRAY_REF
+    paths; union selectors are written outer to inner as `_` or
+    `_<index-1>` of the active member. Also under v22, a template parameter
+    object inside another name is written as `_ZTAX <expr> E` with the
+    enclosing name's substitutions (`S1_`), not by copying its DECL_NAME,
+    which restarted the substitutions (Clang shares them). Symbols for the
+    cases in `abi/nttp-subobject1.C` equal Clang's.
+19. **Statement-expression class prvalue destroyed twice in constant
+    evaluation** (semantics.cc, `finish_stmt_expr_expr`): the result
+    TARGET_EXPR is marked eliding and becomes the outer object; its cleanup
+    is now dropped, the outer TARGET_EXPR owns destruction. Pre-existing
+    upstream behaviour (system g++ 13.3 gives the same wrong value for
+    `({ D d{&n}; R{n+1,&n}; }).x` and for `R r = ({ R{1,&n}; })`), not
+    introduced by 3a44609a489.
+
+Tests: `reflect/splice-base-derived.C`, `splice-base-derived-neg.C`,
+`annotations-base-dependent.C`, `return_type_of_alias.C`,
+`splice-param-qualified.C`, `annotation-identity.C`,
+`consteval-only-escalated.C`, `consteval-only-member-read.C`,
+`namespace-alias-dependent.C`, `namespace-alias-dependent-neg.C`;
+`abi/nttp-subobject1.C` (v22), `nttp-subobject2.C` (v21),
+`nttp-subobject3.C` (`-Wabi=21`); `ext/stmtexpr-constexpr-dtor.C`.

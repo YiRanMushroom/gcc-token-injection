@@ -6503,9 +6503,14 @@ cp_walk_subtrees (tree *tp, int *walk_subtrees_p, walk_tree_fn func,
       break;
 
     case REFLECT_EXPR:
-      /* There are no trees to see in a token sequence.  */
+      /* There are no trees to see in a token sequence.  An annotation is
+	 its attribute node itself: its identity is what compare_reflections
+	 compares, and its value is a constant, so do not walk into it (in
+	 particular copy_tree_r, via unshare_expr of a constexpr variable's
+	 value, must not copy it).  */
       if (REFLECT_EXPR_KIND (t) == REFLECT_TOKENS
-	  || REFLECT_EXPR_KIND (t) == REFLECT_DECL_SPEC)
+	  || REFLECT_EXPR_KIND (t) == REFLECT_DECL_SPEC
+	  || REFLECT_EXPR_KIND (t) == REFLECT_ANNOTATION)
 	*walk_subtrees_p = 0;
       break;
 

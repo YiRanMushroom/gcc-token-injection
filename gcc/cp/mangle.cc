@@ -212,6 +212,7 @@ static void write_number (unsigned HOST_WIDE_INT, const int,
 			  const unsigned int);
 static void write_compact_number (int num);
 static void write_integer_cst (const tree);
+static bool write_subobject_reference (tree, tree);
 static void write_real_cst (const tree);
 static void write_identifier (const char *);
 static void write_special_name_constructor (const tree);
@@ -833,11 +834,17 @@ write_mangled_name (const tree decl, bool top_level)
   /* The name of a C++20 template parameter object already is its
      <mangled-name>, _ZTA <template-arg> (mangle_template_parm_object),
      so a reference to it is L _ZTA... E.  Before ABI v22 we wrote it as
-     the <source-name> of a global variable, L _Z 15_ZTA... E.  */
+     the <source-name> of a global variable, L _Z 15_ZTA... E.  The
+     <special-name> is written in place, sharing the substitutions of the
+     enclosing name like any nested <mangled-name> (as Clang does), not
+     copied from DECL_NAME, whose substitutions are numbered on their
+     own.  */
   if (!top_level && VAR_P (decl) && DECL_NTTP_OBJECT_P (decl)
       && abi_check (22))
     {
-      write_string (IDENTIFIER_POINTER (DECL_NAME (decl)));
+      write_string ("_ZTAX");
+      write_expression (tparm_object_argument (decl));
+      write_char ('E');
       return;
     }
 
@@ -4007,7 +4014,9 @@ write_expression (tree expr)
 		      }
 		    else
 		      for (unsigned j = 0; j < reps; ++j)
-			write_expression (ce->value);
+			if (undigested
+			    || !write_subobject_reference (ce->value, NULL_TREE))
+			  write_expression (ce->value);
 		    prev_field = ce->index;
 		    if (prev_field && TREE_CODE (prev_field) == RANGE_EXPR)
 		      prev_field = TREE_OPERAND (prev_field, 1);
@@ -4675,6 +4684,107 @@ write_template_arg_literal (const tree value)
   write_char ('E');
 }
 
+/* If VALUE, a resolved template argument or an element of a template
+   parameter object value, refers to a subobject of a variable, write
+
+     <expression> ::= so <referent type> <expr> [<offset number>]
+		      <union-selector>* [p] E
+     <union-selector> ::= _ [<number>]
+
+   (itanium-cxx-abi #47, as Clang emits it) and return true.  VALUE is the
+   referred-to lvalue when REFTYPE, the reference type of the argument, is
+   given; otherwise a pointer, written as "ad so ... E".  <expr> is the
+   complete object, <offset number> the byte offset of the subobject in it
+   (omitted when zero), and each union member on the path from the complete
+   object down is written as its index among the union's fields: "_" for
+   the first, "_ <index - 1>" for the others.  The referent type is that of
+   the template parameter, which may be more cv-qualified than the
+   subobject.  GCC does not accept one-past-the-end pointers as template
+   arguments, so [p] is never written.  Before ABI v22 we wrote the member
+   access as an expression (dt and ix).  */
+
+static bool
+write_subobject_reference (tree value, tree reftype)
+{
+  tree referent;
+  bool addr = false;
+  if (reftype)
+    referent = TREE_TYPE (reftype);
+  else
+    {
+      /* A pointer, or a reference member of a class value (the address
+	 of the referent converted to the reference type).  */
+      tree vtype = TREE_TYPE (value);
+      if (!vtype || !(TYPE_PTR_P (vtype) || TYPE_REF_P (vtype)))
+	return false;
+      STRIP_NOPS (value);
+      if (TREE_CODE (value) != ADDR_EXPR)
+	return false;
+      referent = TREE_TYPE (vtype);
+      value = TREE_OPERAND (value, 0);
+      addr = TYPE_PTR_P (vtype);
+    }
+
+  if (TREE_CODE (value) != COMPONENT_REF && TREE_CODE (value) != ARRAY_REF)
+    return false;
+
+  /* Walk from the subobject out to the complete object.  */
+  auto_vec<tree, 4> fields;
+  offset_int offset = 0;
+  tree base = value;
+  while (TREE_CODE (base) == COMPONENT_REF || TREE_CODE (base) == ARRAY_REF)
+    {
+      if (TREE_CODE (base) == COMPONENT_REF)
+	{
+	  tree field = TREE_OPERAND (base, 1);
+	  if (TREE_CODE (field) != FIELD_DECL
+	      || TREE_CODE (byte_position (field)) != INTEGER_CST)
+	    return false;
+	  offset += wi::to_offset (byte_position (field));
+	  fields.safe_push (field);
+	}
+      else
+	{
+	  tree idx = TREE_OPERAND (base, 1);
+	  tree size = TYPE_SIZE_UNIT (TREE_TYPE (base));
+	  tree low = array_ref_low_bound (base);
+	  if (TREE_CODE (idx) != INTEGER_CST
+	      || !size || TREE_CODE (size) != INTEGER_CST
+	      || TREE_CODE (low) != INTEGER_CST)
+	    return false;
+	  offset += ((wi::to_offset (idx) - wi::to_offset (low))
+		     * wi::to_offset (size));
+	}
+      base = TREE_OPERAND (base, 0);
+    }
+  if (!VAR_P (base) || !abi_check (22))
+    return false;
+
+  if (addr)
+    write_string ("ad");
+  write_string ("so");
+  write_type (referent);
+  write_expression (base);
+  if (offset != 0)
+    write_integer_cst (wide_int_to_tree (sizetype, offset));
+  for (unsigned i = fields.length (); i-- > 0; )
+    {
+      tree field = fields[i];
+      tree ctx = DECL_CONTEXT (field);
+      if (TREE_CODE (ctx) != UNION_TYPE)
+	continue;
+      unsigned idx = 0;
+      for (tree f = TYPE_FIELDS (ctx); f != field; f = DECL_CHAIN (f))
+	if (TREE_CODE (f) == FIELD_DECL)
+	  ++idx;
+      write_char ('_');
+      if (idx)
+	write_unsigned_number (idx - 1);
+    }
+  write_char ('E');
+  return true;
+}
+
 /* Non-terminal <template-arg>.
 
      <template-arg> ::= <type>				# type
@@ -4711,6 +4821,7 @@ write_template_arg (tree node)
     node = TREE_OPERAND (node, 0);
   if (REFERENCE_REF_P (node))
     node = TREE_OPERAND (node, 0);
+  tree reftype = NULL_TREE;
   if (TREE_CODE (node) == NOP_EXPR
       && TYPE_REF_P (TREE_TYPE (node)))
     {
@@ -4718,6 +4829,7 @@ write_template_arg (tree node)
 	 internal consistency, such arguments use a conversion from
 	 address of object to reference type.  */
       gcc_assert (TREE_CODE (TREE_OPERAND (node, 0)) == ADDR_EXPR);
+      reftype = TREE_TYPE (node);
       node = TREE_OPERAND (TREE_OPERAND (node, 0), 0);
     }
 
@@ -4782,7 +4894,8 @@ write_template_arg (tree node)
     {
       /* Template arguments may be expressions.  */
       write_char ('X');
-      write_expression (node);
+      if (!write_subobject_reference (node, reftype))
+	write_expression (node);
       write_char ('E');
     }
 }

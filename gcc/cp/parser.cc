@@ -32545,9 +32545,14 @@ cp_parser_simple_declaration (cp_parser* parser,
       else
 	saw_declarator = true;
 
-      /* Parse the init-declarator.  */
+      /* Parse the init-declarator.  [temp.res.general]/4.4.3: the
+	 parameter-declarations of a function declarator whose declarator-id
+	 is qualified are a type-only context, as in a template declaration
+	 (cp_parser_single_declaration); cp_parser_direct_declarator drops
+	 the flag again for other declarators.  Outside templates this only
+	 matters for splice-type-specifiers.  */
       decl = cp_parser_init_declarator (parser,
-					CP_PARSER_FLAGS_NONE,
+					CP_PARSER_FLAGS_TYPENAME_OPTIONAL,
 					&decl_specifiers,
 					/*checks=*/NULL,
 					function_definition_allowed_p,

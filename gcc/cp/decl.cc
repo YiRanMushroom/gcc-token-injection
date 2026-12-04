@@ -19230,7 +19230,12 @@ xref_basetypes (tree ref, tree base_list)
 		  const attribute_spec *as
 		    = lookup_attribute_spec (TREE_PURPOSE (*d));
 		  bool no_add_attrs = false;
-		  as->handler (&binfo, name, args, 0, &no_add_attrs);
+		  /* A type-dependent annotation of a class template's base
+		     is checked when the class is instantiated (as for
+		     declarations, where annotations are late attributes).  */
+		  if (!(processing_template_decl
+			&& type_dependent_expression_p (TREE_VALUE (args))))
+		    as->handler (&binfo, name, args, 0, &no_add_attrs);
 		  if (no_add_attrs)
 		    {
 		      *d = TREE_CHAIN (*d);

@@ -1526,6 +1526,24 @@ cp_fold_immediate_r (tree *stmt_p, int *walk_subtrees, void *data_)
       /* We've evaluated the consteval function call.  */
       if (call_p)
 	{
+	  /* The value of an immediate invocation outside an immediate
+	     context must not be consteval-only ([expr.const.const]/3).
+	     Check it here, where the call is still known: once the value
+	     replaces the call, a member read from a class result (mk ().i)
+	     leaves only the value's constituents, whose locations are in the
+	     consteval function, and a call to a function promoted to consteval
+	     only once all templates were instantiated ((void) t1<int> ())
+	     has a caller that was already genericized and checked on the
+	     unevaluated call.  */
+	  if ((complain & tf_error) && consteval_only_p (e))
+	    {
+	      iloc_sentinel ils (cp_expr_loc_or_input_loc (stmt));
+	      if (check_out_of_consteval_use (e))
+		{
+		  *stmt_p = error_mark_node;
+		  return NULL_TREE;
+		}
+	    }
 	  if (code == CALL_EXPR && DECL_CONSTRUCTOR_P (decl))
 	    *stmt_p = cp_build_init_expr_for_ctor (stmt, e);
 	  else

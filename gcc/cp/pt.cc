@@ -12802,6 +12802,19 @@ tsubst_contract_specifiers (tree specifiers, tree decl, tree args,
     set_fn_contract_specifiers (decl, subst_contracts);
 }
 
+/* The TREE_PURPOSE for a new attribute made from the attribute T, PURP
+   being T's.  An annotation gets a fresh one: its purpose node is its
+   identity (compare_reflections), which every copy keeps and no other
+   annotation shares.  */
+
+static tree
+attribute_purpose_copy (tree t, tree purp)
+{
+  if (annotation_p (t) && TREE_CODE (purp) == TREE_LIST)
+    return build_tree_list (TREE_PURPOSE (purp), TREE_VALUE (purp));
+  return purp;
+}
+
 /* Instantiate a single dependent attribute T (a TREE_LIST), and return either
    T or a new TREE_LIST, possibly a chain in the case of a pack expansion.  */
 
@@ -12987,7 +13000,7 @@ tsubst_attribute (tree t, tree *decl_p, tree args,
       for (int i = 0; i < len; ++i)
 	{
 	  tree elt = TREE_VEC_ELT (pack, i);
-	  *q = build_tree_list (purp, elt);
+	  *q = build_tree_list (attribute_purpose_copy (t, purp), elt);
 	  q = &TREE_CHAIN (*q);
 	}
       return list;
@@ -13003,7 +13016,8 @@ tsubst_attribute (tree t, tree *decl_p, tree args,
   if (val == error_mark_node)
     return error_mark_node;
   if (val != TREE_VALUE (t))
-    return build_tree_list (TREE_PURPOSE (t), val);
+    return build_tree_list (attribute_purpose_copy (t, TREE_PURPOSE (t)),
+			    val);
   return t;
 }
 
@@ -13044,6 +13058,98 @@ tsubst_attributes (tree attributes, tree args,
       }
 
   return attributes;
+}
+
+/* Substitute ARGS into ANNOTATIONS, the annotations of a base-specifier
+   of a class template ([[=e]] B).  Unlike declaration attributes they are
+   not marked ATTR_IS_DEPENDENT (a base-clause does not go through
+   save_template_attributes), so every one is substituted, into fresh
+   nodes: xref_basetypes evaluates them in place.  If PACK_LEN is
+   negative the base is not a pack expansion and the result is the list
+   of substituted annotations.  Otherwise the base-specifier is the pack
+   expansion [[=e]] Ts... expanding to PACK_LEN bases, an annotation that
+   names a pack is expanded along with it, and the result is a TREE_VEC
+   holding the annotation list of each base.  */
+
+static tree
+tsubst_base_annotations (tree annotations, tree args, int pack_len)
+{
+  const tsubst_flags_t complain = tf_warning_or_error;
+  int n = pack_len < 0 ? 1 : pack_len;
+  auto_vec<tree *, 4> tails;
+  tree lists = make_tree_vec (n);
+  for (int i = 0; i < n; ++i)
+    tails.quick_push (&TREE_VEC_ELT (lists, i));
+
+  for (tree t = annotations; t; t = TREE_CHAIN (t))
+    {
+      tree arglist = TREE_VALUE (t);
+      tree vec = NULL_TREE, val = NULL_TREE;
+      if (pack_len >= 0 && uses_parameter_packs (TREE_VALUE (arglist)))
+	{
+	  tree exp = make_pack_expansion (TREE_VALUE (arglist), complain);
+	  vec = tsubst_pack_expansion (exp, args, complain, NULL_TREE);
+	  if (vec == error_mark_node)
+	    continue;
+	  if (TREE_VEC_LENGTH (vec) != pack_len)
+	    {
+	      error ("mismatched argument pack lengths while expanding "
+		     "annotation %qE of a base-specifier",
+		     TREE_VALUE (arglist));
+	      continue;
+	    }
+	}
+      else
+	{
+	  val = tsubst_expr (TREE_VALUE (arglist), args, complain, NULL_TREE);
+	  if (val == error_mark_node)
+	    continue;
+	}
+      for (int i = 0; i < n; ++i)
+	{
+	  tree v = vec ? TREE_VEC_ELT (vec, i) : val;
+	  *tails[i] = build_tree_list (attribute_purpose_copy (t, TREE_PURPOSE (t)),
+				       build_tree_list (TREE_PURPOSE (arglist),
+							v));
+	  tails[i] = &TREE_CHAIN (*tails[i]);
+	}
+    }
+  return pack_len < 0 ? TREE_VEC_ELT (lists, 0) : lists;
+}
+
+/* Instantiate T, the block-scope namespace alias of a dependent splice
+   (namespace A = [:R:]; in a function template), once per instantiation
+   (a local specialization).  As at the definition of a non-dependent
+   alias, the splice must designate a namespace other than the global
+   namespace ([namespace.alias]/2).  The result is the alias, so that ^^A
+   reflects it as it does a non-dependent alias, or error_mark_node.  */
+
+static tree
+tsubst_namespace_alias (tree t, tree args, tsubst_flags_t complain,
+			tree in_decl)
+{
+  if (local_specializations)
+    if (tree spec = retrieve_local_specialization (t))
+      return spec;
+
+  tree r = error_mark_node;
+  tree target = tsubst_expr (ORIGINAL_NAMESPACE (t), args, complain, in_decl);
+  if (TREE_CODE (target) == NAMESPACE_DECL
+      && ORIGINAL_NAMESPACE (target) != global_namespace)
+    {
+      r = build_lang_decl_loc (DECL_SOURCE_LOCATION (t), NAMESPACE_DECL,
+			       DECL_NAME (t), void_type_node);
+      DECL_NAMESPACE_ALIAS (r) = ORIGINAL_NAMESPACE (target);
+      DECL_EXTERNAL (r) = 1;
+      DECL_CONTEXT (r) = (current_function_decl ? current_function_decl
+			  : DECL_CONTEXT (t));
+    }
+  else if (target != error_mark_node && (complain & tf_error))
+    check_namespace_splice (cp_expr (target, DECL_SOURCE_LOCATION (t)));
+
+  if (local_specializations)
+    register_local_specialization (r, t);
+  return r;
 }
 
 /* Apply any attributes which had to be deferred until instantiation
@@ -13351,8 +13457,8 @@ instantiate_class_template (tree type)
             }
 
 	  if (annotations)
-	    annotations = tsubst_attributes (annotations, args,
-					     tf_warning_or_error, NULL_TREE);
+	    annotations = tsubst_base_annotations (annotations, args,
+						   expanded_bases ? len : -1);
 
           for (idx = 0; idx < len; idx++)
             {
@@ -13368,11 +13474,10 @@ instantiate_class_template (tree type)
                 continue;
 
 	      tree acc = access;
-	      if (annotations)
-		/* Make sure each direct base from the pack has its unique
-		   set of annotations.  */
-		acc = build_tree_list (access, idx == 0 ? annotations
-					       : copy_list (annotations));
+	      tree annots = (annotations && expanded_bases
+			     ? TREE_VEC_ELT (annotations, idx) : annotations);
+	      if (annots)
+		acc = build_tree_list (access, annots);
 	      base_list = tree_cons (acc, base, base_list);
               if (BINFO_VIRTUAL_P (pbase_binfo))
                 TREE_TYPE (base_list) = integer_type_node;
@@ -16990,7 +17095,13 @@ tsubst_decl (tree t, tree args, tsubst_flags_t complain,
 
     case NAMESPACE_DECL:
       if (dependent_namespace_p (t))
-	r = tsubst_expr (ORIGINAL_NAMESPACE (t), args, complain, in_decl);
+	{
+	  /* A use of an alias of a dependent splice names the namespace
+	     (a reflection, ^^A, keeps the alias: tsubst_expr).  */
+	  r = tsubst_namespace_alias (t, args, complain, in_decl);
+	  if (r != error_mark_node)
+	    r = ORIGINAL_NAMESPACE (r);
+	}
       else
 	r = t;
       break;
@@ -20338,6 +20449,9 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	pattern_decl = decl = DECL_EXPR_DECL (t);
 	if (TREE_CODE (decl) == LABEL_DECL)
 	  finish_label_decl (DECL_NAME (decl));
+	else if (TREE_CODE (decl) == NAMESPACE_DECL)
+	  /* namespace A = [:R:]; (do_namespace_alias).  */
+	  tsubst_namespace_alias (decl, args, complain, in_decl);
 	else if (TREE_CODE (decl) == USING_DECL)
 	  {
 	    tree scope = USING_DECL_SCOPE (decl);
@@ -24394,7 +24508,15 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	  /* Tokens are not parsed, so there is nothing to substitute.  A
 	     base description is made by evaluation, never dependent.  */
 	  RETURN (t);
-	if (TYPE_P (h) || TREE_CODE (h) == NAMESPACE_DECL)
+	if (TREE_CODE (h) == NAMESPACE_DECL && dependent_namespace_p (h))
+	  /* ^^A for namespace A = [:R:];: the instantiated alias, as for
+	     a non-dependent alias.  */
+	  {
+	    h = tsubst_namespace_alias (h, args, complain, in_decl);
+	    if (h == error_mark_node)
+	      RETURN (error_mark_node);
+	  }
+	else if (TYPE_P (h) || TREE_CODE (h) == NAMESPACE_DECL)
 	  h = tsubst (h, args, complain, in_decl);
 	else if (kind == REFLECT_ANNOTATION)
 	  /* annotations_of should be called on reflections of already

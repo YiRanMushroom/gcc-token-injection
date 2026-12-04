@@ -3141,6 +3141,13 @@ finish_stmt_expr_expr (tree expr, tree stmt_expr)
 	  /* This TARGET_EXPR will initialize the outer one added by
 	     finish_stmt_expr.  */
 	  set_target_expr_eliding (expr);
+	  /* So it is not an object of its own, and the outer TARGET_EXPR
+	     destroys the result at the end of the enclosing full-expression.
+	     Codegen drops this cleanup when it elides the TARGET_EXPR; the
+	     constant evaluator does not elide, and would run it at the end
+	     of the last statement as well, destroying the result twice.  */
+	  if (TREE_CODE (expr) == TARGET_EXPR && CLASS_TYPE_P (type))
+	    TARGET_EXPR_CLEANUP (expr) = NULL_TREE;
 
 	  /* Wrap it in a CLEANUP_POINT_EXPR and add it to the list like a
 	     normal statement, but don't convert to void or actually add
