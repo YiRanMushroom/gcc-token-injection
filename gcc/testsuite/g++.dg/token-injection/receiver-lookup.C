@@ -3,7 +3,7 @@
 // receiver's type (member macros, ADL)").  The receiver's type plays no part:
 // any macro visible by name can be "dotted" onto any expression, and a type
 // mismatch shows only in the expanded code.  Selecting by type is what
-// `macro_expr` declarations are for (M8, m8/).
+// expression macro declarations are for (M8, m8/).
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 

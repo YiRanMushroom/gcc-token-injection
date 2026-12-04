@@ -1,4 +1,4 @@
-// P4380R1 §3.4, project form (macro_expr) — macro_expr on operator[]: `elems[0]` on a tuple-like type expands to std::get<0>(elems)
+// P4380R1 §3.4, project form (operator macros) — an operator macro declaration on operator[]: `elems[0]` on a tuple-like type expands to std::get<0>(elems)
 // PROJECT DESIGN (milestones-r1.md M8, operator form).  The paper's version
 // is an operator macro taking the index as a constant-expression parameter.
 // Operand passing (user decision 2026-12-01): like a.f!(b), the left (or only)
@@ -23,10 +23,10 @@ consteval auto index_impl(seq receiver, seq args) -> seq {
 template <class... Ts>
 struct Tuple {
   std::tuple<Ts...> elems;
-  [[=std::meta::macro_expr(^^index_impl)]]
-  friend decltype(auto) operator[](const Tuple&, std::size_t) = default;
-  [[=std::meta::macro_expr(^^index_impl)]]
-  friend decltype(auto) operator[](Tuple&, std::size_t) = default;
+  friend consteval operator[](const Tuple&, std::size_t) = index_impl;
+
+  friend consteval operator[](Tuple&, std::size_t) = index_impl;
+
 };
 
 constexpr Tuple<int, char, long> t{{1, 'c', 3L}};

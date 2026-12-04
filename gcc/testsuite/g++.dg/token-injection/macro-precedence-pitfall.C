@@ -6,7 +6,7 @@
 // token stream like a C macro; it is not one complete expression.  This is
 // the C macro pitfall in full: parentheses are needed around each argument
 // where it is used and around the whole expansion.
-// The same holds for the impl of a `macro_expr` declaration (M8).
+// The same holds for the impl of an expression macro declaration (M8).
 // { dg-do compile { target c++26 } }
 // { dg-additional-options "-freflection -ftoken-injection -fproc-macro" }
 

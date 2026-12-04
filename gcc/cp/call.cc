@@ -5715,7 +5715,7 @@ build_op_call (tree obj, vec<tree, va_gc> **args, tsubst_flags_t complain)
 	}
       else if (macro_expr_op_slot
 	       && TREE_CODE (cand->fn) == FUNCTION_DECL
-	       && macro_expr_annotation (cand->fn))
+	       && macro_expr_info (cand->fn))
 	{
 	  /* M8.  */
 	  *macro_expr_op_slot = cand->fn;
@@ -7638,7 +7638,7 @@ build_new_op (const op_location_t &loc, enum tree_code code, int flags,
       else if (macro_expr_op_slot
 	       && TREE_CODE (cand->fn) == FUNCTION_DECL
 	       && !cand->rewritten ()
-	       && macro_expr_annotation (cand->fn))
+	       && macro_expr_info (cand->fn))
 	{
 	  /* M8.  */
 	  *macro_expr_op_slot = cand->fn;
@@ -8035,7 +8035,7 @@ build_op_subscript (const op_location_t &loc, tree obj,
 	}
       else if (macro_expr_op_slot
 	       && TREE_CODE (cand->fn) == FUNCTION_DECL
-	       && macro_expr_annotation (cand->fn))
+	       && macro_expr_info (cand->fn))
 	{
 	  /* M8.  */
 	  *macro_expr_op_slot = cand->fn;

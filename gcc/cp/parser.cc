@@ -5532,6 +5532,8 @@ next_token_injection_site (int *it, location_t *loc, tree *macro,
   int i = *it;
   if (i == -2)
     i = cp_current_injection_buffer ();
+  while (i >= 0 && (*injected_buffers)[i].rewrite)
+    i = (*injected_buffers)[i].parent;
   if (i < 0)
     return false;
   *loc = (*injected_buffers)[i].site;
@@ -7407,7 +7409,7 @@ enum macro_name_kind
   MNK_NONE,
   /* Functions, none of them an expression macro: a raw-token macro.  */
   MNK_RAW,
-  /* Functions, at least one annotated with std::meta::macro_expr.  */
+  /* Functions, at least one of them an expression macro.  */
   MNK_EXPR,
   /* Not a function.  */
   MNK_OTHER
@@ -7421,14 +7423,14 @@ cp_macro_name_kind (tree decl)
   if (!is_overloaded_fn (decl))
     return MNK_OTHER;
   for (lkp_iterator it (get_fns (decl)); it; ++it)
-    if (macro_expr_annotation (*it))
+    if (macro_expr_info (*it))
       return MNK_EXPR;
   return MNK_RAW;
 }
 
 /* M8: whether the macro call name!(...) that is next is an expression
-   macro call (overload resolution selects a declaration annotated with
-   std::meta::macro_expr) and not a raw-token macro call.  That is the
+   macro call (overload resolution selects the declaration of an
+   expression macro) and not a raw-token macro call.  That is the
    case if the lookup of the name finds a set of functions with an
    annotated one in it, or if an unqualified name is not found at all
    (argument-dependent lookup may find it).  */
@@ -7471,6 +7473,22 @@ cp_raw_macro_fn_p (tree fn)
   return true;
 }
 
+/* True if the entity IMPL (the operand of ^^ in the declaration of an
+   expression or operator macro) can implement a macro: a single
+   function that can be called as a raw-token macro.  */
+
+bool
+cp_macro_impl_fn (tree impl)
+{
+  if (!impl || impl == error_mark_node)
+    return false;
+  if (BASELINK_P (impl))
+    impl = BASELINK_FUNCTIONS (impl);
+  if (OVL_P (impl) && OVL_SINGLE_P (impl))
+    impl = OVL_FIRST (impl);
+  return cp_raw_macro_fn_p (impl);
+}
+
 /* The macros named NAME that the class TYPE or one of its bases
    associates with itself by a friend declaration: expression macros are
    added to *A, raw-token macros to *R.  */
@@ -7491,7 +7509,7 @@ cp_macro_friend_macros (tree type, tree name, tree *a, tree *r,
 	  tree fn = TREE_VALUE (f);
 	  if (seen->add (fn))
 	    continue;
-	  if (macro_expr_annotation (fn))
+	  if (macro_expr_info (fn))
 	    *a = lookup_add (fn, *a);
 	  else if (cp_raw_macro_fn_p (fn))
 	    *r = lookup_add (fn, *r);
@@ -7583,7 +7601,7 @@ cp_parser_macro_lookup_name (cp_parser *parser, tree name, location_t loc)
       /* Member functions: ignored, unless one is written as a macro,
 	 which the caller rejects.  */
       for (lkp_iterator it (get_fns (decl)); it; ++it)
-	if (macro_expr_annotation (*it)
+	if (macro_expr_info (*it)
 	    || (TREE_CODE (*it) == FUNCTION_DECL
 		&& DECL_STATIC_FUNCTION_P (*it)
 		&& cp_raw_macro_fn_p (*it)))
@@ -7639,7 +7657,7 @@ cp_parser_macro_call_expr_macro_p (cp_parser *parser)
 
 /* M8: an expression macro call NAME ! (ARGS) or OBJECT . NAME ! (ARGS):
    select a declaration as the call NAME (ARGS) or OBJECT . NAME (ARGS)
-   would, and return the function its macro_expr annotation names, or
+   would, and return the implementation of its declaration, or
    error_mark_node after an error.  FNS is what the lookup of NAME found
    (error_mark_node if nothing), QUALIFIED_P whether NAME was qualified.
    OBJECT is the parsed receiver or null; ARROW says that it was followed
@@ -7658,7 +7676,7 @@ cp_macro_filter_form (tree fns, bool receiver_p)
 {
   if (!fns || fns == error_mark_node || BASELINK_P (fns) || !OVL_P (fns))
     return fns;
-  int other = receiver_p ? 2 : 1;
+  int other = receiver_p ? MACRO_FORM_PLAIN : MACRO_FORM_RECEIVER;
   bool drop = false;
   for (lkp_iterator it (fns); it; ++it)
     if (macro_expr_form (*it) == other)
@@ -7833,8 +7851,8 @@ cp_macro_expr_select (location_t loc, tree name, tree fns, bool qualified_p,
       auto_diagnostic_group d;
       error_at (loc, "%<%E!%> selects %qD, which is not an expression macro",
 		name, fn);
-      inform (DECL_SOURCE_LOCATION (fn), "declared here without "
-	      "%<[[=std::meta::macro_expr(^^impl)]]%>");
+      inform (DECL_SOURCE_LOCATION (fn), "declared here; an expression "
+	      "macro is declared %<consteval %E!(...) = impl;%>", name);
       return error_mark_node;
     }
   return impl;
@@ -8742,7 +8760,7 @@ cp_splice_macro_fn (tree expr, location_t loc)
     h = BASELINK_FUNCTIONS (h);
   if (OVL_P (h) && OVL_SINGLE_P (h))
     h = OVL_FIRST (h);
-  if (TREE_CODE (h) == FUNCTION_DECL && macro_expr_annotation (h))
+  if (TREE_CODE (h) == FUNCTION_DECL && macro_expr_info (h))
     h = macro_expr_impl (h);
   if (!h || h == error_mark_node
       || TREE_CODE (h) != FUNCTION_DECL
@@ -9335,7 +9353,7 @@ cp_parser_macro_call (cp_parser *parser, vec<cp_token, va_gc> *receiver,
 }
 
 /* M8, operator form: an operator expression at LOC selected FN, an
-   operator function annotated macro_expr.  Its operands are the tokens
+   operator macro.  Its operands are the tokens
    [FIRST1, LAST1) and, if FIRST2, [FIRST2, LAST2).  Evaluate
    impl (receiver, args) with an empty receiver and the operands' tokens,
    joined by a comma, as args; the expansion, parsed as one expression,
@@ -9957,7 +9975,7 @@ cp_parser_splice (cp_parser *parser, cp_token *c0, tree seq, location_t site,
     if (depth >= 256)
       {
 	error_at (site, "macro expansions nested more than 256 deep in the "
-		  "expansion of %qE", name);
+		  "expansion of %qE", name ? name : get_identifier ("?"));
 	seq = NULL_TREE;
 	macro_parsed_pieces = NULL;
 	if (kind < 1)
@@ -10654,27 +10672,73 @@ cp_parser_receiver_macro_in_place (cp_parser *parser, int kind)
 
 /* Lexical conventions [gram.lex]  */
 
-/* Round 3 (user decision 2026-12-02): the declaration of an expression
-   macro
+/* The declaration of an expression macro or an operator macro (user
+   decisions of 2026-12-02 and 2026-12-04):
      template-head[opt] friend[opt] consteval name ! ( parameter-list ) = impl ;
-   is rewritten, in the token stream, into the annotated declaration
-     [[=::std::meta::macro_expr(^^impl, FORM)]] friend[opt]
-       decltype(auto) name ( parameter-list ) = default ;
-   `this` before the first parameter is dropped and makes FORM 1 (a
-   receiver macro, called as obj.name!(...)); otherwise FORM is 2 (called
-   as name!(...)).  At class scope the declaration is a friend whether or
-   not `friend` is written (macros are not members).  The next tokens are
-   the start of a decl-specifier-seq.  Returns true if they were such a
-   declaration.  */
+     template-head[opt] friend[opt] consteval operator-function-id
+       ( parameter-list ) = impl ;
+   The next tokens are the start of a decl-specifier-seq.  If they are
+   such a declaration, it is replaced in the token stream by the function
+   declaration
+     friend[opt] decltype(auto) name ( parameter-list ) = default
+   (the ';' stays), whose `= default' makes no body, and the returned
+   attribute, which the caller puts with the decl-specifiers, records
+   ^^impl and the form (build_macro_attribute): with `this' before the
+   first parameter (dropped) a named macro is called as obj.name!(...)
+   (MACRO_FORM_RECEIVER), otherwise as name!(...) (MACRO_FORM_PLAIN); an
+   operator macro is selected by the operator (MACRO_FORM_OPERATOR; `this'
+   is allowed and changes nothing, the left or only operand is always the
+   receiver).  At class scope the declaration is a friend whether or not
+   `friend' is written (macros are not members).  An operator-function-id
+   declaration is one only with `= impl', impl not `default' or `delete';
+   a declaration `consteval name !' always is.  Returns NULL_TREE if the
+   tokens are not such a declaration.  */
 
 static void lex_text_into_tokens (location_t, const std::string &,
 				  vec<cp_token, va_gc> *&);
+static tree cp_parser_reflect_expression (cp_parser *);
 
-static bool
-cp_parser_macro_declaration_rewrite (cp_parser *parser)
+/* The number of tokens of the operator-function-id that starts at the
+   N-th next token (`operator' and the operator), or 0.  */
+
+static unsigned
+cp_macro_operator_id_length (cp_lexer *lexer, unsigned n)
+{
+  cp_token *t = cp_lexer_peek_nth_token (lexer, n);
+  if (t->type != CPP_KEYWORD || t->keyword != RID_OPERATOR)
+    return 0;
+  cp_token *op = cp_lexer_peek_nth_token (lexer, n + 1);
+  enum cpp_ttype close = CPP_EOF;
+  if (op->type == CPP_OPEN_PAREN)
+    close = CPP_CLOSE_PAREN;
+  else if (op->type == CPP_OPEN_SQUARE)
+    close = CPP_CLOSE_SQUARE;
+  if (close != CPP_EOF)
+    return cp_lexer_peek_nth_token (lexer, n + 2)->type == close ? 3 : 0;
+  if (op->type == CPP_KEYWORD)
+    return op->keyword == RID_CO_AWAIT ? 2 : 0;
+  switch (op->type)
+    {
+    case CPP_NAME: case CPP_NUMBER: case CPP_CHAR: case CPP_WCHAR:
+    case CPP_CHAR16: case CPP_CHAR32: case CPP_UTF8CHAR: case CPP_STRING:
+    case CPP_WSTRING: case CPP_STRING16: case CPP_STRING32:
+    case CPP_UTF8STRING: case CPP_SEMICOLON: case CPP_OPEN_BRACE:
+    case CPP_CLOSE_BRACE: case CPP_CLOSE_PAREN: case CPP_CLOSE_SQUARE:
+    case CPP_EOF: case CPP_TEMPLATE_ID: case CPP_NESTED_NAME_SPECIFIER:
+    case CPP_PRAGMA: case CPP_PRAGMA_EOL: case CPP_SCOPE: case CPP_COLON:
+    case CPP_DOT: case CPP_QUERY: case CPP_ELLIPSIS: case CPP_HASH:
+    case CPP_PASTE:
+      return 0;
+    default:
+      return 2;
+    }
+}
+
+static tree
+cp_parser_macro_declaration (cp_parser *parser)
 {
   if (!flag_proc_macro)
-    return false;
+    return NULL_TREE;
   cp_lexer *lexer = parser->lexer;
   cp_token *c0 = cp_lexer_peek_token (lexer);
   unsigned n = 1;
@@ -10686,41 +10750,29 @@ cp_parser_macro_declaration_rewrite (cp_parser *parser)
     }
   cp_token *k = cp_lexer_peek_nth_token (lexer, n);
   if (k->type != CPP_KEYWORD || k->keyword != RID_CONSTEVAL)
-    return false;
-  cp_token *nm = cp_lexer_peek_nth_token (lexer, n + 1);
-  if (nm->type != CPP_NAME
-      || cp_lexer_peek_nth_token (lexer, n + 2)->type != CPP_NOT
-      || cp_lexer_peek_nth_token (lexer, n + 3)->type != CPP_OPEN_PAREN)
-    return false;
-  cp_token name_tok = *nm;
-  location_t loc = nm->location;
-  bool class_p = at_class_scope_p ();
-  bool block_p = current_function_decl && !class_p;
-  if (block_p)
-    error_at (loc, "an expression macro is declared at namespace or class "
-	      "scope");
-  for (unsigned i = 0; i < n + 3; ++i)
-    cp_lexer_consume_token (lexer);
+    return NULL_TREE;
+  /* The name: `name !' or an operator-function-id, then '('.  */
+  unsigned name_n = n + 1;
+  unsigned name_len;
+  bool operator_p = false;
+  cp_token *nm = cp_lexer_peek_nth_token (lexer, name_n);
+  if (nm->type == CPP_NAME
+      && cp_lexer_peek_nth_token (lexer, name_n + 1)->type == CPP_NOT)
+    name_len = 2;
+  else if ((name_len = cp_macro_operator_id_length (lexer, name_n)))
+    operator_p = true;
+  else
+    return NULL_TREE;
+  unsigned open_n = name_n + name_len;
+  if (cp_lexer_peek_nth_token (lexer, open_n)->type != CPP_OPEN_PAREN)
+    return NULL_TREE;
   /* The parameter list, up to the matching ')'.  */
-  vec<cp_token, va_gc> *params = NULL;
-  bool receiver_p = false;
-  if (cp_lexer_next_token_is_keyword (lexer, RID_THIS))
+  unsigned close_n = 0;
+  for (unsigned i = open_n + 1, depth = 0; ; ++i)
     {
-      cp_lexer_consume_token (lexer);
-      receiver_p = true;
-    }
-  bool ok = true;
-  for (int depth = 0; ; )
-    {
-      cp_token *t = cp_lexer_peek_token (lexer);
+      cp_token *t = cp_lexer_peek_nth_token (lexer, i);
       if (t->type == CPP_EOF || (depth == 0 && t->type == CPP_SEMICOLON))
-	{
-	  error_at (t->location, "expected %<)%> to end the parameters of "
-		    "expression macro %qE", name_tok.u.value);
-	  ok = false;
-	  break;
-	}
-      cp_lexer_consume_token (lexer);
+	break;
       if (t->type == CPP_OPEN_PAREN || t->type == CPP_OPEN_SQUARE
 	  || t->type == CPP_OPEN_BRACE)
 	++depth;
@@ -10728,18 +10780,109 @@ cp_parser_macro_declaration_rewrite (cp_parser *parser)
 	       || t->type == CPP_CLOSE_BRACE)
 	{
 	  if (depth-- == 0)
-	    break;
+	    {
+	      close_n = i;
+	      break;
+	    }
 	}
-      vec_safe_push (params, *t);
+    }
+  if (operator_p)
+    {
+      /* Without `= impl' it is some other (ill-formed) declaration.  */
+      cp_token *eq = cp_lexer_peek_nth_token (lexer, close_n + 1);
+      cp_token *im = cp_lexer_peek_nth_token (lexer, close_n + 2);
+      if (!close_n
+	  || eq->type != CPP_EQ
+	  || im->type == CPP_SEMICOLON
+	  || (im->type == CPP_KEYWORD
+	      && (im->keyword == RID_DEFAULT || im->keyword == RID_DELETE)))
+	return NULL_TREE;
+    }
+
+  const char *what = operator_p ? "operator macro" : "expression macro";
+  location_t loc = nm->location;
+  /* The name tokens, without the '!'.  */
+  vec<cp_token, va_gc> *name = NULL;
+  for (unsigned i = 0; i < (operator_p ? name_len : 1); ++i)
+    vec_safe_push (name, *cp_lexer_peek_nth_token (lexer, name_n + i));
+  tree name_id = nm->u.value;
+  if (operator_p)
+    {
+      /* For diagnostics: operator@.  */
+      cp_token *op = cp_lexer_peek_nth_token (lexer, name_n + 1);
+      std::string sp = "operator";
+      if (op->type == CPP_KEYWORD)
+	sp += std::string (" ") + IDENTIFIER_POINTER (op->u.value);
+      else if (op->type == CPP_OPEN_PAREN)
+	sp += "()";
+      else if (op->type == CPP_OPEN_SQUARE)
+	sp += "[]";
+      else
+	{
+	  const char *t = (const char *) cpp_type2name (op->type, op->flags);
+	  sp += (ISALPHA (t[0]) ? " " : "");
+	  sp += t;
+	}
+      name_id = get_identifier (sp.c_str ());
+    }
+  bool class_p = at_class_scope_p ();
+  bool block_p = current_function_decl && !class_p;
+  if (block_p)
+    error_at (loc, "an %s is declared at namespace or class scope", what);
+  else if (flag_macro_lookup == 1)
+    error_at (loc, "expression macros are not available with "
+	      "%<-fmacro-lookup=lexical%>");
+  for (unsigned i = 1; i <= open_n; ++i)
+    cp_lexer_consume_token (lexer);
+  vec<cp_token, va_gc> *params = NULL;
+  bool receiver_p = false;
+  if (cp_lexer_next_token_is_keyword (lexer, RID_THIS))
+    {
+      cp_lexer_consume_token (lexer);
+      receiver_p = true;
+    }
+  bool ok = close_n != 0;
+  if (!ok)
+    {
+      while (!cp_lexer_next_token_is (lexer, CPP_EOF)
+	     && !cp_lexer_next_token_is (lexer, CPP_SEMICOLON))
+	cp_lexer_consume_token (lexer);
+      error_at (cp_lexer_peek_token (lexer)->location,
+		"expected %<)%> to end the parameters of %s %qE", what,
+		name_id);
+    }
+  else
+    {
+      unsigned count = close_n - open_n - 1 - (receiver_p ? 1 : 0);
+      for (unsigned i = 0; i < count; ++i)
+	vec_safe_push (params, *cp_lexer_consume_token (lexer));
+      cp_lexer_consume_token (lexer);	/* ')' */
     }
   /* = impl ;  */
   vec<cp_token, va_gc> *impl = NULL;
+  bool body_p = false;
   if (ok && !cp_lexer_next_token_is (lexer, CPP_EQ))
     {
       error_at (cp_lexer_peek_token (lexer)->location,
 		"expected %<= implementation%> after the parameters of "
-		"expression macro %qE", name_tok.u.value);
+		"%s %qE", what, name_id);
       ok = false;
+      /* Skip to the ';', or past a body.  */
+      for (int depth = 0; ; )
+	{
+	  cp_token *t = cp_lexer_peek_token (lexer);
+	  if (t->type == CPP_EOF
+	      || (depth == 0 && t->type == CPP_SEMICOLON))
+	    break;
+	  cp_lexer_consume_token (lexer);
+	  if (t->type == CPP_OPEN_BRACE)
+	    ++depth;
+	  else if (t->type == CPP_CLOSE_BRACE && --depth == 0)
+	    {
+	      body_p = true;
+	      break;
+	    }
+	}
     }
   if (ok)
     {
@@ -10766,29 +10909,65 @@ cp_parser_macro_declaration_rewrite (cp_parser *parser)
       if (vec_safe_is_empty (impl))
 	{
 	  error_at (cp_lexer_peek_token (lexer)->location,
-		    "expected the implementation function of expression "
-		    "macro %qE after %<=%>", name_tok.u.value);
+		    "expected the implementation function of %s %qE after "
+		    "%<=%>", what, name_id);
 	  ok = false;
 	}
     }
+  /* The replacement: ^^ impl, parsed below, then the declaration.  After
+     an error the macro is still declared, with an erroneous
+     implementation, so that its uses do not give more errors.  */
   vec<cp_token, va_gc> *toks = NULL;
-  if (ok && !block_p)
+  unsigned decl_start = 0;
+  if (!block_p)
     {
-      lex_text_into_tokens (loc, "[[=::std::meta::macro_expr(^^", toks);
-      vec_safe_splice (toks, impl);
-      lex_text_into_tokens (loc, receiver_p ? ", 1)]]" : ", 2)]]", toks);
+      if (ok)
+	{
+	  lex_text_into_tokens (loc, "^^", toks);
+	  vec_safe_splice (toks, impl);
+	  /* The ';' ends the operand of ^^ (a type-id would go on).  */
+	  lex_text_into_tokens (loc, ";", toks);
+	  decl_start = toks->length ();
+	}
       if (friend_p || class_p)
 	lex_text_into_tokens (loc, "friend", toks);
       lex_text_into_tokens (loc, "decltype(auto)", toks);
-      vec_safe_push (toks, name_tok);
+      vec_safe_splice (toks, name);
       lex_text_into_tokens (loc, "(", toks);
       vec_safe_splice (toks, params);
       lex_text_into_tokens (loc, ") = default", toks);
+      if (body_p)
+	lex_text_into_tokens (loc, ";", toks);
     }
-  /* The ';' stays.  */
+  /* The declaration is not an expansion: spliced without a macro name,
+     and the buffer is marked as a rewrite, so that its diagnostics get no
+     injection context.  */
   tree seq = REFLECT_EXPR_HANDLE (build_token_seq_reflection (loc, toks));
-  cp_parser_splice (parser, c0, seq, loc, name_tok.u.value, -1);
-  return true;
+  cp_parser_splice (parser, c0, seq, loc, NULL_TREE, -1);
+  if (!toks)
+    return NULL_TREE;
+  injected_buffers->last ().rewrite = true;
+  int form = (operator_p ? MACRO_FORM_OPERATOR
+	      : receiver_p ? MACRO_FORM_RECEIVER : MACRO_FORM_PLAIN);
+  if (!ok)
+    return build_macro_attribute (error_mark_node, form);
+  cp_token *first = cp_lexer_peek_token (lexer);
+  tree refl = cp_parser_reflect_expression (parser);
+  /* The implementation must be exactly the operand of ^^.  */
+  cp_token *decl_tok = first + decl_start;
+  if (cp_lexer_peek_token (lexer) == decl_tok - 1)
+    cp_lexer_consume_token (lexer);
+  else
+    {
+      if (refl != error_mark_node)
+	error_at (cp_lexer_peek_token (lexer)->location,
+		  "expected %<;%> after the implementation function of %s "
+		  "%qE", what, name_id);
+      while (cp_lexer_peek_token (lexer) < decl_tok)
+	cp_lexer_consume_token (lexer);
+      refl = error_mark_node;
+    }
+  return build_macro_attribute (refl, form);
 }
 
 /* Parse an identifier.  Returns an IDENTIFIER_NODE representing the
@@ -15731,7 +15910,7 @@ post_colon_parsing:
   cp_parser_require (parser, CPP_CLOSE_SQUARE, RT_CLOSE_SQUARE);
 
   /* Build the ARRAY_REF.  */
-  /* M8: an annotated operator[] is stored in subscript_macro_fn for the
+  /* M8: an operator[] macro is stored in subscript_macro_fn for the
      caller.  */
   tree macro_fn = NULL_TREE;
   tree *macro_saved = macro_expr_op_slot;
@@ -23991,7 +24170,7 @@ cp_macro_reflection_operand (tree t, location_t loc)
   for (lkp_iterator it (f); it; ++it)
     {
       ++count;
-      if (macro_expr_form (*it) > 0)
+      if (macro_expr_info (*it))
 	any = true;
     }
   if (!any)
@@ -32677,8 +32856,11 @@ cp_parser_decl_specifier_seq (cp_parser* parser,
   /* Clear DECL_SPECS.  */
   clear_decl_specs (decl_specs);
 
-  /* Round 3: consteval name!(...) = impl; is an annotated declaration.  */
-  cp_parser_macro_declaration_rewrite (parser);
+  /* consteval name!(...) = impl; and consteval operator@(...) = impl;
+     declare a function that carries the macro attribute.  */
+  if (tree macro_attr = cp_parser_macro_declaration (parser))
+    decl_specs->attributes = attr_chainon (decl_specs->attributes,
+					   macro_attr);
 
   /* M4, F3: macro calls are replaced by their expansions first.  */
   while (cp_parser_splice_macro (parser, -3))

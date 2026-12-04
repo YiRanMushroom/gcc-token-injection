@@ -15,9 +15,9 @@ consteval seq getv(seq r, seq) { return ^^{ (\(r)).v }; }
 consteval seq pick(seq r, seq a) { return ^^{ (\(r)).\(a) }; }
 consteval seq pickp(seq r, seq a) { return ^^{ (\(r))->\(a) }; }
 consteval auto inc_impl(seq, seq args) -> seq { return ^^{ (\(args)) + 1 }; }
-[[=std::meta::macro_expr(^^inc_impl)]] decltype(auto) inc(int) = default;
+consteval inc!(int) = inc_impl;
 namespace ns {
-  [[=std::meta::macro_expr(^^inc_impl)]] decltype(auto) inc2(int) = default;
+  consteval inc2!(int) = inc_impl;
 }
 
 // Some calls before, so that numbering would differ.

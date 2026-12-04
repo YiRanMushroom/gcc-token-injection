@@ -170,6 +170,9 @@ struct GTY(()) injected_buffer {
   /* With -fdump-lang-class-final: who caused the injection (an
      IDENTIFIER_NODE), for "added by".  */
   tree dump_by;
+  /* A rewrite of the source's own tokens (the declaration of an
+     expression or operator macro): not an injection for diagnostics.  */
+  bool rewrite;
 };
 
 struct cp_token_ident

@@ -8,7 +8,7 @@ struct S { int v; };
 // An operator macro of the importer, selected in the module's templates.
 struct Z { int v; };
 consteval seq zinc(seq r, seq) { return ^^{ \(r).v + 100 }; }
-[[=std::meta::macro_expr(^^zinc)]] decltype(auto) operator++(Z, int) = default;
+consteval operator++(Z, int) = zinc;
 
 // Constants read from the CMI.
 static_assert(answer_tokens == ^^{ 6 * 7 });

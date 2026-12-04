@@ -19,9 +19,9 @@ namespace ns {
 struct P { int v; };
 consteval seq dbl (seq r, seq) { return ^^{ ((\(r)).v * 2) }; }
 consteval seq plus_impl (seq r, seq a) { return ^^{ (\(r)).v + (\(a)).v }; }
-[[=std::meta::macro_expr(^^plus_impl)]] decltype(auto) operator+ (P, P) = default;
+consteval operator+(P, P) = plus_impl;
 consteval seq twice_impl (seq, seq args) { return ^^{ (\(args)) * 2 }; }
-[[=std::meta::macro_expr(^^twice_impl)]] decltype(auto) twice (int) = default;
+consteval twice!(int) = twice_impl;
 
 // An expansion that is another macro call: nested.
 consteval seq answer (seq, seq) { return ^^{ twice!(21) }; }

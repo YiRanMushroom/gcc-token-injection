@@ -3,7 +3,7 @@
 // slurped up and passed through."  In the paper that holds for token_sequence
 // parameters only; in this project's design (milestones-r1.md, M4) it holds
 // for every raw-token macro: `args` is the whole bracket contents, not split
-// at commas and with no braces removed (`macro_expr` declarations, m8/, parse
+// at commas and with no braces removed (expression macro declarations, m8/, parse
 // theirs to select a declaration).  The contents need not be valid C++; only
 // the brackets must balance (neg-unbalanced-args.C).
 // { dg-do compile { target c++26 } }

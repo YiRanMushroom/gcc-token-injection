@@ -50,6 +50,7 @@ static tree handle_init_priority_attribute (tree *, tree, tree, int, bool *);
 static tree handle_abi_tag_attribute (tree *, tree, tree, int, bool *);
 static tree handle_no_dangling_attribute (tree *, tree, tree, int, bool *);
 static tree handle_annotation_attribute (tree *, tree, tree, int, bool *);
+static tree handle_macro_attribute (tree *, tree, tree, int, bool *);
 static tree handle_trivial_abi_attribute (tree *, tree, tree, int, bool *);
 static tree handle_gnu_trivial_abi_attribute (tree *, tree, tree, int, bool *);
 static tree handle_no_specializations_attribute (tree *, tree, tree, int,
@@ -5721,7 +5722,9 @@ static const attribute_spec internal_attributes[] =
   { "aligned", 0, 1, false, false, false, false,
     handle_alignas_attribute, attr_aligned_exclusions },
   { "annotation ", 1, 1, false, false, false, false,
-    handle_annotation_attribute, NULL }
+    handle_annotation_attribute, NULL },
+  { "macro ", 2, 2, true, false, false, false,
+    handle_macro_attribute, NULL }
 };
 
 const scoped_attribute_specs internal_attribute_table =
@@ -6090,39 +6093,48 @@ handle_annotation_attribute (tree *node, tree ARG_UNUSED (name),
 	= make_temp_override (suppress_location_wrappers, 0);
       TREE_VALUE (args) = maybe_wrap_with_location (TREE_VALUE (args), loc);
     }
-  /* M8: an expression macro is declared decltype(auto).  */
-  if (flag_proc_macro && TREE_CODE (*node) == FUNCTION_DECL)
-    {
-      tree v = TREE_VALUE (args);
-      STRIP_ANY_LOCATION_WRAPPER (v);
-      tree t = TREE_TYPE (v);
-      if (t
-	  && CLASS_TYPE_P (t)
-	  && TYPE_IDENTIFIER (t)
-	  && id_equal (TYPE_IDENTIFIER (t), "macro_expr")
-	  && CP_TYPE_CONTEXT (t) == std_meta_node)
-	{
-	  if (flag_macro_lookup == 1)
-	    error_at (DECL_SOURCE_LOCATION (*node),
-		      "expression macros are not available with "
-		      "%<-fmacro-lookup=lexical%>");
-	  else if (DECL_CLASS_SCOPE_P (*node))
-	    error_at (DECL_SOURCE_LOCATION (*node),
-		      "expression macro %qD is declared as a member; macros "
-		      "are declared at namespace scope, and a class "
-		      "associates a macro with itself by a friend "
-		      "declaration (%<friend decltype(auto) %E(...) = "
-		      "default;%>)", *node, DECL_NAME (*node));
-	  tree ret = TREE_TYPE (TREE_TYPE (*node));
-	  if (!(is_auto (ret)
-		&& AUTO_IS_DECLTYPE (ret)
-		&& !PLACEHOLDER_TYPE_CONSTRAINTS_INFO (ret)))
-	    error_at (DECL_SOURCE_LOCATION (*node),
-		      "expression macro %qD must be declared with return "
-		      "type %<decltype(auto)%>", *node);
-	}
-    }
   ATTR_UNIQUE_VALUE_P (args) = 1;
+  return NULL_TREE;
+}
+
+/* The declaration of an expression macro or an operator macro
+     consteval name ! ( parameter-list ) = impl ;
+     consteval operator-function-id ( parameter-list ) = impl ;
+   is the function declaration `decltype(auto) name (parameter-list) =
+   default' carrying the internal attribute "macro " (made by
+   cp_parser_macro_declaration; it cannot be written in source).  ARGS is
+   (^^impl, FORM), FORM a macro_form.  Check that IMPL can implement a
+   macro once it does not depend on a template parameter (at the
+   declaration, or when a dependent attribute is substituted).  */
+
+static tree
+handle_macro_attribute (tree *node, tree, tree args, int,
+			bool *no_add_attrs)
+{
+  if (TREE_CODE (*node) != FUNCTION_DECL)
+    {
+      *no_add_attrs = true;
+      return NULL_TREE;
+    }
+  tree v = TREE_VALUE (args);
+  STRIP_ANY_LOCATION_WRAPPER (v);
+  if (v == error_mark_node || instantiation_dependent_expression_p (v))
+    return NULL_TREE;
+  tree impl = REFLECT_EXPR_P (v) ? REFLECT_EXPR_HANDLE (v) : error_mark_node;
+  if (!cp_macro_impl_fn (impl))
+    {
+      auto_diagnostic_group d;
+      error_at (DECL_SOURCE_LOCATION (*node),
+		"the implementation of %s %qE is not a %<consteval%> "
+		"function callable with %<(std::meta::token_sequence "
+		"receiver, std::meta::token_sequence args)%>",
+		DECL_OVERLOADED_OPERATOR_P (*node)
+		? "operator macro" : "expression macro", DECL_NAME (*node));
+      if (impl != error_mark_node)
+	inform (DECL_SOURCE_LOCATION (*node), "%qE is the implementation",
+		impl);
+      TREE_VALUE (args) = error_mark_node;
+    }
   return NULL_TREE;
 }
 
@@ -7321,139 +7333,77 @@ lookup_annotation (tree attr)
 }
 
 
-/* M8: if FN, a function or function template, carries the annotation
-   [[=std::meta::macro_expr (^^impl)]], return the annotation's operand
-   (a constant, or the expression as written if FN is a template pattern),
-   otherwise NULL_TREE.  */
+/* The declaration of an expression macro or an operator macro: the
+   internal attribute "macro " that cp_parser_macro_declaration builds.
+   ARGS is (^^impl, FORM).  */
 
 tree
-macro_expr_annotation (tree fn)
+build_macro_attribute (tree impl, int form)
+{
+  return build_tree_list (build_tree_list (internal_identifier,
+					   get_identifier ("macro ")),
+			  tree_cons (NULL_TREE, impl,
+				     build_tree_list (NULL_TREE,
+						      build_int_cst
+						      (integer_type_node,
+						       form))));
+}
+
+/* The "macro " attribute in the attribute list ATTRS, or NULL_TREE.  */
+
+tree
+lookup_macro_attribute (tree attrs)
+{
+  return lookup_attribute ("internal ", "macro ", attrs);
+}
+
+/* If FN, a function or function template, is an expression macro or an
+   operator macro, the arguments (^^impl, FORM) of its declaration (the
+   ^^impl as written if FN is a template pattern and it depends on a
+   template parameter), otherwise NULL_TREE.  */
+
+tree
+macro_expr_info (tree fn)
 {
   if (!flag_proc_macro)
     return NULL_TREE;
   fn = STRIP_TEMPLATE (fn);
   if (TREE_CODE (fn) != FUNCTION_DECL)
     return NULL_TREE;
-  for (tree a = lookup_annotation (DECL_ATTRIBUTES (fn)); a;
-       a = lookup_annotation (TREE_CHAIN (a)))
-    {
-      tree v = TREE_VALUE (a);
-      if (!v || TREE_CODE (v) != TREE_LIST)
-	continue;
-      v = TREE_VALUE (v);
-      STRIP_ANY_LOCATION_WRAPPER (v);
-      tree t = TREE_TYPE (v);
-      if (t
-	  && CLASS_TYPE_P (t)
-	  && TYPE_IDENTIFIER (t)
-	  && id_equal (TYPE_IDENTIFIER (t), "macro_expr")
-	  && CP_TYPE_CONTEXT (t) == std_meta_node)
-	return v;
-    }
-  return NULL_TREE;
+  tree a = lookup_macro_attribute (DECL_ATTRIBUTES (fn));
+  return a ? TREE_VALUE (a) : NULL_TREE;
 }
 
-/* An expression macro declaration written `= default`.  */
-
-void
-macro_expr_set_defaulted (tree fn)
-{
-  fn = STRIP_TEMPLATE (fn);
-  if (!macro_expr_defaulted_p (fn))
-    /* At the end: dependent attributes of a template come first.  */
-    DECL_ATTRIBUTES (fn)
-      = chainon (DECL_ATTRIBUTES (fn),
-		 build_tree_list (get_identifier ("macro_expr default"),
-				  NULL_TREE));
-}
-
-bool
-macro_expr_defaulted_p (tree fn)
-{
-  fn = STRIP_TEMPLATE (fn);
-  return lookup_attribute ("macro_expr default", DECL_ATTRIBUTES (fn));
-}
-
-/* M8: the function that implements the expression macro FN (the operand
-   of ^^ in its macro_expr annotation), or NULL_TREE.  */
+/* The function that implements the expression or operator macro FN (the
+   impl of its declaration; as written in a template pattern), NULL_TREE
+   if FN is not a macro, error_mark_node if the declaration is in
+   error.  */
 
 tree
 macro_expr_impl (tree fn)
 {
-  tree v = macro_expr_annotation (fn);
+  tree v = macro_expr_info (fn);
   if (!v)
     return NULL_TREE;
-  if (TREE_CODE (v) == CAST_EXPR
-      && TREE_OPERAND (v, 0)
-      && TREE_CODE (TREE_OPERAND (v, 0)) == TREE_LIST)
-    {
-      /* The annotation of a template pattern, as written.  */
-      tree r = TREE_VALUE (TREE_OPERAND (v, 0));
-      STRIP_ANY_LOCATION_WRAPPER (r);
-      if (REFLECT_EXPR_P (r))
-	return REFLECT_EXPR_HANDLE (r);
-    }
-  if (TREE_CODE (v) != CONSTRUCTOR)
-    v = cxx_constant_value (v);
-  if (TREE_CODE (v) == TARGET_EXPR)
-    v = TARGET_EXPR_INITIAL (v);
-  if (TREE_CODE (v) != CONSTRUCTOR || CONSTRUCTOR_NELTS (v) < 1)
+  v = TREE_VALUE (v);
+  STRIP_ANY_LOCATION_WRAPPER (v);
+  if (!REFLECT_EXPR_P (v))
     return error_mark_node;
-  tree r = CONSTRUCTOR_ELT (v, 0)->value;
-  STRIP_ANY_LOCATION_WRAPPER (r);
-  if (!REFLECT_EXPR_P (r))
-    return error_mark_node;
-  return REFLECT_EXPR_HANDLE (r);
+  return REFLECT_EXPR_HANDLE (v);
 }
 
-/* Round 3: how the expression macro FN was declared: 1 by
-   `consteval name!(this T x, ...) = impl;` (called as obj.name!(...)),
-   2 by `consteval name!(...) = impl;` (called as name!(...)), 0 with the
-   macro_expr annotation written out (both call forms), -1 if FN is not
-   an expression macro.  */
+/* How the macro FN is called (a macro_form), MACRO_FORM_NONE if FN is
+   not an expression or operator macro.  */
 
 int
 macro_expr_form (tree fn)
 {
-  tree v = macro_expr_annotation (fn);
+  tree v = macro_expr_info (fn);
   if (!v)
-    return -1;
-  if (TREE_CODE (v) == CAST_EXPR)
-    {
-      /* The annotation of a template pattern, as written:
-	 macro_expr(^^impl, FORM).  */
-      tree args = TREE_OPERAND (v, 0);
-      if (args && TREE_CODE (args) == TREE_LIST && TREE_CHAIN (args))
-	{
-	  tree f = TREE_VALUE (TREE_CHAIN (args));
-	  STRIP_ANY_LOCATION_WRAPPER (f);
-	  if (tree_fits_shwi_p (f))
-	    return tree_to_shwi (f);
-	}
-      return 0;
-    }
-  if (TREE_CODE (v) != CONSTRUCTOR)
-    {
-      if (instantiation_dependent_expression_p (v))
-	return 0;
-      v = cxx_constant_value (v);
-    }
-  if (TREE_CODE (v) == TARGET_EXPR)
-    v = TARGET_EXPR_INITIAL (v);
-  if (TREE_CODE (v) != CONSTRUCTOR)
-    return 0;
-  unsigned i;
-  tree idx, val;
-  FOR_EACH_CONSTRUCTOR_ELT (CONSTRUCTOR_ELTS (v), i, idx, val)
-    if (idx
-	&& TREE_CODE (idx) == FIELD_DECL
-	&& DECL_NAME (idx)
-	&& id_equal (DECL_NAME (idx), "_M_form"))
-      {
-	STRIP_ANY_LOCATION_WRAPPER (val);
-	return tree_fits_shwi_p (val) ? tree_to_shwi (val) : 0;
-      }
-  return 0;
+    return MACRO_FORM_NONE;
+  tree f = TREE_VALUE (TREE_CHAIN (v));
+  STRIP_ANY_LOCATION_WRAPPER (f);
+  return tree_fits_shwi_p (f) ? tree_to_shwi (f) : MACRO_FORM_NONE;
 }
 
 /* Release memory we no longer need after parsing.  */

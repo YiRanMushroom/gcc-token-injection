@@ -1632,18 +1632,15 @@ grokfield (const cp_declarator *declarator,
 	    }
 	  else if (init == ridpointers[(int)RID_DEFAULT]
 		   && flag_proc_macro
-		   && (macro_expr_annotation (value)
+		   && (macro_expr_info (value)
 		       || (attrlist
-			   && lookup_annotation (attrlist)
+			   && lookup_macro_attribute (attrlist)
 			   && (cplus_decl_attributes (&value, attrlist, 0),
 			       attrlist = NULL_TREE,
-			       macro_expr_annotation (value)))))
-	    {
-	      /* An expression macro is declared `= default`: that counts
-		 as its definition and makes no body.  */
-	      DECL_INITIAL (value) = NULL_TREE;
-	      macro_expr_set_defaulted (value);
-	    }
+			       macro_expr_info (value)))))
+	    /* The declaration of an expression or operator macro
+	       (cp_parser_macro_declaration) makes no body.  */
+	    DECL_INITIAL (value) = NULL_TREE;
 	  else if (init == ridpointers[(int)RID_DEFAULT])
 	    {
 	      if (defaultable_fn_check (value))

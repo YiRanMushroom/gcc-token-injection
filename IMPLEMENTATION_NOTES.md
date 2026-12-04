@@ -1310,6 +1310,14 @@ are blessed as in M4.
 
 ## M8: expression macros (`macro_expr`), call form, operator form, template-ids
 
+**Superseded declaration form (2026-12-04).** The annotation
+`[[=std::meta::macro_expr(^^impl)]]` and `std::meta::macro_expr` are
+removed; expression and operator macros are declared
+`consteval name!(params) = impl;` / `consteval operator@(params) = impl;`
+(R6 and "Operator macro declarations; the annotation removed
+2026-12-04" at the end of this file). The text below describes the
+original M8 representation; selection and expansion are unchanged.
+
 An expression macro is an ordinary function DECLARATION (no body, return
 type `decltype(auto)`) annotated `[[=std::meta::macro_expr(^^impl)]]`.
 `f!(a, b)` and `obj.f!(a, b)` parse the arguments as expressions, run
@@ -4450,7 +4458,7 @@ operator` and the region probe as for the other operators, and
 ### Call operator macros
 
 - `grok_op_properties`: `operator()` may be a non-member (friend or
-  namespace scope) when it is an annotated `= default` declaration (as
+  namespace scope) when it is an operator macro declaration (as
   `operator=` and `operator[]` already could).
 - `build_op_call` (`call.cc`): when the slot is armed, the non-member
   `operator()` found by ordinary lookup and ADL on (object, args...) are
@@ -4476,6 +4484,9 @@ operator` and the region probe as for the other operators, and
 - The call form `f!(...)` is unchanged; `->` and `->*` stay unsupported.
 
 ### Annotation of an abbreviated function template
+
+(The macro annotation is gone since 2026-12-04; the `tsubst_attribute`
+fix below stays for annotations in general.)
 
 `[[=std::meta::macro_expr(^^impl)]] decltype(auto) cnt(auto&&...) =
 default;` (the example of the task) gave an ICE when it was selected:
@@ -9116,6 +9127,10 @@ whose `}` cannot be found in the source.)
 **R6. Declaration of expression macros.**
 
     template-head(opt) friend(opt) consteval name ! ( parameter-list ) = impl ;
+    template-head(opt) friend(opt) consteval operator-function-id ( parameter-list ) = impl ;
+
+(The second line, operator macros, since 2026-12-04; see the section
+"Operator macro declarations; the annotation removed 2026-12-04".)
 
 - The parameter list is used for overload resolution only. There is no
   return type. `impl` names the implementation function, a consteval
@@ -9133,11 +9148,9 @@ whose `}` cannot be found in the source.)
   error.
 - `^^name` is the reflection of `impl`. A name with more than one such
   declaration is ambiguous like an overloaded function name: an error.
-- The annotation form
+- (Removed 2026-12-04: the annotation form
   `[[=std::meta::macro_expr(^^impl)]] decltype(auto) name(params) = default;`
-  keeps working; a declaration written so can be called in both forms
-  and `^^name` is the reflection of the declaration (and `[: ^^name :]!`
-  calls its implementation).
+  and its "both call forms".)
 
 ### 2. Implementation
 
@@ -9264,19 +9277,11 @@ its implementation and requires the raw-token shape
 friend macros of the substituted class; `cp_macro_expr_select` selects
 among friend expression macros without an object (`member_fns`, no ADL).
 
-**R6** (`parser.cc`, `tree.cc`, `<meta>`). `cp_parser_decl_specifier_seq`
-first calls `cp_parser_macro_declaration_rewrite`: tokens
-`friend(opt) consteval identifier ! (` are a macro declaration; the
-parameter tokens (without a leading `this`) and the implementation tokens
-up to the `;` are collected and the declaration is replaced in the token
-stream (`cp_parser_splice`, permanent) by
-
-    [[=::std::meta::macro_expr(^^impl, FORM)]] friend(at class scope) decltype(auto) name(params) = default
-
-followed by the original `;`. `std::meta::macro_expr` has a second
-member `_M_form` (0 written out, 1 receiver, 2 plain) and a constructor
-`macro_expr(info, int = 0)`; `macro_expr_form` (`tree.cc`) reads it and
-`macro_expr_impl` accepts both shapes. `cp_macro_filter_form` drops the
+**R6** (`parser.cc`, `tree.cc`). Superseded 2026-12-04 by
+`cp_parser_macro_declaration` and the internal attribute `macro ` (see
+"Operator macro declarations; the annotation removed 2026-12-04"); the
+form is a `macro_form` (`MACRO_FORM_RECEIVER` 1, `MACRO_FORM_PLAIN` 2,
+`MACRO_FORM_OPERATOR` 3) read by `macro_expr_form`. `cp_macro_filter_form` drops the
 declarations of the other form from the candidates (plain call: form 1;
 receiver call: form 2), after ADL too; if nothing is left the error names
 the other call form. `cp_macro_reflection_operand` (both name branches
@@ -9354,9 +9359,8 @@ template:
   error; overloaded `^^name` is an error; one parameter list cannot be
   both forms (the later declaration's form wins silently; KNOWN_ISSUES
   510); the implementation tokens are copied as written after `^^`.
-- `std::meta::macro_expr` got a second member `_M_form` with a default,
-  so the annotation form and modules carry the form without new
-  attributes.
+- (2026-12-04: the form is the second argument of the internal `macro `
+  attribute; `std::meta::macro_expr` is removed.)
 - `std::meta::token_sequence` is recognized by name and context in macro
   signatures (importers without `<meta>`).
 
@@ -10383,3 +10387,127 @@ Tests: `token-injection/shadow-new-basic.C`, `shadow-new-cond.C`,
 `shadow-new-template.C`, `shadow-new-parse.C`, `shadow-new-neg.C`,
 `shadow-new-wshadow.C`, `stmtexpr-value.C`, `stmtexpr-jump.C`,
 `stmtexpr-neg.C`.
+
+## Operator macro declarations; the annotation removed 2026-12-04
+
+User decision of 2026-12-04 (`recon/milestones-r1.md`, last entry of Part
+40): operator macros are declared like named expression macros (R6),
+without `!`, and the annotation form is removed.
+
+### 1. Rule
+
+    template-head(opt) friend(opt) consteval name ! ( parameter-list ) = impl ;
+    template-head(opt) friend(opt) consteval operator-function-id ( parameter-list ) = impl ;
+
+e.g. `consteval operator or(Bool, Bool) = or_impl;`,
+`consteval operator[](this const Tup& t, std::size_t i) = at_impl;`,
+`consteval operator!(V) = not_impl;`, `consteval operator,(V, V) = c;`,
+`consteval operator()(F, int) = call_impl;`.
+
+- Semantics of operator macros unchanged: the parameter list is used for
+  overload resolution only, no return type, `impl` is a consteval
+  function `(std::meta::token_sequence receiver, std::meta::token_sequence
+  args)`, the left (or only) operand is the receiver and the right operand
+  the args, selection in templates, folds and deferred regions as before.
+  `operator=`, `operator[]` and `operator()` may be non-members.
+- At class scope the declaration is a friend whether or not `friend` is
+  written; in a block it is an error (as R6).
+- `^^operator or` is the reflection of `impl`; a name with more than one
+  macro declaration (or a macro declaration and other functions) is
+  ambiguous, as R6.
+- `= identifier` distinguishes the declaration from `= default` and
+  `= delete`: `consteval operator@(...)` without `= impl`, or with
+  `= default` / `= delete`, is parsed as an ordinary (ill-formed: no
+  type) declaration.
+- The implementation is checked at the declaration, for named and
+  operator macros alike (it was checked only when a call selected the
+  declaration): it must designate a single consteval function callable
+  as a raw-token macro (`cp_raw_macro_fn_p`). A dependent implementation
+  (`= impl<T>`) is checked when the declaration is instantiated.
+- `[[=std::meta::macro_expr(^^impl)]] ... = default;` is gone, with
+  `std::meta::macro_expr` in `<meta>`. An annotation of a user class
+  named `macro_expr` is an ordinary annotation and makes no macro.
+
+### 2. Implementation: one declaration path
+
+- `parser.cc` `cp_parser_macro_declaration` (was
+  `cp_parser_macro_declaration_rewrite`), called at the start of
+  `cp_parser_decl_specifier_seq`: recognizes
+  `friend(opt) consteval` followed by `name !` or an operator-function-id
+  (`cp_macro_operator_id_length`: `operator` and one punctuator, `()`,
+  `[]`, `co_await`; not conversion functions, literal operators,
+  `new`/`delete`) and `(`; scans the parameter list with peeks (an
+  operator-function-id declaration is one only if `= x` follows with `x`
+  not `default`/`delete`/`;`); replaces the declaration in the token
+  stream by `^^ impl friend(opt) decltype(auto) name ( params ) =
+  default` (leading `this` dropped; the `;` stays), parses `^^ impl`
+  with `cp_parser_reflect_expression` (it must end exactly where the
+  declaration tokens start) and returns the attribute, which the caller
+  appends to `decl_specs->attributes`. The `^^ impl` is followed by a
+  `;` token so that a type-id operand stops there. After an error (a
+  missing `= impl`, which skips to the `;` or past a `{...}` body; an
+  empty or malformed implementation) the macro is still declared, with
+  `error_mark_node` as implementation, so its uses give no more errors.
+- The rewrite is spliced without a macro name and its buffer is marked
+  `injected_buffer::rewrite` (`parser.h`); `next_token_injection_site`
+  skips such buffers, so diagnostics of the declaration get no "in
+  expansion of macro" / "in token sequence injected here" lines (R6 had
+  them).
+- Representation (`tree.cc`): the internal attribute `macro ` (scoped
+  `internal `, like `annotation `; the name has a space and cannot be
+  written in source) with arguments `(^^impl, FORM)`:
+  `build_macro_attribute`, `lookup_macro_attribute`, and the accessors
+  `macro_expr_info (fn)` (was `macro_expr_annotation`),
+  `macro_expr_impl`, `macro_expr_form` (`enum macro_form` in
+  `cp-tree.h`). `handle_macro_attribute` checks the implementation
+  (`cp_macro_impl_fn`, `parser.cc`) once it is not dependent; a bad one
+  is replaced by `error_mark_node` (`macro_expr_impl` then returns
+  `error_mark_node`). In templates a dependent `^^impl<T>` makes the
+  attribute late (ordinary `is_late_template_attribute`) and
+  `tsubst_attribute` substitutes it with the declaration; modules stream
+  it with the other `DECL_ATTRIBUTES`.
+- Removed: the macro branch of `handle_annotation_attribute` (return type,
+  member, lexical-lookup checks of a user-written annotation), the
+  `macro_expr default` marker (`macro_expr_set_defaulted`,
+  `macro_expr_defaulted_p`) and its "must be declared `= default`" and
+  "cannot have a body" errors, the `macro_expr` constructor-value
+  decoding, `struct macro_expr` in `<meta>`. `-fmacro-lookup=lexical`
+  is diagnosed once, in `cp_parser_macro_declaration`.
+- Unchanged consumers, now keyed on the attribute: `decl.cc`
+  (`= default` makes no body; `cp_declaring_macro_expr_p` lets `=`, `[]`,
+  `()` be non-members in `grok_op_properties`; "is an expression macro"
+  in `require_deduced_type`), `decl2.cc` `grokfield`, `call.cc`
+  (`macro_expr_op_slot`), all selection code in `parser.cc` and `pt.cc`.
+  `cp_splice_macro_fn` still maps a reflection of a macro declaration to
+  its implementation.
+
+### 3. Decisions where the rule was silent
+
+- `this` on the first parameter of an operator macro is allowed and
+  changes nothing (`MACRO_FORM_OPERATOR` either way): the left or only
+  operand is always the receiver, and an operator has one call form.
+- The implementation check at the declaration applies to named macros
+  too (one path); `macro-expr-neg-declaration.C` expected these errors
+  at the call before.
+- Operator macros get their own form value (3) so that the name-call
+  filters (`cp_macro_filter_form`) never consider them.
+- At class scope `impl` must be declared before the macro declaration
+  (it is parsed where the declaration is, as the annotation was).
+- Tests whose named macros were called in both forms through the
+  annotation now use the receiver form (`this`), except the Logger exit
+  example, which keeps both styles by declaring the free form under a
+  second name (`log_to!`), since one parameter list cannot have both
+  forms (KNOWN_ISSUES 510).
+
+### 4. Tests
+
+All tests that used the annotation were migrated (one parameter list per
+declaration, test intent kept); `macro-expr-neg-declaration.C` and
+`friend-macro-neg.C` rewritten for the new declaration errors (the
+return-type, member and two-annotation cases have no counterpart in the
+new syntax); `macro-expr-neg-flag-off.C` (without -fproc-macro the
+declarations are ordinary syntax errors); new `macro-expr-annotation-neg.C`
+(the annotation is an ordinary annotation), `macro-expr-operator-decl.C`
+(operator spellings, `this`, class scope, templates, `^^operator@`).
+48 files changed (token-injection, modules `tokseq-1`/`-2`/`-5`,
+decorators `integration-friend-macros.C`), 2 new.

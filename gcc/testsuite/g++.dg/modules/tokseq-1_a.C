@@ -43,4 +43,4 @@ export template <class T> struct ops {
 // An operator macro of the module.
 export struct W { int v; };
 consteval seq inc_impl(seq r, seq) { return ^^{ \(r).v + 1 }; }
-export [[=std::meta::macro_expr(^^inc_impl)]] decltype(auto) operator++(W, int) = default;
+export consteval operator++(W, int) = inc_impl;

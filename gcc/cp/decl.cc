@@ -10127,19 +10127,10 @@ cp_finish_decl (tree decl, tree init, bool init_const_expr_p,
 	  init = NULL_TREE;
 	}
       else if (init == ridpointers[(int)RID_DEFAULT]
-	       && macro_expr_annotation (decl))
-	{
-	  /* An expression macro is declared `= default`: that counts as
-	     its definition and makes no body.  */
-	  DECL_INITIAL (decl) = NULL_TREE;
-	  macro_expr_set_defaulted (decl);
-	  /* The annotation of a template is not handled at its declaration
-	     (handle_annotation_attribute gives the error otherwise).  */
-	  if (flag_macro_lookup == 1 && processing_template_decl)
-	    error_at (DECL_SOURCE_LOCATION (decl),
-		      "expression macros are not available with "
-		      "%<-fmacro-lookup=lexical%>");
-	}
+	       && macro_expr_info (decl))
+	/* The declaration of an expression or operator macro
+	   (cp_parser_macro_declaration) makes no body.  */
+	DECL_INITIAL (decl) = NULL_TREE;
       else if (init == ridpointers[(int)RID_DEFAULT])
 	{
 	  if (defaultable_fn_check (decl))
@@ -10148,13 +10139,6 @@ cp_finish_decl (tree decl, tree init, bool init_const_expr_p,
 	    DECL_INITIAL (decl) = NULL_TREE;
 	}
     }
-
-  if (TREE_CODE (decl) == FUNCTION_DECL
-      && macro_expr_annotation (decl)
-      && !macro_expr_defaulted_p (decl)
-      && !DECL_CLASS_SCOPE_P (decl))
-    error_at (DECL_SOURCE_LOCATION (decl),
-	      "expression macro %qD must be declared %<= default%>", decl);
 
   if (init && VAR_P (decl))
     {
@@ -14467,8 +14451,8 @@ complain_about_incompatible_declspecs (const char *name_a, location_t loc_a,
    declarator, in cases like "struct S;"), or the ERROR_MARK_NODE if an
    error occurs. */
 
-/* Set while grokdeclarator handles an annotated function declared
-   `= default`: an expression macro.  */
+/* Set while grokdeclarator handles the declaration of an expression or
+   operator macro (cp_parser_macro_declaration).  */
 static bool cp_declaring_macro_expr_p;
 
 tree
@@ -14483,15 +14467,10 @@ grokdeclarator (const cp_declarator *declarator,
   int explicit_intN = 0;
   int int_n_alt = 0;
   int virtualp, explicitp, friendp, inlinep, staticp;
-  /* An annotated function declared `= default` can only be an expression
-     macro (anything else cannot be defaulted with an annotation that
-     matters here).  */
   temp_override<bool> ovm (cp_declaring_macro_expr_p,
 			   flag_proc_macro
-			   && initialized == SD_DEFAULTED
-			   && ((attrlist && lookup_annotation (*attrlist))
-			       || lookup_annotation (declspecs->std_attributes)
-			       || lookup_annotation (declspecs->attributes)));
+			   && ((attrlist && lookup_macro_attribute (*attrlist))
+			       || lookup_macro_attribute (declspecs->attributes)));
   int explicit_int = 0;
   int explicit_char = 0;
   int defaulted_int = 0;
@@ -18426,7 +18405,7 @@ grok_op_properties (tree decl, bool complain)
      or have at least one parameter of a class, a reference to a class,
      an enumeration, or a reference to an enumeration.  13.4.0.6 */
   if (!DECL_OBJECT_MEMBER_FUNCTION_P (decl)
-      && (cp_declaring_macro_expr_p || macro_expr_annotation (decl))
+      && (cp_declaring_macro_expr_p || macro_expr_info (decl))
       && !DECL_STATIC_FUNCTION_P (decl)
       && (operator_code == NOP_EXPR || operator_code == ARRAY_REF
 	  || operator_code == CALL_EXPR))
@@ -20545,11 +20524,6 @@ start_preparsed_function (tree decl1, tree attrs, int flags)
   gcc_assert (VOID_TYPE_P (TREE_VALUE (void_list_node)));
   gcc_assert (TREE_CHAIN (void_list_node) == NULL_TREE);
 
-  /* M8.  */
-  if (macro_expr_annotation (decl1))
-    error_at (DECL_SOURCE_LOCATION (decl1),
-	      "expression macro %qD cannot have a body", decl1);
-
   tree fntype = TREE_TYPE (decl1);
   if (DECL_CLASS_SCOPE_P (decl1))
     ctype = DECL_CONTEXT (decl1);
@@ -22158,13 +22132,13 @@ require_deduced_type (tree decl, tsubst_flags_t complain)
 
       if (warning_suppressed_p (decl) && seen_error ())
 	/* We probably already complained about deduction failure.  */;
-      else if ((complain & tf_error) && macro_expr_annotation (decl)
+      else if ((complain & tf_error) && macro_expr_info (decl)
 	       && DECL_OVERLOADED_OPERATOR_P (decl))
 	/* M8.  */
 	error ("expression macro %qD is selected by a call, by a rewritten "
 	       "candidate, or by an operator expression for which the "
 	       "operator form is not implemented", decl);
-      else if ((complain & tf_error) && macro_expr_annotation (decl))
+      else if ((complain & tf_error) && macro_expr_info (decl))
 	/* M8.  */
 	error ("%qD is an expression macro: write %<%E!(...)%> to call it",
 	       decl, DECL_NAME (decl));

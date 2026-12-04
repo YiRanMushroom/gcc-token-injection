@@ -10,7 +10,7 @@ static_assert(s.getv!() == 7);
 static_assert(twice!(1 + 2) == 6);
 constexpr M m{4};
 static_assert(m.fneg!() == -4);
-static_assert(fneg!(m) == -4);
+static_assert(fneg_of!(m) == -4);
 constexpr W w{5};
 static_assert(w++ == 6);
 static_assert(w + W{3} == 53);

@@ -1500,8 +1500,11 @@ arguments of an expression macro call that waits: resolved, 223).
     expression macro found by argument-dependent lookup** in the receiver
     form (scratch/combo/r_lookup.C, last case): not in the list of
     decisions, unchanged.
-232. **Without -fproc-macro a macro_expr declaration cannot be written**:
-    `= default` is then an error ("cannot be defaulted").
+232. **Without -fproc-macro an expression or operator macro declaration
+    cannot be written**: `consteval name!(...) = impl;` and
+    `consteval operator@(...) = impl;` are then ordinary syntax errors
+    (since 2026-12-04; before, the annotation form gave "cannot be
+    defaulted").
 233. **Interpolation levels are counted from the literal the tokens are
     written in.**  A `\^(e)` that reaches the literal it belongs to
     through a sequence built by other means (concatenation, tokenize) is
@@ -2630,10 +2633,11 @@ the lookup mark, also through other expansions), 186 (resolved in blocks).
      are the same function and cannot both be declared; the second is a
      redeclaration. Diagnostics of a declaration written in the new
      syntax point at the rewritten declaration
-     (`[[=::std::meta::macro_expr(^^impl, N)]] decltype(auto) name(...) = default`).
-511. **`macro_expr`'s form is a data member**: `std::meta::macro_expr` has
-     a second member `_M_form` and a second constructor parameter; writing
-     `macro_expr(^^impl, 1)` by hand has the effect of the new syntax.
+     (`decltype(auto) name(...) = default`, carrying the internal `macro `
+     attribute since 2026-12-04).
+511. Resolved 2026-12-04: `std::meta::macro_expr` is removed; the form is
+     an argument of the internal attribute `macro `, which cannot be
+     written in source.
 512. **A dependent class qualifier outside of an expression**
      (`P::m!()` in a decl-specifier-seq of a declaration in a template,
      outside of a block) is an error: no expression can wait there.

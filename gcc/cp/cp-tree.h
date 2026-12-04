@@ -9103,7 +9103,20 @@ extern void cxx_print_statistics		(void);
 extern bool maybe_warn_zero_as_null_pointer_constant (tree, location_t);
 extern bool annotation_p			(tree) ATTRIBUTE_PURE;
 extern tree lookup_annotation			(tree);
-extern tree macro_expr_annotation		(tree);
+/* How an expression or operator macro is called (macro_expr_form):
+   `consteval name!(this T x, ...) = impl;' as obj.name!(...),
+   `consteval name!(...) = impl;' as name!(...),
+   `consteval operator@(...) = impl;' by the operator.  */
+enum macro_form
+{
+  MACRO_FORM_NONE = -1,
+  MACRO_FORM_RECEIVER = 1,
+  MACRO_FORM_PLAIN = 2,
+  MACRO_FORM_OPERATOR = 3
+};
+extern tree build_macro_attribute		(tree, int);
+extern tree lookup_macro_attribute		(tree);
+extern tree macro_expr_info			(tree);
 extern tree macro_expr_impl			(tree);
 
 /* in ptree.cc */
@@ -9919,8 +9932,8 @@ extern void cp_token_seq_mangle_parts (tree, unsigned *,
 extern int cp_macro_receiver_is_arrow (void);
 extern tree cp_macro_expr_instantiate (tree, tree, vec<tree, va_gc> **, tree);
 extern bool cp_macro_call_parts (tree, tree *, tree *, tree *, bool *);
-extern void macro_expr_set_defaulted (tree);
 extern int macro_expr_form (tree);
+extern bool cp_macro_impl_fn (tree);
 extern tree cp_region_args;
 extern tree cp_region_fn;
 /* Macros in templates (round 3): lookup as of the start of a deferred
@@ -9975,7 +9988,6 @@ extern tree cp_region_known_expr (tree);
 extern tree cp_region_known_type (tree);
 extern bool cp_region_decl_p (tree);
 extern bool cp_region_local_p (tree);
-extern bool macro_expr_defaulted_p (tree);
 
 /* What the mangling of a MACRO_EXPR_CALL depends on, besides its object
    expression and parsed arguments (parser.cc).  */
